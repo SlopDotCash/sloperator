@@ -1,0 +1,45 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: app.slop.cash
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      ALCHEMY_STATE_STORE: cloudflare
+      APP_DOMAIN: app.slop.cash
+    steps:
+      - id: ready
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are not set on this repository: nothing deployed."
+          fi
+      - if: steps.ready.outputs.deploy == 'true'
+        uses: actions/checkout@v7
+      - if: steps.ready.outputs.deploy == 'true'
+        uses: pnpm/action-setup@v6
+      - if: steps.ready.outputs.deploy == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - if: steps.ready.outputs.deploy == 'true'
+        run: pnpm install --frozen-lockfile
+      - if: steps.ready.outputs.deploy == 'true'
+        run: pnpm cli deploy --stage production --verify

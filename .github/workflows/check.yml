@@ -84,6 +84,7 @@ jobs:
       - run: pnpm exec vibestack doctor --install
         env:
           VIBESTACK_CHROMIUM_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+      - run: pnpm exec spec tasks @repo/design-system#build
       - run: pnpm check --frozen
       - run: pnpm exec spec tasks typecheck test test:browser test:deploy
       - if: >-

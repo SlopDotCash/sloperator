@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "service": "github",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "",
+      "docsUrl": "https://docs.github.com/en/rest",
+      "files": [
+        "apps/app/src/sim/github.ts",
+        "apps/app/src/sim/repos.ts",
+        "apps/app/src/sim/funded.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "205b509cc4404e1f393b4164c04eba725ffc7e2c4ff7a2098f256e18f902bd5e",
+      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
+    },
+    {
+      "service": "slop",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "",
+      "docsUrl": "https://slop.cash",
+      "files": [
+        "apps/app/src/sim/slop.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "7901cd4a24293706f35a4a76e6850f3f5e6edb6077dcd8dbbb48666508aae9a0",
+      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
+    }
+  ]
+}
