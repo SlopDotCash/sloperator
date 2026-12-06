@@ -1,39 +1,15 @@
 import { Layer, ManagedRuntime } from "effect";
-import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { StrictMode } from "react";
-import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { ready } from "../gen/app.react.ts";
-import { App } from "./App.tsx";
-import { greeter, linked } from "./greeter.vibe";
-import { nameIn } from "./link.ts";
+import { World } from "./engine.vibe";
+import { simulatedHost } from "./host.sim.vibe";
 import "./main.css";
+import { simulation } from "./sim/index.ts";
+import { App } from "./ui/App.tsx";
+import { Here, type Sloperator } from "./ui/here.ts";
+import { worldOver } from "./world.ts";
 
-const root = createRoot(document.getElementById("root")!);
-const runtimeOf = (layer: typeof greeter) => ManagedRuntime.make(Layer.provide(layer, KeyValueStore.layerStorage(() => localStorage)));
-type Greeter = ReturnType<typeof runtimeOf>;
+const world = worldOver(localStorage);
+const here: Sloperator = { world, engine: ManagedRuntime.make(Layer.mergeAll(Layer.succeed(World, world), simulatedHost(simulation(), 300))) };
 
-let latest = runtimeOf(greeter);
-let showing: Greeter | undefined;
-const carried = nameIn(location.search);
-const opened = carried ? latest.runPromiseExit(linked({ type: "greet", name: carried })) : Promise.resolve(undefined);
-
-async function show(runtime: Greeter) {
-  const greeted = await opened;
-  await ready(runtime);
-  if (runtime !== latest) return runtime.dispose();
-  // eslint-disable-next-line @eslint-react/dom-no-flush-sync -- the previous runtime is disposed only once no mounted component holds it
-  flushSync(() => root.render(<StrictMode><App runtime={runtime} greeted={greeted} /></StrictMode>));
-  const previous = showing;
-  showing = runtime;
-  return previous?.dispose();
-}
-
-void show(latest);
-
-import.meta.hot?.accept("./greeter.vibe", (saved) => {
-  if (saved === undefined) return;
-  if (!Layer.isLayer(saved.greeter)) return import.meta.hot!.invalidate("greeter.vibe no longer exports greeter");
-  latest = runtimeOf(saved.greeter as typeof greeter);
-  void show(latest);
-});
+createRoot(document.getElementById("root")!).render(<StrictMode><Here value={here}><App /></Here></StrictMode>);

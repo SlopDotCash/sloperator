@@ -1,0 +1,176 @@
+# Pull request
+
+One open pull request of a followed repository, from the moment Sloperator
+sees it until it is merged, closed, or handed to the person. The agent that
+reviews and fixes never holds the right to merge: Sloperator itself asks
+GitHub to merge, for the exact commit that was approved, once the rules here
+allow it. Why: [PRD, Maintainer](../../product/prd.md#maintainer).
+
+## Story: Review, fix, finish and merge
+
+> As a maintainer, I want each open pull request reviewed against my
+> repository's rules, fixed where it falls short, and merged once it is
+> right, so that the queue empties without me.
+
+### A pull request is its stage, its commits, its checks and how often Sloperator has worked on it
+
+Commits are counted: each push is one more. A pull request from outside the
+repository's collaborators is marked so, and one that changes the files
+Sloperator and CI take their orders from (AGENTS.md, CONTRIBUTING.md,
+workflows, agent settings) is marked guarded.
+
+```quint
+type Stage = Unseen | Found | Reviewing | Fixing | Approved | Merging | Merged | NeedsPerson | Closed
+type Ci = NoChecks | Pending | Passing | Failing
+type Verdict = Approve | AskForFix | Refuse
+type Why = NoReason | OutOfAttempts | Refused | Guarded | NeedsABox | MergeRefused
+type Pr = { stage: Stage, ci: Ci, head: int, approvedHead: int, attempts: int, why: Why, outside: bool,
+  guarded: bool, mergedCi: Ci, mergedWithoutWaiting: bool }
+
+pure val maxAttempts = 3
+pure val initial: Pr = { stage: Unseen, ci: NoChecks, head: 0, approvedHead: -1, attempts: 0, why: NoReason,
+  outside: false, guarded: false, mergedCi: NoChecks, mergedWithoutWaiting: false }
+
+pure def open(p: Pr): bool = p.stage != Unseen and p.stage != Merged and p.stage != Closed
+pure def canSee(p: Pr, outside: bool, guarded: bool): bool = p.stage == Unseen
+pure def see(p: Pr, outside: bool, guarded: bool): Pr = { ...p, stage: Found, outside: outside, guarded: guarded }
+```
+
+### Sloperator reviews a pull request it has found, and the review ends in a verdict
+
+The review reads the change against the repository's rules and the person's
+instructions, and never runs the change's code.
+
+```quint
+pure def canBeginReview(p: Pr): bool = p.stage == Found
+pure def beginReview(p: Pr): Pr = { ...p, stage: Reviewing }
+```
+
+### An approval is for the commits that were reviewed, and a guarded pull request goes to the person
+
+```quint
+pure def handOver(why: Why, p: Pr): Pr = { ...p, stage: NeedsPerson, why: why }
+pure def canJudge(p: Pr, verdict: Verdict, mayRun: bool): bool = p.stage == Reviewing
+pure def judge(p: Pr, verdict: Verdict, mayRun: bool): Pr =
+  if (verdict == Refuse) handOver(Refused, p)
+  else if (verdict == Approve)
+    (if (p.guarded) handOver(Guarded, p) else { ...p, stage: Approved, approvedHead: p.head })
+  else if (p.attempts >= maxAttempts) handOver(OutOfAttempts, p)
+  else if (not(mayRun)) handOver(NeedsABox, p)
+  else { ...p, stage: Fixing }
+```
+
+### A fix runs the code, so an outsider's code is fixed only in a container or with the person's leave
+
+Sloperator works out whether it may run the code from where the work is
+placed and the project's setting, and the pull request waits for the person
+when it may not.
+
+```quint
+pure def mayRunCode(outside: bool, inABox: bool, runsOutsideCode: bool): bool =
+  not(outside) or inABox or runsOutsideCode
+pure def lawOutsideCodeNeverRunsOnTheMacUnasked(outside: bool, inABox: bool, runsOutsideCode: bool): bool =
+  (outside and not(inABox) and not(runsOutsideCode)) implies not(mayRunCode(outside, inABox, runsOutsideCode))
+```
+
+### A fix is pushed to the pull request and reviewed again, at most three times
+
+A fix that could not be made counts too. After the third, the pull request
+goes to the person.
+
+```quint
+pure def worked(commits: int, p: Pr): Pr =
+  val counted = { ...p, attempts: p.attempts + 1, head: p.head + commits, ci: if (commits > 0) Pending else p.ci }
+  if (counted.attempts >= maxAttempts) handOver(OutOfAttempts, counted) else { ...counted, stage: Found }
+pure def canPushFix(p: Pr): bool = p.stage == Fixing
+pure def pushFix(p: Pr): Pr = worked(1, p)
+pure def canGiveUpFix(p: Pr): bool = p.stage == Fixing
+pure def giveUpFix(p: Pr): Pr = worked(0, p)
+```
+
+### CI reports on the newest commits
+
+```quint
+pure def canReportCi(p: Pr, ci: Ci): bool = open(p) and ci != p.ci
+pure def reportCi(p: Pr, ci: Ci): Pr = { ...p, ci: ci }
+```
+
+### An approved pull request whose CI fails is fixed like any other
+
+```quint
+pure def canRepair(p: Pr, mayRun: bool): bool = p.stage == Approved and p.ci == Failing
+pure def repair(p: Pr, mayRun: bool): Pr =
+  if (p.attempts >= maxAttempts) handOver(OutOfAttempts, p)
+  else if (not(mayRun)) handOver(NeedsABox, p)
+  else { ...p, stage: Fixing }
+```
+
+### Sloperator merges only what it approved, never on failing CI, and waits for CI unless told not to
+
+The project's setting says whether a merge waits for CI to finish. Without
+waiting, a pull request merges while its checks still run; a check that has
+already failed stops the merge either way.
+
+```quint
+pure def canMerge(p: Pr, waitForCi: bool): bool =
+  p.stage == Approved and p.approvedHead == p.head and not(p.guarded) and p.ci != Failing and
+  (p.ci != Pending or not(waitForCi))
+pure def merge(p: Pr, waitForCi: bool): Pr =
+  { ...p, stage: Merging, mergedCi: p.ci, mergedWithoutWaiting: not(waitForCi) }
+pure def canMerged(p: Pr): bool = p.stage == Merging
+pure def merged(p: Pr): Pr = { ...p, stage: Merged }
+pure def alwaysOnlyApprovedCommitsMerge(p: Pr): bool =
+  (p.stage == Merging or p.stage == Merged) implies (p.approvedHead == p.head and not(p.guarded))
+pure def alwaysNeverMergedOnFailingCi(p: Pr): bool =
+  (p.stage == Merging or p.stage == Merged) implies
+    (p.mergedCi != Failing and (p.mergedCi != Pending or p.mergedWithoutWaiting))
+```
+
+### A merge GitHub refuses goes to the person
+
+Branch protection, a conflict or a queue can refuse it. Sloperator does not
+try to get around the refusal.
+
+```quint
+pure def canRefuseMerge(p: Pr): bool = p.stage == Merging
+pure def refuseMerge(p: Pr): Pr = handOver(MergeRefused, p)
+```
+
+### New commits from anyone else void the approval and start the review again
+
+```quint
+pure def canPushed(p: Pr, guarded: bool): bool = open(p) and p.stage != Merging
+pure def pushed(p: Pr, guarded: bool): Pr =
+  { ...p, stage: Found, why: NoReason, head: p.head + 1, ci: Pending, guarded: guarded }
+pure def alwaysAnApprovalIsNeverAheadOfTheCommits(p: Pr): bool = p.approvedHead <= p.head and p.head >= 0
+pure def stepNewCommitsVoidTheApproval(before: Pr, after: Pr): bool =
+  after.head > before.head implies after.approvedHead < after.head
+```
+
+### Work on one pull request is bounded, and a pull request with the person always says why
+
+```quint
+pure def alwaysAttemptsAreBounded(p: Pr): bool = 0 <= p.attempts and p.attempts <= maxAttempts
+pure def alwaysAFixInHandHasAnAttemptLeft(p: Pr): bool = p.stage == Fixing implies p.attempts < maxAttempts
+pure def alwaysWaitingForThePersonSaysWhy(p: Pr): bool = (p.stage == NeedsPerson) iff (p.why != NoReason)
+```
+
+### The person can send a pull request back for another round, and GitHub can close it
+
+```quint
+pure def canRetry(p: Pr): bool = p.stage == NeedsPerson
+pure def retry(p: Pr): Pr = { ...p, stage: Found, why: NoReason, attempts: 0 }
+pure def canClose(p: Pr): bool = open(p)
+pure def close(p: Pr): Pr = { ...p, stage: Closed, why: NoReason }
+```
+
+### A pull request can merge after a fix, merge without waiting, and end with the person
+
+```quint
+pure def sometimesMergedAfterAFix(p: Pr): bool = p.stage == Merged and p.attempts > 0 and p.mergedCi == Passing
+pure def sometimesMergedWithoutWaiting(p: Pr): bool = p.stage == Merged and p.mergedCi == Pending
+pure def sometimesOutOfAttempts(p: Pr): bool = p.stage == NeedsPerson and p.why == OutOfAttempts
+pure val eval_witness_sometimesMergedAfterAFix =
+  (("see", false, false), "beginReview", ("judge", AskForFix, true), "pushFix", "beginReview",
+   ("judge", Approve, true), ("reportCi", Passing), ("merge", true), "merged")
+```

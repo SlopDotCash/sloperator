@@ -1,142 +1,615 @@
 {
   "version": 1,
   "specs": {
-    "spec/app/echo.md": {
+    "spec/app/accounts/index.md": {
       "@document": [
-        "64ac44a1b618"
+        "888fee0b2c70"
       ],
-      "## Story: Hear back": [
-        "a77064fef968"
+      "## Story: See what is left on each account": [
+        "afe9dec7404d"
       ],
-      "Story: Hear back / The page keeps the name typed and what it heard, and has sent one hello or none, of which the network holds copies": [
-        "a4bf48e57e2d",
-        "82fa4b6c8fcf"
+      "Story: See what is left on each account / An account is one provider's sign-in with its five-hour and long windows": [
+        "077398c3acae",
+        "8b2533af193b"
       ],
-      "Story: Hear back / A name can be typed until the hello is sent": [
+      "Story: See what is left on each account / Only Claude and ChatGPT have a five-hour window": [
+        "0168c7beec81",
+        "68ad5aaa6182",
+        "ded86c4946cd"
+      ],
+      "Story: See what is left on each account / Signing in starts an account with nothing known about its usage": [
+        "186f80a4aff2",
+        "a2ff8a238b02",
+        "ded86c4946cd"
+      ],
+      "Story: See what is left on each account / An account has run out when either window is full": [
+        "277ba10f15e2",
+        "10a3bad95f3d",
+        "ded86c4946cd"
+      ],
+      "Story: See what is left on each account / Reading usage replaces what is shown, and says so when the account runs out or comes back": [
         "e3b0c44298fc",
-        "22ca33a5b2f0",
-        "bd6076015418"
+        "03426392da6c",
+        "e32e88f31d82"
       ],
-      "Story: Hear back / The page says hello once a name is typed, and again while nothing is in flight and nothing was heard": [
-        "d8d6232cbd7e",
-        "a3a638136fde",
-        "c386ec1556d0"
+      "Story: See what is left on each account / A window that passed its reset is empty again": [
+        "339681aea63c",
+        "8815fd230a8f",
+        "cb7fe5f26435"
       ],
-      "Story: Hear back / The server says something to each hello, but what it says is its own": [
+      "Story: See what is left on each account / Usage is a percent or unknown, and nothing is shown for an account that is not signed in": [
         "e3b0c44298fc",
-        "768cc874ae9c"
+        "da13f89c4673",
+        "cb7fe5f26435"
       ],
-      "Story: Hear back / The network loses or repeats a copy, or delivers it and the page hears the server's answer": [
-        "ea97086b0c2e",
-        "f49683c671fe",
-        "f3622f19d146"
-      ],
-      "Story: Hear back / Only the hello sent is in flight": [
+      "Story: See what is left on each account / Running out is said once, when it happens": [
         "e3b0c44298fc",
-        "a2ed8a5c2343",
-        "98b1bda79dcf"
+        "03d105f41871",
+        "19d64b19346e"
       ],
-      "Story: Hear back / A hello sent is answered": [
-        "b00948ef5363",
-        "1430aafe6860",
-        "bd6076015418"
-      ],
-      "Story: Hear back / The page can hear back": [
+      "Story: See what is left on each account / An account can run out and come back": [
         "e3b0c44298fc",
-        "986cba5216ee",
-        "bd6076015418"
+        "41e744758cde",
+        "19d64b19346e"
+      ],
+      "## Story: Stay signed in": [
+        "b1fa3b4e6f8d"
+      ],
+      "Story: Stay signed in / A sign-in is renewed ahead of its expiry, and renewing changes nothing else": [
+        "e844fd657682",
+        "b6f20cd16e4c",
+        "ded86c4946cd"
+      ],
+      "Story: Stay signed in / A sign-in the provider no longer renews has lapsed, and the person is asked to sign in again": [
+        "5eab39d7d66e",
+        "7fc47db623eb",
+        "ded86c4946cd"
+      ],
+      "Story: Stay signed in / Removing an account forgets its usage": [
+        "e3b0c44298fc",
+        "852076212c01",
+        "ded86c4946cd"
       ]
     },
-    "spec/app/tally.md": {
+    "spec/app/accounts/roster.md": {
       "@document": [
-        "662d7dc5ba55"
+        "73ec3d84f231"
       ],
-      "## Story: Count greetings": [
-        "918b59096aac"
+      "## Story: Switch the active account": [
+        "a905bdf0e812"
       ],
-      "Story: Count greetings / A tally starts at zero and counts one greeting at a time": [
+      "Story: Switch the active account / A roster counts the accounts held and the ones with room, and names the active one": [
+        "605bee0f2d5c",
+        "13706fdc93de"
+      ],
+      "Story: Switch the active account / The person makes any other account they hold active": [
+        "4cb10eec17e9",
+        "0b07f7e9901e",
+        "ee819a42d45a"
+      ],
+      "Story: Switch the active account / Removing the active account makes another one active, a ready one first": [
+        "f02e95a0e1cc",
+        "b87378f9601a",
+        "ee819a42d45a"
+      ],
+      "Story: Switch the active account / There is an active account whenever the person holds any, and the counts agree with it": [
         "e3b0c44298fc",
-        "f94a9683dc1b"
+        "9e4ee40ad777",
+        "ee819a42d45a"
       ],
-      "Story: Count greetings / A tally is never below zero": [
+      "## Story: Keep working when an account runs out": [
+        "4ee970a02971"
+      ],
+      "Story: Keep working when an account runs out / When the active account runs out, work moves to a ready one, or the person is asked": [
+        "1acca41b0faa",
+        "2fc5629e0ace",
+        "ee819a42d45a"
+      ],
+      "Story: Keep working when an account runs out / An account that is not active runs out silently here": [
+        "59e891241861",
+        "8ccf90943d9b",
+        "ee819a42d45a"
+      ],
+      "Story: Keep working when an account runs out / With automatic switching on, work sits on a spent account only when none is ready": [
         "e3b0c44298fc",
-        "03add4b83c43",
-        "345d217f6217"
+        "c9ab86d3a436",
+        "ee819a42d45a"
+      ],
+      "Story: Keep working when an account runs out / The person is asked only about a spent active account": [
+        "e3b0c44298fc",
+        "0a396ca4f961",
+        "ee819a42d45a"
+      ],
+      "Story: Keep working when an account runs out / An account that comes back is ready again, and waiting work resumes on it": [
+        "09a0d9aff69c",
+        "2e82ee8c14d6",
+        "ee819a42d45a"
+      ],
+      "Story: Keep working when an account runs out / Turning automatic switching on moves waiting work to a ready account at once": [
+        "e3b0c44298fc",
+        "1517815a8a93",
+        "ee819a42d45a"
+      ],
+      "Story: Keep working when an account runs out / The person can dismiss the question and wait for the reset": [
+        "e3b0c44298fc",
+        "8c353544432d",
+        "ee819a42d45a"
+      ],
+      "Story: Keep working when an account runs out / Whenever work switches by itself, it lands on a ready account, and the person is told": [
+        "e3b0c44298fc",
+        "b1ae86911cb1",
+        "ee819a42d45a"
+      ],
+      "Story: Keep working when an account runs out / Work can switch by itself, and every account can be spent at once": [
+        "e3b0c44298fc",
+        "e94e98246bac",
+        "ee819a42d45a"
       ]
     },
-    "spec/app/words.md": {
+    "spec/app/boat/index.md": {
       "@document": [
-        "3e8bc189fe00"
+        "36c81bb6ad5f"
       ],
-      "## Story: Say something": [
-        "3d1ba0054d4f"
+      "## Story: Connect boat.dev": [
+        "52ff82e32502"
       ],
-      "Story: Say something / A page says hello to a name": [
+      "Story: Connect boat.dev / The link is signed out, signing in, or signed in": [
+        "c0ca0451d402",
+        "ef26109036c1"
+      ],
+      "Story: Connect boat.dev / Work is offered a container only while the person is signed in to boat.dev": [
+        "e3ae51869f7f",
+        "fa5821b52340",
+        "4702a0c40091"
+      ],
+      "## Story: Give each job a machine that fits it": [
+        "1c1209dcf522"
+      ],
+      "Story: Give each job a machine that fits it / A job gets the smallest machine whose memory covers what it needs with a tenth to spare": [
+        "53effb3a7ec1",
+        "bf3379cf9589"
+      ]
+    },
+    "spec/app/boat/box.md": {
+      "@document": [
+        "bfb31fb4effa"
+      ],
+      "## Story: Run a job off my Mac": [
+        "43e788fb21df"
+      ],
+      "Story: Run a job off my Mac / A box starts, takes one job at a time, and is stopped": [
         "e3b0c44298fc",
-        "d62783d3f412"
+        "6bdfa8ac6599",
+        "677aea72ff73"
+      ],
+      "Story: Run a job off my Mac / A box that does not come up leaves the job on the Mac": [
+        "d3642e702499",
+        "25cbbe5e8053",
+        "31ac92dc9779"
+      ],
+      "Story: Run a job off my Mac / Only an idle box takes a job, and it is idle again when the job ends": [
+        "e3b0c44298fc",
+        "0052f8994364",
+        "31ac92dc9779"
+      ],
+      "Story: Run a job off my Mac / Time counts what the box costs, and how long it has sat idle": [
+        "2eaa907ddc33",
+        "93686b04e510",
+        "31ac92dc9779"
+      ],
+      "Story: Run a job off my Mac / A box idle for ten minutes is stopped, and one with a job is never stopped by the clock": [
+        "fe4b43a21e5b",
+        "cc44e422c04f",
+        "31ac92dc9779"
+      ],
+      "Story: Run a job off my Mac / A box lost while it works leaves its job to be run again": [
+        "bb712626bf65",
+        "2f188f9a698d",
+        "31ac92dc9779"
+      ],
+      "Story: Run a job off my Mac / Counts never go backwards or below zero, and only an idle box counts idle time": [
+        "e3b0c44298fc",
+        "d34f9057afdd",
+        "31ac92dc9779"
+      ],
+      "Story: Run a job off my Mac / An idle box past its limit is stopped": [
+        "e3b0c44298fc",
+        "830dae1898b3",
+        "3f314647bcf8"
+      ]
+    },
+    "spec/app/contributor/index.md": {
+      "@document": [
+        "31c62538abf6"
+      ],
+      "## Story: Contribute where it pays most": [
+        "40c2a57a35a5"
+      ],
+      "Story: Contribute where it pays most / The queue counts the funded projects with work left and the ones worked dry, and names the one in hand": [
+        "da849bbe7c03",
+        "8e7d466ed88b"
+      ],
+      "Story: Contribute where it pays most / A project that loses its funding or its listing is dropped, in hand or not": [
+        "73a5a596eb22",
+        "d54aa2cfbc7a",
+        "e983d0eb22a4"
+      ],
+      "Story: Contribute where it pays most / The person turns contributing on and off": [
+        "a59b37d7c4df",
+        "ff2b504b04b6",
+        "e983d0eb22a4"
+      ],
+      "Story: Contribute where it pays most / The highest pool among the projects with work left is the one to beat": [
+        "e3b0c44298fc",
+        "60cc428c888b"
+      ],
+      "Story: Contribute where it pays most / Sloperator takes the best-paid project that still has work": [
+        "795d4b3cdb97",
+        "3563615a90c6",
+        "ab17a035a5e5"
+      ],
+      "Story: Contribute where it pays most / When nothing is left to do in a project, it is worked dry and Sloperator moves on": [
+        "d33bcdc1af00",
+        "6aca12560ebd",
+        "e983d0eb22a4"
+      ],
+      "Story: Contribute where it pays most / A dry project is looked at again later": [
+        "615ebecf3b08",
+        "268c69ba1219",
+        "e983d0eb22a4"
+      ],
+      "Story: Contribute where it pays most / The project in hand is a funded one with work left, and only while contributing is on": [
+        "e3b0c44298fc",
+        "fbca079a37a2",
+        "e983d0eb22a4"
+      ],
+      "Story: Contribute where it pays most / Sloperator can move on to a second project, and can run out of work everywhere": [
+        "e3b0c44298fc",
+        "7f281e098696",
+        "e983d0eb22a4"
+      ]
+    },
+    "spec/app/contributor/item.md": {
+      "@document": [
+        "56b6f01c225a"
+      ],
+      "## Story: Do everything there is to do": [
+        "f661f9938d2a"
+      ],
+      "Story: Do everything there is to do / An item is a gap in the code, an open issue, a pull request to review, or proof missing from my own": [
+        "af5c74b3bcfb",
+        "169bb6a8bad9"
+      ],
+      "Story: Do everything there is to do / An item someone else already has in hand is skipped": [
+        "8b6aa4d28de1",
+        "760fc3914ad6",
+        "2373fb4b2c72"
+      ],
+      "Story: Do everything there is to do / Sloperator checks again that the item is free, right before it starts and right before it submits": [
+        "e3b0c44298fc",
+        "82faf22e5e16",
+        "2373fb4b2c72"
+      ],
+      "Story: Do everything there is to do / Nothing is submitted without proof": [
+        "05025bb93aee",
+        "923e1cbac639",
+        "2373fb4b2c72"
+      ],
+      "Story: Do everything there is to do / Only code opens a pull request: a review is posted, and proof is added to the pull request it belongs to": [
+        "3a3e14220700",
+        "033971966283",
+        "2373fb4b2c72"
+      ],
+      "Story: Do everything there is to do / An item is done once it is submitted and recorded": [
+        "e3b0c44298fc",
+        "7378b61d5851",
+        "2373fb4b2c72"
+      ],
+      "Story: Do everything there is to do / An item can be done, skipped because someone was faster, or dropped": [
+        "e3b0c44298fc",
+        "9a51add713ab",
+        "2373fb4b2c72"
+      ]
+    },
+    "spec/app/github/index.md": {
+      "@document": [
+        "faab39da67dd"
+      ],
+      "## Story: Add a GitHub account": [
+        "b6125a61eca3"
+      ],
+      "Story: Add a GitHub account / The record is how many accounts are signed in, the active one, and a sign-in in progress": [
+        "697c79ae8503",
+        "fb590919eaee"
+      ],
+      "Story: Add a GitHub account / One sign-in runs at a time, and the person can abandon it": [
+        "f61746520969",
+        "da0e8b52415f",
+        "8154e1c6e839"
+      ],
+      "Story: Add a GitHub account / A finished sign-in adds the account GitHub says it is": [
+        "b50925c02f76",
+        "23a11bd48862",
+        "8154e1c6e839"
+      ],
+      "Story: Add a GitHub account / The person can add two accounts": [
+        "e3b0c44298fc",
+        "ab1278958be8",
+        "8154e1c6e839"
+      ],
+      "## Story: Switch the active GitHub account": [
+        "fba51826860c"
+      ],
+      "Story: Switch the active GitHub account / The person makes any other account they hold active": [
+        "e3b0c44298fc",
+        "8cb40f8048d8",
+        "8154e1c6e839"
+      ],
+      "Story: Switch the active GitHub account / Removing the active account makes another one active": [
+        "12af37580364",
+        "2616574b079f",
+        "8154e1c6e839"
+      ],
+      "Story: Switch the active GitHub account / There is an active account whenever the person holds any": [
+        "e3b0c44298fc",
+        "4f92d8376876",
+        "8154e1c6e839"
+      ],
+      "Story: Switch the active GitHub account / The person can switch to their second account": [
+        "e3b0c44298fc",
+        "0171d004cbe5",
+        "8154e1c6e839"
       ]
     },
     "spec/app/index.md": {
       "@document": [
-        "608108f58342"
+        "b5f704bbde9a"
+      ]
+    },
+    "spec/app/maintainer/ci.md": {
+      "@document": [
+        "424e93850e91"
       ],
-      "## Story: Say hello": [
-        "d8f0f549d499"
+      "## Story: Keep CI green on the branches I chose": [
+        "291c929c789d"
       ],
-      "Story: Say hello / A greeter holds the last name it greeted and how many greetings it gave": [
-        "01b6e1433a7b",
-        "78e25a77522e",
-        "c9d907985fcf"
-      ],
-      "Story: Say hello / Only a name that is not empty can be greeted, and a link greets only a name not greeted last": [
-        "bdd884c9eca3",
-        "a5bf154ca475",
-        "4c8d5c0e7326"
-      ],
-      "Story: Say hello / Once someone has been greeted, the greeter holds a name": [
+      "Story: Keep CI green on the branches I chose / A watched branch is green, red, being fixed, or has a fix proposed": [
         "e3b0c44298fc",
-        "0e0cdba29162",
-        "4c8d5c0e7326"
+        "253045414036"
       ],
-      "Story: Say hello / The number of greetings is never negative": [
-        "2bf06e979a4d",
-        "80d9b39629e3",
-        "4c8d5c0e7326"
+      "Story: Keep CI green on the branches I chose / A failing run on a watched branch is noticed, whoever caused it": [
+        "71988b829007",
+        "f00c8ce76d4c",
+        "3f3f1849ec67"
       ],
-      "Story: Say hello / Every step adds exactly one greeting": [
+      "Story: Keep CI green on the branches I chose / A fix arrives as a pull request, never as a push to the watched branch": [
+        "7b2172d6c4e1",
+        "83db6d06bd18",
+        "3f3f1849ec67"
+      ],
+      "Story: Keep CI green on the branches I chose / A fix that cannot be found is given up after three attempts, and the person is told": [
         "e3b0c44298fc",
-        "6b7e0617d1c4",
-        "4c8d5c0e7326"
+        "bbf96fc82ffc",
+        "3f3f1849ec67"
       ],
-      "Story: Say hello / Every step says hello to the name it greeted, once": [
+      "Story: Keep CI green on the branches I chose / A passing run clears the count": [
         "e3b0c44298fc",
-        "cca3a047e14c",
-        "4c8d5c0e7326"
+        "a514745211e1",
+        "3f3f1849ec67"
       ],
-      "Story: Say hello / A greeting is for the name it was given": [
-        "5e236f69ba5f",
-        "d4353377d89c",
-        "0f8a2df8da07"
-      ],
-      "Story: Say hello / The greeter can give a second greeting": [
-        "f7b62219fd51",
-        "c0b6b2a60a60",
-        "4c8d5c0e7326"
-      ],
-      "Story: Say hello / As a tally, a greeter is its count": [
+      "Story: Keep CI green on the branches I chose / A red branch can be fixed, and a fix can be given up": [
         "e3b0c44298fc",
-        "43b6420577ac",
-        "c4404bb2e91c"
+        "ccb3843e30f7",
+        "3f3f1849ec67"
+      ]
+    },
+    "spec/app/maintainer/index.md": {
+      "@document": [
+        "ed3e7e5446fa"
+      ],
+      "## Story: Follow a repository I maintain": [
+        "d85aaa735206"
+      ],
+      "Story: Follow a repository I maintain / A project is its settings and what its loop is doing": [
+        "b37268e64001",
+        "9a4d640ef73e",
+        "3ce6871e7626"
+      ],
+      "Story: Follow a repository I maintain / The person chooses the subscription and the model for each project": [
+        "635412b2d58b",
+        "84a037f430fd",
+        "cebaf029c674"
+      ],
+      "Story: Follow a repository I maintain / The person's own instructions for the project are added after the repository's": [
+        "e3b0c44298fc",
+        "1001092d2289",
+        "cebaf029c674"
+      ],
+      "Story: Follow a repository I maintain / The person chooses whether a merge waits for CI, and whether work runs in a container": [
+        "3a401711d2fd",
+        "b2f854530958",
+        "cebaf029c674"
+      ],
+      "Story: Follow a repository I maintain / The person chooses whether CI is watched and fixed, and on which branches": [
+        "e3b0c44298fc",
+        "d087e153960a",
+        "cebaf029c674"
+      ],
+      "Story: Follow a repository I maintain / Traces are kept in slop.cash until the person turns that off": [
+        "e3b0c44298fc",
+        "80d1e21fb166",
+        "cebaf029c674"
+      ],
+      "Story: Follow a repository I maintain / Unfollowing stops the project and forgets nothing on GitHub": [
+        "cb47522b4935",
+        "1e4749bffb28",
+        "cebaf029c674"
+      ],
+      "## Story: See that it is running": [
+        "624c0e9f4700"
+      ],
+      "Story: See that it is running / A project runs only once it is followed and has a model, and the person can stop it": [
+        "e3b0c44298fc",
+        "3f323576940b",
+        "cebaf029c674"
+      ],
+      "Story: See that it is running / It watches until there is something to do, works on one thing, then watches again": [
+        "e3b0c44298fc",
+        "fadd5d3c4f36",
+        "cebaf029c674"
+      ],
+      "Story: See that it is running / When it cannot work it is held, and says why": [
+        "8bc00c4ee982",
+        "7e348dc7d22d",
+        "cebaf029c674"
+      ],
+      "Story: See that it is running / The loop marks each pass, and a project whose loop went quiet is shown as stalled, never as running": [
+        "7067d5306f40",
+        "5e19d1d49c39",
+        "749f1d06d7b7"
+      ],
+      "Story: See that it is running / A project can be working, and can be held for usage": [
+        "e3b0c44298fc",
+        "65374707da57",
+        "cebaf029c674"
+      ]
+    },
+    "spec/app/maintainer/pr.md": {
+      "@document": [
+        "02d1e2ef57d4"
+      ],
+      "## Story: Review, fix, finish and merge": [
+        "3a02bbac0fa1"
+      ],
+      "Story: Review, fix, finish and merge / A pull request is its stage, its commits, its checks and how often Sloperator has worked on it": [
+        "46bda94ace3d",
+        "32429f4079b0"
+      ],
+      "Story: Review, fix, finish and merge / Sloperator reviews a pull request it has found, and the review ends in a verdict": [
+        "ea32f5a35481",
+        "377bcfcc6504",
+        "3a755f4ad518"
+      ],
+      "Story: Review, fix, finish and merge / An approval is for the commits that were reviewed, and a guarded pull request goes to the person": [
+        "e3b0c44298fc",
+        "2dcb05065237",
+        "3a755f4ad518"
+      ],
+      "Story: Review, fix, finish and merge / A fix runs the code, so an outsider's code is fixed only in a container or with the person's leave": [
+        "5f569c5bfd0f",
+        "c2b248abd7c7"
+      ],
+      "Story: Review, fix, finish and merge / A fix is pushed to the pull request and reviewed again, at most three times": [
+        "ec97084ce9ef",
+        "7ffe2361d3c1",
+        "a0d48adb5974"
+      ],
+      "Story: Review, fix, finish and merge / CI reports on the newest commits": [
+        "e3b0c44298fc",
+        "644b9e68cc26",
+        "3a755f4ad518"
+      ],
+      "Story: Review, fix, finish and merge / An approved pull request whose CI fails is fixed like any other": [
+        "e3b0c44298fc",
+        "35c787f03565",
+        "a0d48adb5974"
+      ],
+      "Story: Review, fix, finish and merge / Sloperator merges only what it approved, never on failing CI, and waits for CI unless told not to": [
+        "d06442946cde",
+        "7dbf62a73987",
+        "3a755f4ad518"
+      ],
+      "Story: Review, fix, finish and merge / A merge GitHub refuses goes to the person": [
+        "43c52ec4a9ba",
+        "5b3b4394991e",
+        "a0d48adb5974"
+      ],
+      "Story: Review, fix, finish and merge / New commits from anyone else void the approval and start the review again": [
+        "e3b0c44298fc",
+        "b67d710da42d",
+        "3a755f4ad518"
+      ],
+      "Story: Review, fix, finish and merge / Work on one pull request is bounded, and a pull request with the person always says why": [
+        "e3b0c44298fc",
+        "75a431a965f7",
+        "3a755f4ad518"
+      ],
+      "Story: Review, fix, finish and merge / The person can send a pull request back for another round, and GitHub can close it": [
+        "e3b0c44298fc",
+        "d8cfd565944c",
+        "3a755f4ad518"
+      ],
+      "Story: Review, fix, finish and merge / A pull request can merge after a fix, merge without waiting, and end with the person": [
+        "e3b0c44298fc",
+        "35e8d3b52be7",
+        "3a755f4ad518"
+      ]
+    },
+    "spec/app/slop/index.md": {
+      "@document": [
+        "ab5e15bc61af"
+      ],
+      "## Story: Sign in to slop.cash": [
+        "261417d78973"
+      ],
+      "Story: Sign in to slop.cash / The sign-in is absent, waiting for my approval, or granted until a time": [
+        "e96c87ebd4d1",
+        "fbf588cac404"
+      ],
+      "Story: Sign in to slop.cash / A grant ends at its time, and nothing is written after it": [
+        "e3b0c44298fc",
+        "02c2fea5fc70",
+        "5c66a2cf4f7b"
+      ]
+    },
+    "spec/app/traces/index.md": {
+      "@document": [
+        "c09942554a85"
+      ],
+      "## Story: Store my traces in slop.cash": [
+        "86d039f1355c"
+      ],
+      "Story: Store my traces in slop.cash / A trace is recorded, cleaned, and stored only with the option on": [
+        "e3b0c44298fc",
+        "2af097f98cca"
+      ],
+      "Story: Store my traces in slop.cash / A trace is cleaned of secrets on this Mac before any of it leaves": [
+        "b59662b6b727",
+        "a53a2c04097b",
+        "d5b6c387a0d4"
+      ],
+      "Story: Store my traces in slop.cash / A trace is stored against the pull request its run opened": [
+        "aac414d737e4",
+        "3ae801245f1c",
+        "d5b6c387a0d4"
+      ],
+      "Story: Store my traces in slop.cash / slop.cash can refuse a trace, and the pull request is never touched by that": [
+        "9740d353c4b4",
+        "cd539411358d",
+        "d5b6c387a0d4"
+      ],
+      "Story: Store my traces in slop.cash / Turning the option off keeps everything not yet stored on this Mac": [
+        "e3b0c44298fc",
+        "c8a247100418",
+        "d5b6c387a0d4"
+      ],
+      "Story: Store my traces in slop.cash / Nothing leaves with the option off, and nothing leaves uncleaned": [
+        "dbb29efcb292",
+        "d18b40324dec",
+        "d5b6c387a0d4"
+      ],
+      "Story: Store my traces in slop.cash / A trace can be stored, and can be withheld": [
+        "e3b0c44298fc",
+        "41638880521f",
+        "d5b6c387a0d4"
       ]
     },
     "spec/index.md": {
       "@document": [
-        "b4f1b3b07f62"
+        "dee30a80c83a"
       ]
     }
   },
-  "contracts": {
-    "apps/app/src/greeting.ts": "6292c9e16ccf"
-  },
+  "contracts": {},
   "unproved": {}
 }

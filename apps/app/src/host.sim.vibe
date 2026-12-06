@@ -1,0 +1,33 @@
+import { Host, HostFailed } from "./host.vibe"
+import type { Sim } from "./sim/index.ts"
+
+export function simulatedHost(sim: Sim, latency: number = 0) {
+  const secrets = new Map<string, string>()
+  const opened: string[] = []
+  const lag = effect () => { if (latency > 0) try sleep(Duration.millis(latency)) }
+  return Layer.succeed(Host, {
+    support: "/Sloperator",
+    simulated: true,
+    run: effect (command, heard) => {
+      try lag()
+      const at = try Clock.currentTimeMillis
+      for (const part of sim.parts) {
+        const found = try sync(() => part.run?.(command, at, heard ?? (() => undefined)))
+        if (found) return found
+      }
+      throw new HostFailed({ what: command.program, why: "command not found" })
+    },
+    request: effect (ask) => {
+      try lag()
+      const at = try Clock.currentTimeMillis
+      for (const part of sim.parts) {
+        const found = try sync(() => part.request?.(ask, at))
+        if (found) return found
+      }
+      throw new HostFailed({ what: ask.url, why: "no such host" })
+    },
+    keep: effect (name, value) => { secrets.set(name, value) },
+    recall: effect (name) => secrets.get(name) ?? "",
+    open: effect (url) => { opened.push(url) },
+  })
+}

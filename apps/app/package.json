@@ -14,6 +14,7 @@
   "dependencies": {
     "@repo/design-system": "workspace:*",
     "@repo/ui": "workspace:*",
+    "@tauri-apps/api": "catalog:",
     "effect": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",

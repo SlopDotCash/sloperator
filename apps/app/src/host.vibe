@@ -1,0 +1,37 @@
+export interface Command {
+  readonly program: string
+  readonly args: readonly string[]
+  readonly env?: Readonly<Record<string, string>>
+  readonly cwd?: string
+  readonly input?: string
+}
+
+export interface Ran {
+  readonly code: number
+  readonly out: string
+  readonly err: string
+}
+
+export interface Ask {
+  readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
+  readonly url: string
+  readonly headers?: Readonly<Record<string, string>>
+  readonly body?: string
+}
+
+export interface Answer {
+  readonly status: number
+  readonly body: string
+}
+
+export error HostFailed { what: string; why: string }
+
+export service Host {
+  readonly support: string
+  readonly simulated: boolean
+  run(command: Command, heard?: (line: string) => void): Ran!HostFailed
+  request(ask: Ask): Answer!HostFailed
+  keep(name: string, value: string): void!HostFailed
+  recall(name: string): string!HostFailed
+  open(url: string): void!HostFailed
+}

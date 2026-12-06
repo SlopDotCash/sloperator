@@ -28,7 +28,9 @@
     "lint:css": "stylelint \"**/*.css\" --allow-empty-input --cache --cache-location .cache/stylelint",
     "quick": "spec tasks typecheck test //#lint:js //#lint:css",
     "verify": "spec tasks build typecheck test test:browser check //#lint:js //#lint:css",
-    "all": "spec tasks"
+    "all": "spec tasks",
+    "desktop:dev": "cd desktop && tauri dev",
+    "desktop:build": "cd desktop && tauri build --bundles app,dmg"
   },
   "devDependencies": {
     "@alchemy.run/cloudflare": "catalog:",
@@ -38,6 +40,7 @@
     "@eslint-react/eslint-plugin": "catalog:",
     "@eslint/js": "catalog:",
     "@repo/design-system": "workspace:*",
+    "@tauri-apps/cli": "catalog:",
     "@types/node": "catalog:",
     "@vitest/browser": "catalog:",
     "@vitest/browser-playwright": "catalog:",

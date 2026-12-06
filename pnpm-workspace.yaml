@@ -18,6 +18,8 @@ catalog:
   "@storybook/addon-vitest": 10.6.7
   "@storybook/react-vite": 10.6.7
   "@tailwindcss/vite": ^4.3.5
+  "@tauri-apps/api": 2.13.0
+  "@tauri-apps/cli": 2.13.0
   "@types/node": ^26.6.6
   "@types/react": ^19.3.0
   "@types/react-dom": ^19.3.0

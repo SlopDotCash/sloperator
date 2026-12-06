@@ -1,0 +1,32 @@
+import type { Cell, Directory, LogLine, World as WorldShape } from "./world.ts"
+import { logLimit } from "./world.ts"
+
+export service World: WorldShape {}
+
+export effect function within<A, E, M>(cell: Cell<M>, program: A!E!M) {
+  const context = try orDie(cell.contextEffect)
+  provide context { return try program }
+}
+
+export effect function edit(change: (directory: Directory) => Directory) {
+  const world = try World
+  try sync(() => world.directory.edit(change))
+}
+
+export effect function listed() {
+  const world = try World
+  return try sync(() => world.directory.get())
+}
+
+export effect function seconds() {
+  return Math.floor((try Clock.currentTimeMillis) / 1000)
+}
+
+export effect function note(log: string, text: string, tone: LogLine["tone"] = "Plain") {
+  const at = try seconds()
+  try edit((directory) => ({ ...directory, logs: { ...directory.logs, [log]: [...(directory.logs[log] ?? []), { at, text, tone }].slice(-logLimit) } }))
+}
+
+export function parsed(text: string): unknown {
+  try { return JSON.parse(text) } catch { return undefined }
+}

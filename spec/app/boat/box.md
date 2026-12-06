@@ -1,0 +1,107 @@
+# Box
+
+One boat.dev machine running one project's work. Sloperator makes a box when
+a job is placed in a container, reuses it for the next job of the same
+project, and stops it once it has sat idle. Times are whole seconds. A box
+always has a time to live on boat's side, so one that Sloperator loses track
+of stops by itself. Why: [PRD, Containers](../../product/prd.md#containers).
+
+## Story: Run a job off my Mac
+
+> As someone running agents all day, I want each project's work on its own
+> machine in the cloud, so that my Mac stays quiet and one project's code
+> never touches another's.
+
+### A box starts, takes one job at a time, and is stopped
+
+```quint
+import index as B from "./index"
+
+type Phase = NoBox | Starting | Idle | Busy | Stopping
+type Box = { phase: Phase, size: B::Size, idleFor: int, upFor: int, jobs: int, failedStart: bool }
+
+pure val idleLimit = 600
+pure val initial: Box = { phase: NoBox, size: B::Small, idleFor: 0, upFor: 0, jobs: 0, failedStart: false }
+
+pure val secondsValues = Set(1, 300, 600)
+
+pure def up(b: Box): bool = b.phase == Idle or b.phase == Busy or b.phase == Stopping
+pure def canStart(b: Box, needGb: int): bool = b.phase == NoBox and needGb >= 0
+pure def start(b: Box, needGb: int): Box =
+  { ...b, phase: Starting, size: B::sizeFor(needGb), idleFor: 0, failedStart: false }
+pure def canCameUp(b: Box): bool = b.phase == Starting
+pure def cameUp(b: Box): Box = { ...b, phase: Idle }
+```
+
+### A box that does not come up leaves the job on the Mac
+
+boat may have no machine free, or the plan may refuse the size. The job then
+runs on the Mac, and its log says why.
+
+```quint
+pure def canFailToStart(b: Box): bool = b.phase == Starting
+pure def failToStart(b: Box): Box = { ...b, phase: NoBox, failedStart: true }
+pure def sometimesAStartFails(b: Box): bool = b.failedStart
+```
+
+### Only an idle box takes a job, and it is idle again when the job ends
+
+```quint
+pure def canBegin(b: Box): bool = b.phase == Idle
+pure def begin(b: Box): Box = { ...b, phase: Busy, idleFor: 0 }
+pure def canFinish(b: Box): bool = b.phase == Busy
+pure def finish(b: Box): Box = { ...b, phase: Idle, idleFor: 0, jobs: b.jobs + 1 }
+pure def sometimesReusedForASecondJob(b: Box): bool = b.jobs > 1
+```
+
+### Time counts what the box costs, and how long it has sat idle
+
+A box costs money from the moment it is up until it is stopped; the project
+screen shows that time at the price of its size.
+
+```quint
+pure def canElapse(b: Box, seconds: int): bool = seconds > 0 and up(b)
+pure def elapse(b: Box, seconds: int): Box =
+  { ...b, upFor: b.upFor + seconds, idleFor: if (b.phase == Idle) b.idleFor + seconds else b.idleFor }
+pure def costCents(b: Box): int = b.upFor * B::milliDollarsPerHourOf(b.size) / 36000
+```
+
+### A box idle for ten minutes is stopped, and one with a job is never stopped by the clock
+
+The person can stop an idle box at any time. Stopping keeps its disk, so the
+next job of the project starts warm.
+
+```quint
+pure def canStop(b: Box): bool = b.phase == Idle
+pure def stop(b: Box): Box = { ...b, phase: Stopping }
+pure def canStopped(b: Box): bool = b.phase == Stopping
+pure def stopped(b: Box): Box = { ...b, phase: NoBox, idleFor: 0 }
+pure def overdue(b: Box): bool = b.phase == Idle and b.idleFor >= idleLimit
+pure def stepOnlyAnIdleBoxIsStopped(before: Box, via: str, after: Box): bool =
+  after.phase == Stopping implies (before.phase == Idle or before.phase == Stopping)
+```
+
+### A box lost while it works leaves its job to be run again
+
+boat can reclaim a machine, and the network can drop. The job is not lost:
+it is placed again, as a new job.
+
+```quint
+pure def canLose(b: Box): bool = up(b) or b.phase == Starting
+pure def lose(b: Box): Box = { ...b, phase: NoBox, idleFor: 0 }
+```
+
+### Counts never go backwards or below zero, and only an idle box counts idle time
+
+```quint
+pure def alwaysCountsAreNeverNegative(b: Box): bool = b.idleFor >= 0 and b.upFor >= 0 and b.jobs >= 0
+pure def alwaysOnlyAnIdleBoxCountsIdleTime(b: Box): bool = b.phase == Idle or b.phase == Stopping or b.idleFor == 0
+pure def stepTheBillNeverShrinks(before: Box, after: Box): bool = after.upFor >= before.upFor and after.jobs >= before.jobs
+```
+
+### An idle box past its limit is stopped
+
+```quint
+pure def leadsToAnOverdueBoxStops(b: Box, later: Box): bool = overdue(b) implies not(overdue(later))
+pure val fair_stop = "weak"
+```

@@ -34,3 +34,5 @@ build/
 **/test/__traces__/bombadil/
 test/__traces__/
 .DS_Store
+desktop/target/
+desktop/gen/

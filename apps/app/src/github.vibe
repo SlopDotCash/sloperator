@@ -1,0 +1,130 @@
+// spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "Story: Switch the active GitHub account"
+import type { Event } from "../gen/app__github.effect.vibe"
+import { Machine } from "../gen/app__github.effect.vibe"
+import { World, edit, listed, parsed, within } from "./engine.vibe"
+import { Host } from "./host.vibe"
+import type { Answer, Ask } from "./host.vibe"
+import { nothingPaired } from "./world.ts"
+
+export error GitHubRefused { status: number; body: string }
+export error NoSuchAccount { handle: string }
+export error SignInFailed { why: string }
+
+schema SignedIn { login: string; state: string }
+schema Hosts { hosts: Record<string, SignedIn[]> }
+schema Paired { device_code: string; user_code: string; verification_uri: string; expires_in: number; interval: number }
+schema Granted { access_token?: string; error?: string }
+schema User { login: string; name: string | null }
+
+const scopes = "repo workflow read:org"
+const tokenName = (handle: string) => `github/${handle}`
+const form = (fields: Record<string, string>) => new URLSearchParams(fields).toString()
+
+effect function send(event: Event) {
+  const world = try World
+  return try within(world.github, effect { return try (try Machine).send(event) })
+}
+
+export effect function tokenOf(handle: string) {
+  const host = try Host
+  const entry = (try listed()).github.find((held) => held.handle === handle)
+  if (!entry) throw new NoSuchAccount({ handle })
+  if (entry.via === "Device") return try host.recall(tokenName(handle))
+  return (try host.run({ program: "gh", args: ["auth", "token", "--hostname", "github.com", "--user", handle] })).out.trim()
+}
+
+effect function asked(token: string, ask: Pick<Ask, "method" | "body"> & { path: string }) {
+  const host = try Host
+  const answer: Answer = try host.request({
+    method: ask.method,
+    url: `https://api.github.com${ask.path}`,
+    headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "sloperator" },
+    body: ask.body,
+  })
+  if (answer.status >= 400) throw new GitHubRefused({ status: answer.status, body: answer.body })
+  return parsed(answer.body)
+}
+
+export effect function github(handle: string, method: Ask["method"], path: string, body?: unknown) {
+  return try asked(try tokenOf(handle), { method, path, body: body === undefined ? undefined : JSON.stringify(body) })
+}
+
+effect function hold(handle: string, name: string, via: "Device" | "Cli") {
+  const known = (try listed()).github.some((held) => held.handle === handle)
+  try send({ type: "finishSignIn", handle, known })
+  try edit((directory) => ({ ...directory, github: [...directory.github.filter((held) => held.handle !== handle), { handle, name, via }] }))
+}
+
+effect function pair(client: string) {
+  const host = try Host
+  const begun = try host.request({ method: "POST", url: "https://github.com/login/device/code", headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" }, body: form({ client_id: client, scope: scopes }) })
+  const paired = Schema.decodeUnknownOption(Paired)(parsed(begun.body))
+  if (Option.isNone(paired)) throw new SignInFailed({ why: "GitHub gave no code" })
+  const { device_code, user_code, verification_uri, expires_in } = paired.value
+  try edit((directory) => ({ ...directory, pairing: { ...directory.pairing, github: { code: user_code, url: verification_uri } } }))
+  try host.open(verification_uri)
+  let wait = paired.value.interval
+  let left = expires_in
+  while (left > 0) {
+    try sleep(Duration.seconds(wait))
+    left -= wait
+    const polled = try host.request({ method: "POST", url: "https://github.com/login/oauth/access_token", headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" }, body: form({ client_id: client, device_code, grant_type: "urn:ietf:params:oauth:grant-type:device_code" }) })
+    const granted = Option.getOrElse(Schema.decodeUnknownOption(Granted)(parsed(polled.body)), (): Granted => ({ error: "unreadable" }))
+    if (granted.access_token) return granted.access_token
+    if (granted.error === "slow_down") wait += 5
+    else if (granted.error !== "authorization_pending") throw new SignInFailed({ why: granted.error ?? "refused" })
+  }
+  throw new SignInFailed({ why: "the code ran out" })
+}
+
+export effect function signIn() {
+  const host = try Host
+  const client = (try listed()).githubClient
+  if (client === "") throw new SignInFailed({ why: "no client id" })
+  try send({ type: "startSignIn" })
+  return try onExit(effect {
+    const token = try pair(client)
+    const user = Schema.decodeUnknownOption(User)(try asked(token, { method: "GET", path: "/user" }))
+    if (Option.isNone(user)) throw new SignInFailed({ why: "GitHub did not say who signed in" })
+    try host.keep(tokenName(user.value.login), token)
+    try hold(user.value.login, user.value.name ?? user.value.login, "Device")
+    return user.value.login
+  }, (exit) => effect {
+    try edit((directory) => ({ ...directory, pairing: { ...directory.pairing, github: nothingPaired } }))
+    if (Exit.isFailure(exit)) try ignore(send({ type: "abandonSignIn" }))
+  })
+}
+
+export effect function abandonSignIn() {
+  try send({ type: "abandonSignIn" })
+}
+
+export effect function onThisMac() {
+  const host = try Host
+  const ran = try host.run({ program: "gh", args: ["auth", "status", "--json", "hosts"] })
+  const hosts = Option.getOrElse(Schema.decodeUnknownOption(Hosts)(parsed(ran.out)), (): Hosts => ({ hosts: {} }))
+  const held = (try listed()).github
+  return (hosts.hosts["github.com"] ?? []).filter((found) => found.state === "success" && !held.some((entry) => entry.handle === found.login)).map((found) => found.login)
+}
+
+export effect function takeFromThisMac(handle: string) {
+  try send({ type: "startSignIn" })
+  try tapError(hold(handle, handle, "Cli"), () => ignore(send({ type: "abandonSignIn" })))
+}
+
+export effect function choose(handle: string) {
+  try send({ type: "choose", handle })
+}
+
+export effect function remove(handle: string) {
+  const host = try Host
+  const world = try World
+  const state = try within(world.github, effect { return try (try Machine).get() })
+  const entries = (try listed()).github
+  const entry = entries.find((held) => held.handle === handle)
+  if (!entry) throw new NoSuchAccount({ handle })
+  if (state.active === handle) try send({ type: "removeActive", heir: entries.find((held) => held.handle !== handle)?.handle ?? "" })
+  else try send({ type: "removeOther", handle })
+  if (entry.via === "Device") try host.keep(tokenName(handle), "")
+  try edit((directory) => ({ ...directory, github: directory.github.filter((held) => held.handle !== handle) }))
+}
