@@ -17,8 +17,10 @@ Why: [PRD, Maintainer](../../product/prd.md#maintainer).
 ### A project is its settings and what its loop is doing
 
 Sloperator offers only repositories where the active GitHub account may
-merge. A project starts unfollowed, waiting for CI before it merges, not
-fixing CI, working on this Mac, and offering its traces to slop.cash.
+merge. A project starts unfollowed and stopped, with no model or
+instructions of its own and no branch watched: waiting for CI before it
+merges, not fixing CI, working on this Mac, never running an outsider's code
+here, and with its traces setting on. Following it changes nothing else.
 
 ```quint
 import index as A from "../accounts/index"

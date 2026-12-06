@@ -18,7 +18,7 @@ function Shown({ view, go }: { view: View; go: (view: View) => void }) {
   switch (view) {
     case "Overview": return <OverviewScreen go={go} />;
     case "Accounts": return <AccountsScreen />;
-    case "GitHub": return <GitHubScreen />;
+    case "GitHub": return <GitHubScreen go={go} />;
     case "Containers": return <ContainersScreen />;
     case "Maintainer": return <MaintainerScreen />;
     case "Contributor": return <ContributorScreen />;

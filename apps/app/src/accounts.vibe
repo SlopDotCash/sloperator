@@ -1,6 +1,7 @@
 // spec/app/accounts/index.md, "Story: See what is left on each account"; spec/app/accounts/index.md, "Story: Stay signed in"; spec/app/accounts/roster.md, "Story: Switch the active account"; spec/app/accounts/roster.md, "Story: Keep working when an account runs out"
 import * as One from "../gen/app__accounts.effect.vibe"
 import * as Many from "../gen/app__accounts__roster.effect.vibe"
+import * as Project from "../gen/app__maintainer.effect.vibe"
 import { type Cli, World, edit, listed, note, parsed, seconds, within } from "./engine.vibe"
 import { NoSuchAccount, SignInFailed } from "./github.vibe"
 import { type Command, Host, reasonOf } from "./host.vibe"
@@ -55,7 +56,6 @@ const daySeconds = 86400
 const readEvery = 5
 const probeSeconds = 30
 const signInSeconds = 600
-const signing = "accounts/signing"
 const geminiSettings = { security: { auth: { selectedType: "oauth-personal" } } }
 const gone: Seen = { alive: false, label: "", plan: "", ends: 0 }
 
@@ -275,21 +275,18 @@ effect function signedIn(entry: AccountEntry, again: boolean) {
     if (url !== undefined && now.url === "") world.directory.edit(paired({ url }))
     else if (url === undefined && /code|paste|press|enter|select/i.test(line)) world.directory.edit(paired({ code: line.trim() }))
   }
-  try edit((directory) => ({ ...paired(nothingPaired)(directory), kept: { ...directory.kept, [signing]: entry.id } }))
+  try edit((directory) => ({ ...paired(nothingPaired)(directory), signing: entry.id }))
   return try onExit(effect {
     const seen = entry.provider === "Gemini" ? try.race [loggedIn(entry, heard), arrived(entry)] : try loggedIn(entry, heard)
     const now = try seconds()
     if (!seen.alive || (seen.ends > 0 && seen.ends <= now)) throw new SignInFailed({ why: `${vendors[entry.provider].program} did not say who signed in` })
     return { seen, expires: lapsesAt(seen, now) }
-  }, () => edit((directory) => {
-    const { [signing]: _done, ...kept } = directory.kept
-    return { ...paired(nothingPaired)(directory), kept }
-  }))
+  }, () => edit((directory) => ({ ...paired(nothingPaired)(directory), signing: "" })))
 }
 
 export effect function answer(text: string) {
   const host = try Host
-  const id = (try listed()).kept[signing] ?? ""
+  const id = (try listed()).signing
   if (id === "") throw new SignInFailed({ why: "no sign-in is waiting for an answer" })
   try host.say(loginOf(id), `${text.trim()}\n`)
 }
@@ -376,6 +373,17 @@ export effect function dismiss(provider: Provider) {
   try tell(provider, { type: "dismiss" })
 }
 
+effect function unassigned(id: string) {
+  const world = try World
+  for (const project of (try listed()).projects) {
+    try within(try sync(() => world.project(project.id)), effect {
+      const machine = try Project.Machine
+      const now = try machine.get()
+      if (now.account === id) try ignore(machine.send({ type: "setAgent", provider: now.provider, account: "", model: now.model }))
+    })
+  }
+}
+
 export effect function remove(id: string) {
   const entry = try entryOf(id)
   const state = try stateOf(id)
@@ -385,7 +393,8 @@ export effect function remove(id: string) {
   else if (Many.readyOthers(roster) > 0) try tell(entry.provider, { type: "removeActive", heir: try heirOf(entry.provider, id), heirSpent: false })
   else try tell(entry.provider, { type: "removeActive", heir: (try listed()).accounts.find((held) => held.provider === entry.provider && held.id !== id)?.id ?? "", heirSpent: true })
   if (One.canSignOut(state)) try send(id, { type: "signOut" })
-  try edit((directory) => ({ ...directory, accounts: directory.accounts.filter((held) => held.id !== id) }))
+  try edit((directory) => ({ ...directory, accounts: directory.accounts.filter((held) => held.id !== id), contributor: directory.contributor.account === id ? { ...directory.contributor, account: "" } : directory.contributor }))
+  try unassigned(id)
   const vendor = vendors[entry.provider]
   if (vendor.logout.length > 0) try ignore(cli(entry, vendor.logout, { timeout: 60 }))
   try ignore(discard(entry))

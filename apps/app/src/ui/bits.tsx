@@ -91,6 +91,7 @@ export function Out({ href, className, onClick, ...props }: OutProps) {
 
 const failures: Record<string, string> = {
   NoGitHub: "No GitHub account is signed in",
+  CannotConfine: "This subscription cannot be kept inside a container, so outside code was not run",
   Missing: "A command-line tool this needs is not installed",
   TimedOut: "It took too long and was stopped",
   Offline: "The network is unreachable",

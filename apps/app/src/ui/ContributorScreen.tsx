@@ -30,6 +30,7 @@ const staged: Record<Stage, { tone: Tone; label: string }> = {
 
 const shownOf = (item: Item): { tone: Tone; label: string } => (droppedAsRefused(item) ? { tone: "Bad", label: "Dropped: GitHub refused it" } : item.stage === "Working" && item.refusals > 0 ? { tone: "Warn", label: "Submission refused: trying again" } : staged[item.stage]);
 const money = (cents: number): string => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+const pullOf = (entry: ItemEntry): number => (entry.kind === "Proof" ? entry.number : Number(/\/pull\/(\d+)$/.exec(entry.result)?.[1] ?? 0));
 const field = "h-9 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 function keyed(lines: readonly LogLine[]): { key: string; line: LogLine }[] {
@@ -42,12 +43,13 @@ function keyed(lines: readonly LogLine[]): { key: string; line: LogLine }[] {
   });
 }
 
-function ItemRow({ entry }: { entry: ItemEntry }) {
+function ItemRow({ entry, fees }: { entry: ItemEntry; fees: readonly string[] }) {
   const { world } = useSloperator();
   const { state } = useItem(world.item(entry.id));
   if (!state) return null;
   const { tone, label } = shownOf(state);
   const out = state.stage === "Skipped" || state.stage === "Dropped";
+  const fee = pullOf(entry) > 0 && fees.includes(String(pullOf(entry)));
   return (
     <li className="flex items-center gap-3 py-1.5 text-sm">
       <Dot tone={tone} label={label} />
@@ -55,6 +57,7 @@ function ItemRow({ entry }: { entry: ItemEntry }) {
         {entry.number > 0 ? `#${entry.number} ` : ""}{entry.title}
       </Out>
       {state.attempts > 0 && state.stage !== "Done" && <span aria-label="Attempts used" className="text-xs text-muted-foreground tabular-nums">{state.attempts}/{maxAttempts}</span>}
+      {fee && <span title="Pay it on slop.cash yourself if you want this pull request counted. Sloperator never pays." className="text-xs text-warn">fee asked</span>}
       {entry.result !== "" && <Out className="text-xs text-primary" href={entry.result}>{entry.kind === "Review" ? "review" : "pull request"}</Out>}
     </li>
   );
@@ -62,6 +65,7 @@ function ItemRow({ entry }: { entry: ItemEntry }) {
 
 function Inventory({ project }: { project: FundedEntry }) {
   const log = useDirectory((directory) => directory.logs[`contributor/${project.id}`]);
+  const fees = useDirectory((directory) => directory.kept[`contributor/${project.id}/fees`] ?? "").split(",");
   return (
     <section aria-label={`Work in ${project.repo}`} className="flex flex-col gap-4">
       {project.items.length === 0 ? <EmptyState title={project.inventoried ? "Nothing to do here" : "No inventory yet"} /> : kinds.map(({ kind, label }) => {
@@ -69,7 +73,7 @@ function Inventory({ project }: { project: FundedEntry }) {
         return items.length === 0 ? null : (
           <div key={kind}>
             <h2 className="text-xs font-medium text-muted-foreground">{label}</h2>
-            <ul>{items.map((entry) => <ItemRow key={entry.id} entry={entry} />)}</ul>
+            <ul>{items.map((entry) => <ItemRow key={entry.id} entry={entry} fees={fees} />)}</ul>
           </div>
         );
       })}

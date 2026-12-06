@@ -1,14 +1,18 @@
 // spec/app/traces/index.md, "Story: Store my traces in slop.cash"; spec/app/traces/index.md, "An upload under way is finished or given up, and the trace is not withheld meanwhile"; spec/app/traces/index.md, "A withheld trace that has not been stored can be shared again"; spec/app/traces/index.md, "The copy on this Mac can be discarded, and what slop.cash holds is not touched by that"
 import type { Event } from "../gen/app__traces.effect.vibe"
 import { Machine, canBeginUpload, canClean, canFailUpload, canWithhold, inSlopCash, waitsForSignIn } from "../gen/app__traces.effect.vibe"
-import { clean, leaks } from "./clean.ts"
-import { World, edit, listed, note, seconds, within } from "./engine.vibe"
+import { homeOf } from "./accounts.vibe"
+import { cleanLine, leaks } from "./clean.ts"
+import { World, edit, listed, note, parsed, seconds, within } from "./engine.vibe"
+import { tokenOf } from "./github.vibe"
 import { Host } from "./host.vibe"
 import type { HostFailed } from "./host.vibe"
+import { byteSize, commitOrNull, exported, guardPlan, knownSecrets, machineOf, maxGuardFileBytes, maxGuardTotalBytes, serialized, sessionContentType, sessionFrom, sessionIdIn, writtenIn } from "./session.ts"
+import type { Checkout } from "./session.ts"
 import { measured } from "./sha256.ts"
 import type { Measured } from "./sha256.ts"
 import * as Slop from "./slop.vibe"
-import type { TraceEntry } from "./world.ts"
+import type { Provider, TraceEntry } from "./world.ts"
 
 export interface Run {
   readonly project: string
@@ -21,6 +25,10 @@ export interface Run {
   readonly node?: string
   readonly provider?: string
   readonly model?: string
+  readonly account?: string
+  readonly checkout?: string
+  readonly startCommit?: string
+  readonly endCommit?: string
 }
 
 export error NoSuchTrace { id: string }
@@ -29,17 +37,142 @@ export error NotWaiting { id: string }
 
 schema Created { serverRunId: string; state?: string }
 schema Intended { uploadUrl: string }
+schema Licensed { license: { spdx_id: string } }
 
 const client = "sloperator"
 const clientVersion = "0.1.0"
 const terms = "private-trace-v4"
-const contentType = "text/plain"
+export const mediaOf = (entry: Pick<TraceEntry, "path">) => (entry.path.endsWith(".ndjson") ? sessionContentType : "text/plain")
 const retrySeconds = 60
 const pullOf = (url: string) => Number(/\/pull\/(\d+)$/.exec(url)?.[1] ?? 0)
 const flying = new Set<string>()
 
 const transient = (error: unknown) => !(error instanceof Slop.SlopRefused) || error.status === 401 || error.status === 408 || error.status === 429 || error.status >= 500
 const delayAfter = (error: unknown) => Math.min(600, Math.max(30, error instanceof Slop.SlopRefused ? (error.retry ?? retrySeconds) : retrySeconds))
+
+const credentialFiles: Record<Provider, (home: string) => readonly (readonly [string, string])[]> = {
+  Claude: (home) => [[".claude/.credentials.json", `${home}/.credentials.json`]],
+  ChatGPT: (home) => [[".codex/auth.json", `${home}/auth.json`]],
+  Grok: (home) => [["grok/auth.json", `${home}/auth.json`]],
+  Gemini: (home) => [[".gemini/oauth_creds.json", `${home}/.gemini/oauth_creds.json`]],
+}
+
+effect function readOr(path: string) {
+  const host = try Host
+  return host.read(path) catch () => ""
+}
+
+effect function listOr(path: string) {
+  const host = try Host
+  const none: readonly string[] = []
+  return host.list(path) catch () => none
+}
+
+effect function claudeFile(home: string, session: string) {
+  for (const folder of try listOr(`${home}/projects`)) {
+    const text = try readOr(`${home}/projects/${folder}/${session}.jsonl`)
+    if (text !== "") return text
+  }
+  return ""
+}
+
+effect function codexFile(home: string, thread: string) {
+  const newest = (names: readonly string[]) => [...names].sort().reverse()
+  for (const year of newest(try listOr(`${home}/sessions`))) {
+    for (const month of newest(try listOr(`${home}/sessions/${year}`))) {
+      for (const day of newest(try listOr(`${home}/sessions/${year}/${month}`))) {
+        const name = (try listOr(`${home}/sessions/${year}/${month}/${day}`)).find((each) => each.startsWith("rollout-") && each.endsWith(`${thread}.jsonl`))
+        if (name !== undefined) return try readOr(`${home}/sessions/${year}/${month}/${day}/${name}`)
+      }
+    }
+  }
+  return ""
+}
+
+const linesOf = (text: string) => text.split("\n").filter((line) => line.trim() !== "")
+
+effect function sessionOf(run: Run) {
+  const host = try Host
+  const lines = try sync(() => linesOf(run.transcript))
+  const entry = (try listed()).accounts.find((each) => each.id === run.account)
+  const provider = entry?.provider ?? run.provider ?? ""
+  const id = try sync(() => sessionIdIn(lines, provider === "ChatGPT" ? "thread_id" : "session_id"))
+  let file = ""
+  if (entry && id !== "" && provider === "Claude") file = try claudeFile(homeOf(host.support, entry), id)
+  if (entry && id !== "" && provider === "ChatGPT") file = try codexFile(homeOf(host.support, entry), id)
+  return try sync(() => sessionFrom(provider, lines, linesOf(file)))
+}
+
+effect function listing(root: string, args: readonly string[]) {
+  const host = try Host
+  const ran = host.run({ program: "git", args: ["-C", root, ...args], timeout: 120 }) catch () => undefined
+  return ran === undefined || ran.code !== 0 ? null : ran.out.split("\0").filter((each) => each !== "")
+}
+
+effect function licenceOf(repository: string) {
+  const host = try Host
+  const answer = host.request({ method: "GET", url: `https://api.github.com/repos/${repository}/license`, headers: { accept: "application/vnd.github+json", "user-agent": client }, timeout: 5 }) catch () => undefined
+  if (answer === undefined || answer.status !== 200) return null
+  const found = Schema.decodeUnknownOption(Licensed)(parsed(answer.body))
+  return Option.isSome(found) && found.value.license.spdx_id !== "" ? found.value.license.spdx_id : null
+}
+
+effect function checkoutOf(run: Run) {
+  const host = try Host
+  const root = run.checkout ?? ""
+  if (root === "") {
+    const none: Checkout = { root: `${host.support}/work/none`, tracked: null, others: null, ignored: null, licence: null }
+    return none
+  }
+  const found: Checkout = {
+    root,
+    tracked: try listing(root, ["ls-files", "-z"]),
+    others: try listing(root, ["ls-files", "-z", "-o"]),
+    ignored: try listing(root, ["ls-files", "-z", "-o", "-i", "--exclude-standard"]),
+    licence: try licenceOf(run.repo ?? run.project),
+  }
+  return found
+}
+
+effect function knownFor(checkout: Checkout, written: readonly string[]) {
+  const host = try Host
+  const directory = try listed()
+  const credentials: (readonly [string, string])[] = []
+  for (const entry of directory.accounts) {
+    for (const [name, path] of credentialFiles[entry.provider](homeOf(host.support, entry))) {
+      const text = try readOr(path)
+      if (text !== "") credentials.push([name, text])
+    }
+  }
+  const extra: string[] = [Slop.bearer() catch () => ""]
+  for (const account of directory.github) extra.push(tokenOf(account.handle) catch () => "")
+  const plan = try sync(() => guardPlan(checkout, written))
+  const texts: string[] = []
+  let left = maxGuardTotalBytes
+  let capped = plan.capped
+  for (const path of plan.paths) {
+    const text = try readOr(path)
+    const size = try sync(() => byteSize(text))
+    if (size > maxGuardFileBytes) continue
+    if (size > left) {
+      capped = true
+      break
+    }
+    left -= size
+    if (!text.includes("\u0000")) texts.push(text)
+  }
+  return try sync(() => knownSecrets(credentials, texts, capped, extra.filter((each) => each !== "")))
+}
+
+effect function exportOf(run: Run) {
+  const host = try Host
+  const session = try sessionOf(run)
+  const checkout = try checkoutOf(run)
+  const mac = try sync(() => machineOf(host.support))
+  const written = try sync(() => writtenIn(session, checkout.root, mac.homeDir))
+  const known = try knownFor(checkout, written)
+  return try sync(() => serialized(exported(session, checkout, mac, known, { client, clientVersion, provider: run.provider ?? "", model: run.model ?? "", repository: run.repo ?? run.project, startCommit: commitOrNull(run.startCommit), endCommit: commitOrNull(run.endCommit) }, cleanLine)))
+}
 
 effect function cell(id: string) {
   const world = try World
@@ -95,9 +228,9 @@ effect function sent(entry: TraceEntry, token: string, size: Measured) {
     if (created.value.state === "finalized") return ""
     const run = `/${encodeURIComponent(created.value.serverRunId)}`
     if (created.value.state !== "trace_uploaded") {
-      const intended = Schema.decodeUnknownOption(Intended)(try post(`${run}/trace-intents`, "intent", { sha256: size.sha256, sizeBytes: size.bytes, contentType, termsVersion: terms }))
+      const intended = Schema.decodeUnknownOption(Intended)(try post(`${run}/trace-intents`, "intent", { sha256: size.sha256, sizeBytes: size.bytes, contentType: mediaOf(entry), termsVersion: terms }))
       if (Option.isNone(intended) || !intended.value.uploadUrl.startsWith(`${Slop.slopApi}/api/v1/trace-uploads/`)) throw new Slop.SlopRefused({ status: 502, code: "unreadable", why: "slop.cash gave no place to put the trace" })
-      Slop.slopAsk({ method: "PUT", url: intended.value.uploadUrl, headers: { "content-type": contentType, digest: `sha-256=${size.sha256}`, "user-agent": client }, file: entry.path }) catch effect (error) => {
+      Slop.slopAsk({ method: "PUT", url: intended.value.uploadUrl, headers: { "content-type": mediaOf(entry), digest: `sha-256=${size.sha256}`, "user-agent": client }, file: entry.path }) catch effect (error) => {
         if (error instanceof Slop.SlopRefused && error.status === 410 && error.code === "upload_capability_invalid") return undefined
         throw error
       }
@@ -151,7 +284,7 @@ export effect function upload(id: string) {
 export effect function capture(run: Run): string!HostFailed!(World | Host) {
   const host = try Host
   const at = try seconds()
-  const text = try sync(() => clean(run.transcript))
+  const text = try exportOf(run)
   const size = try sync(() => measured(text))
   const folder = `${host.support}/traces`
   const kind = run.kind ?? "Maintainer"
@@ -162,11 +295,11 @@ export effect function capture(run: Run): string!HostFailed!(World | Host) {
     let count = 1
     while (listing.traces.some((each) => each.id === `run-${at}-${count}-trace`)) count += 1
     id = `run-${at}-${count}-trace`
-    const entry: TraceEntry = { id, project: run.project, pull: run.pull || pullOf(url), at, bytes: size.bytes, kind, repo: run.repo ?? run.project, url, node: run.node ?? "", path: `${folder}/${id}.txt`, sha256: size.sha256, provider: run.provider ?? "", model: run.model ?? "", why: "", retryAt: 0 }
+    const entry: TraceEntry = { id, project: run.project, pull: run.pull || pullOf(url), at, bytes: size.bytes, kind, repo: run.repo ?? run.project, url, node: run.node ?? "", path: `${folder}/${id}.ndjson`, sha256: size.sha256, provider: run.provider ?? "", model: run.model ?? "", why: "", retryAt: 0 }
     return { ...listing, traces: [entry, ...listing.traces] }
   })
   try orDie(send(id, { type: "record", share }))
-  host.write(`${folder}/${id}.txt`, text) catch effect (error) => {
+  host.write(`${folder}/${id}.ndjson`, text) catch effect (error) => {
     try dropped(id)
     throw error
   }
@@ -217,12 +350,14 @@ export effect function remove(id: string) {
 }
 
 export effect function tick() {
+  for (const entry of (try listed()).traces) {
+    if ((try held(entry.id)).sending && !flying.has(entry.id)) try send(entry.id, { type: "failUpload" })
+  }
   try Slop.tick()
   const now = try seconds()
   let stored = 0
   for (const entry of (try listed()).traces) {
     const state = try held(entry.id)
-    if (state.sending && !flying.has(entry.id)) try send(entry.id, { type: "failUpload" })
     if (entry.kind !== "Contributor" || !waitsForSignIn(state) || (entry.retryAt ?? 0) > now || !(try Slop.signedIn())) continue
     const outcome = upload(entry.id) catch () => "Waiting" as const
     if (outcome === "Stored") stored += 1

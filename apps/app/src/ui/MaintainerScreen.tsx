@@ -8,8 +8,9 @@ import { type Hold, type Project, type Shown, shown } from "../../gen/app__maint
 import { useMachine as useWatch } from "../../gen/app__maintainer__ci.react.ts";
 import type { Health } from "../../gen/app__maintainer__ci.ts";
 import { useMachine as usePull } from "../../gen/app__maintainer__pr.react.ts";
-import { type Ci, type Stage, type Why, maxAttempts } from "../../gen/app__maintainer__pr.ts";
+import { type Ci, type Pr, type Stage, type Why, maxAttempts } from "../../gen/app__maintainer__pr.ts";
 import * as Accounts from "../accounts.vibe";
+import { confines } from "../agent.vibe";
 import * as Maintainer from "../maintainer.vibe";
 import type { Repository } from "../repo.vibe";
 import type { ProjectEntry, Provider, PullEntry } from "../world.ts";
@@ -44,7 +45,7 @@ const checks: Record<Ci, Standing> = {
   Passing: { tone: "Ok", label: "CI passing" },
   Failing: { tone: "Bad", label: "CI failing" },
 };
-const whys: Record<Why, string> = { NoReason: "", OutOfAttempts: "Out of tries", Refused: "Refused", Guarded: "Changes guarded files", NeedsABox: "Outside code not allowed", MergeRefused: "GitHub refused the merge", NoVerdict: "No verdict", CannotPush: "Fix not pushed" };
+const whys: Record<Why, string> = { NoReason: "", OutOfAttempts: "Out of tries", Refused: "Refused", Guarded: "Changes guarded files", NeedsABox: "Outside code needs a box", MergeRefused: "GitHub refused the merge", NoVerdict: "No verdict", CannotPush: "Fix not pushed" };
 const healths: Record<Health, Standing> = {
   Green: { tone: "Ok", label: "green" },
   Red: { tone: "Bad", label: "red" },
@@ -61,6 +62,12 @@ function told(project: Project, at: number, doing: string): string {
   if (seen === "ShownStalled") return `Stalled. Last pass ${ago(at - project.beat)}`;
   if (seen === "ShownStopped") return project.model === "" ? "Stopped. Choose a model to start" : "Stopped";
   return doing !== "" ? doing : `Watching. Nothing to do. Last pass ${ago(at - project.beat)}`;
+}
+
+function handedWhy(state: Pr, project: Project, boxed: boolean): string {
+  if (state.why !== "NeedsABox") return whys[state.why];
+  if (state.guarded) return "";
+  return boxed && !confines[project.provider] ? `${project.provider} cannot be held to a box` : whys.NeedsABox;
 }
 
 function PullDot({ id, number }: { id: string; number: number }) {
@@ -87,7 +94,7 @@ function ProjectRow({ entry, at, open }: { entry: ProjectEntry; at: number; open
   );
 }
 
-function PullRow({ id, pull, acting }: { id: string; pull: PullEntry; acting: Acting }) {
+function PullRow({ id, pull, project, boxed, acting }: { id: string; pull: PullEntry; project: Project; boxed: boolean; acting: Acting }) {
   const { world } = useSloperator();
   const { state, can } = usePull(world.pull(id, pull.number));
   if (!state || state.stage === "Unseen") return null;
@@ -98,7 +105,7 @@ function PullRow({ id, pull, acting }: { id: string; pull: PullEntry; acting: Ac
       <Dot tone={done ? "Idle" : tone} label={label} />
       <div className="flex min-w-0 flex-1 flex-col">
         <Out href={pull.url} className="truncate text-sm font-medium no-underline hover:underline">#{pull.number} {pull.title}</Out>
-        <span className="truncate text-xs text-muted-foreground">{[label, pull.author, state.outside ? "outside" : "", state.guarded ? "guarded" : "", state.why === "NeedsABox" && state.guarded ? "" : whys[state.why], state.stage === "NeedsPerson" ? pull.said : ""].filter((part) => part !== "").join(" · ")}</span>
+        <span className="truncate text-xs text-muted-foreground">{[label, pull.author, state.outside ? "outside" : "", state.guarded ? "guarded" : "", handedWhy(state, project, boxed), state.stage === "NeedsPerson" ? pull.said : ""].filter((part) => part !== "").join(" · ")}</span>
       </div>
       {can({ type: "retry" }) && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Maintainer.retry(id, pull.number))}>Send back</Button>}
       <span role="meter" aria-label="Tries" aria-valuemin={0} aria-valuemax={maxAttempts} aria-valuenow={state.attempts} title={`${state.attempts} of ${maxAttempts} tries used`} className="flex shrink-0 gap-0.5">
@@ -224,7 +231,7 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
           <Toggle label="Run in a container" on={state.inBox} offered={can({ type: "setInBox", on: !state.inBox }) && (boat.state.offered || state.inBox)} busy={acting.busy} set={(on) => void acting.act(Maintainer.setInBox(id, on))} />
           <Toggle label="Watch CI and fix" on={state.fixCi} offered={can({ type: "setFixCi", on: !state.fixCi })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setFixCi(id, on))} />
           <Toggle label="Allow outside code on this Mac" on={state.runsOutsideCode} offered={can({ type: "setRunsOutsideCode", on: !state.runsOutsideCode })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setRunsOutsideCode(id, on))} />
-          <Toggle label="Offer traces to slop.cash (maintainer runs stay on this Mac)" on={state.traces} offered={can({ type: "setTraces", on: !state.traces })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setTraces(id, on))} />
+          <Toggle label="Offer traces to slop.cash (this project's runs stay on this Mac, cleaned)" on={state.traces} offered={can({ type: "setTraces", on: !state.traces })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setTraces(id, on))} />
         </div>
         {state.fixCi && (
           <ul aria-label="Watched branches" className="flex flex-wrap items-center gap-2">
@@ -236,7 +243,7 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
           </ul>
         )}
       </section>
-      {entry.pulls.length === 0 ? <EmptyState title="No pull requests yet" /> : <ul aria-label="Pull requests" className="flex flex-col">{entry.pulls.map((pull) => <PullRow key={pull.number} id={id} pull={pull} acting={acting} />)}</ul>}
+      {entry.pulls.length === 0 ? <EmptyState title="No pull requests yet" /> : <ul aria-label="Pull requests" className="flex flex-col">{entry.pulls.map((pull) => <PullRow key={pull.number} id={id} pull={pull} project={state} boxed={boxed} acting={acting} />)}</ul>}
       <LogView name={id} />
     </Screen>
   );
@@ -256,19 +263,20 @@ export function MaintainerScreen() {
     if (next) setOffered((await act(Maintainer.candidates())) ?? []);
   };
   const follow = async (repo: Repository) => {
-    await act(Maintainer.follow(repo));
+    const followed = await act(Maintainer.follow(repo));
+    if (followed === undefined) return;
     setOffered(undefined);
-    setPicked(repo.id);
+    setPicked(followed);
   };
 
   return (
     <Screen title="Maintainer" actions={<Button onClick={() => void open(true)}>Follow a repository</Button>}>
       {projects.length === 0 ? <EmptyState title="Follow a repository you maintain" /> : <ul>{projects.map((each) => <ProjectRow key={each.id} entry={each} at={at} open={setPicked} />)}</ul>}
-      <Failed tag={failed} why={why} />
       <Dialog open={offered !== undefined} onOpenChange={(next) => void open(next)}>
         <DialogContent>
           <DialogTitle>Follow a repository</DialogTitle>
-          {busy ? <Spinner size="sm" label="Reading your repositories" /> : offered?.length === 0 ? <EmptyState title="Sign in to a GitHub account that maintains a repository" /> : (
+          <Failed tag={failed} why={why} />
+          {busy ? <Spinner size="sm" label="Reading your repositories" /> : offered?.length === 0 ? (failed === "" && <EmptyState title="Sign in to a GitHub account that maintains a repository" />) : (
             <div className="flex max-h-80 flex-col gap-2 overflow-y-auto py-2">
               {offered?.map((repo) => <Button key={repo.id} variant="outline" className="justify-start" onClick={() => void follow(repo)}>{repo.id}</Button>)}
             </div>

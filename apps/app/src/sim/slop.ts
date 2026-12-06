@@ -32,11 +32,52 @@ export interface SimRun {
   readonly clientRunId: string;
   readonly projectId: string;
   readonly repository: string;
+  readonly provider: string;
+  readonly model: string;
+  readonly client: string;
   readonly pulls: string[];
-  readonly events: Map<string, { readonly occurredAt: string; readonly githubUrl: string }>;
+  readonly events: Map<string, { readonly occurredAt: string; readonly githubUrl: string; readonly githubObjectId: string | null }>;
   intent?: { readonly capability: string; readonly sha256: string; readonly bytes: number; readonly contentType: string; consumed: boolean };
   trace?: string;
   finalized: boolean;
+  structure?: Structure;
+  doubling?: string;
+}
+
+export type Structure = "session_export" | "not_session_export" | "unknown_cleaner" | "identity_mismatch" | "repository_mismatch" | "invalid_window" | "missing_commit" | "too_few_events";
+
+const cleanerPattern = /^slop-session-cleaner-[1-9][0-9]*$/u;
+const commitPattern = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
+const clockSkewMs = 300_000;
+const nullableText = (value: unknown): boolean => value === null || typeof value === "string";
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const lineValue = (line: string): unknown => {
+  try { return JSON.parse(line); } catch { return undefined; }
+};
+const isHeader = (value: unknown): value is Record<string, unknown> & { readonly cleaner: string; readonly provider: string; readonly model: string; readonly client: string; readonly repository: string; readonly startedAt: string | null; readonly endedAt: string | null; readonly endCommit: string | null } =>
+  isRecord(value) && value.format === "slop-session-v1" && ["cleaner", "provider", "model", "client", "repository"].every((name) => typeof value[name] === "string") && ["startedAt", "endedAt", "endCommit"].every((name) => nullableText(value[name]));
+const instantOf = (at: string | null): number => (at === null ? Number.NaN : Date.parse(at));
+
+export function structureOf(body: string, run: Pick<SimRun, "provider" | "model" | "client" | "repository">, finalizedAt: number): Structure {
+  const [header, ...events] = body.split("\n").filter((line) => line.trim() !== "").map(lineValue);
+  if (!isHeader(header) || !events.every((event) => isRecord(event) && typeof event.kind === "string")) return "not_session_export";
+  if (!cleanerPattern.test(header.cleaner)) return "unknown_cleaner";
+  if (header.provider !== run.provider || header.model !== run.model || header.client !== run.client) return "identity_mismatch";
+  if (header.repository.toLowerCase() !== run.repository.toLowerCase()) return "repository_mismatch";
+  const started = instantOf(header.startedAt);
+  const ended = instantOf(header.endedAt);
+  if (!(started <= ended && ended <= finalizedAt + clockSkewMs)) return "invalid_window";
+  if (header.endCommit === null || !commitPattern.test(header.endCommit)) return "missing_commit";
+  const kinds = new Set(events.map((event) => (isRecord(event) ? event.kind : undefined)));
+  if (!kinds.has("assistant") || !kinds.has("tool_call")) return "too_few_events";
+  return "session_export";
+}
+
+function doublingOf(run: SimRun, structure: Structure): string {
+  const opened = new Set([...run.events.values()].map((event) => event.githubObjectId).filter((id) => id !== null)).size;
+  if (structure !== "session_export") return structure;
+  if (opened === 0) return "no_pull_request";
+  return opened > 1 ? "several_pull_requests" : "eligible";
 }
 
 export interface SimSlop {
@@ -203,7 +244,7 @@ function writes(slop: SimSlop, ask: Ask, at: number, files: Files): Answer | und
     if (home.repository !== sent.repository) return refused(400, "invalid_request", "invalid repository");
     if (home.revision !== sent.projectPolicyRevision) return refused(400, "invalid_request", "invalid projectPolicyRevision");
     for (const name of ["provider", "model", "client", "clientVersion"]) if (!exact.test(text(sent[name]))) return refused(400, "invalid_request", `invalid ${name}`);
-    const run: SimRun = { id: `run-${slop.runs.length + 1}`, owner: slop.login, key, clientRunId: text(sent.clientRunId), projectId: home.id, repository: home.repository, pulls: [], events: new Map(), finalized: false };
+    const run: SimRun = { id: `run-${slop.runs.length + 1}`, owner: slop.login, key, clientRunId: text(sent.clientRunId), projectId: home.id, repository: home.repository, provider: text(sent.provider), model: text(sent.model), client: text(sent.client), pulls: [], events: new Map(), finalized: false };
     slop.runs.push(run);
     return answered({ serverRunId: run.id, clientRunId: run.clientRunId, state: stateOf(run) }, 201);
   }
@@ -214,6 +255,8 @@ function writes(slop: SimSlop, ask: Ask, at: number, files: Files): Answer | und
     if (run.trace === undefined) return refused(409, "trace_required");
     if (new Set(run.pulls).size !== 1) return refused(422, "pull_request_required", "a trace is taken only for a run that opened exactly one pull request");
     run.finalized = true;
+    run.structure = structureOf(run.trace, run, at);
+    run.doubling = doublingOf(run, run.structure);
     return answered({ serverRunId: run.id, clientRunId: run.clientRunId, traceObjectId: `sha256:${run.intent?.sha256 ?? ""}`, traceSha256: run.intent?.sha256 ?? "", state: "finalized" });
   }
   if (run.finalized) return refused(409, "run_finalized");
@@ -224,7 +267,9 @@ function writes(slop: SimSlop, ask: Ask, at: number, files: Files): Answer | und
     if (!new RegExp(`^https://github\\.com/${run.repository}/pull/\\d+$`).test(text(sent.githubUrl))) return refused(400, "invalid_request", "invalid githubUrl");
     const prior = run.events.get(key);
     if (prior) return prior.occurredAt === text(sent.occurredAt) && prior.githubUrl === text(sent.githubUrl) ? answered({ eventId: `event-${[...run.events.keys()].indexOf(key) + 1}`, runId: run.id, kind: sent.kind }) : refused(409, "idempotency_conflict", "Idempotency key or trace was reused");
-    run.events.set(key, { occurredAt: text(sent.occurredAt), githubUrl: text(sent.githubUrl) });
+    if (sent.githubObjectId !== undefined && sent.githubObjectId !== null && !identifier.test(text(sent.githubObjectId))) return refused(400, "invalid_request", "Invalid githubObjectId");
+    const githubObjectId = typeof sent.githubObjectId === "string" ? sent.githubObjectId : null;
+    run.events.set(key, { occurredAt: text(sent.occurredAt), githubUrl: text(sent.githubUrl), githubObjectId });
     run.pulls.push(text(sent.githubUrl));
     return answered({ eventId: `event-${run.events.size}`, runId: run.id, kind: sent.kind }, 201);
   }

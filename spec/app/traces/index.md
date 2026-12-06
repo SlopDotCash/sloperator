@@ -65,7 +65,8 @@ pure val fair_scrub = "weak"
 
 slop.cash takes a trace only for a run that opened exactly one pull
 request. A maintainer's run, and a contribution that opened none, stay on
-this Mac, cleaned and ready.
+this Mac, cleaned and ready. A linked trace is stored once the person is
+signed in to slop.cash; until then it waits.
 
 ```quint
 pure def canLink(t: Trace): bool =
@@ -111,6 +112,9 @@ pure val eval_witness_canFailUpload = (("record", true), "keep", "clean", "link"
 
 ### Turning the option off keeps everything not yet stored on this Mac
 
+A trace ready to leave goes back to the ones kept here. One already on its
+way cannot be withheld until slop.cash answers.
+
 ```quint
 pure def canWithhold(t: Trace): bool =
   t.share and (t.stage == Recording or t.stage == Kept or t.stage == Cleaned) and not(t.sending) and
@@ -136,7 +140,8 @@ pure val eval_witness_canShareAgain = (("record", true), "keep", "withhold", "sh
 Discarding removes the file from this Mac and nothing else. A stored trace
 stays stored, for good. A trace waiting to be stored is withheld first, so
 that one click never forfeits what storing it would earn. Nothing can be
-done with a discarded trace afterwards.
+done with a discarded trace afterwards, and one still being recorded cannot
+be discarded yet.
 
 ```quint
 pure def canDiscard(t: Trace): bool =
@@ -157,8 +162,8 @@ pure def sometimesDiscardedAndNeverStored(t: Trace): bool = t.discarded and not(
 
 ### Nothing leaves with the option off, and nothing leaves uncleaned
 
-A trace reaches slop.cash only through cleaning, and only while its option
-is on.
+A trace reaches slop.cash only through cleaning, only while its option is
+on, and only against its pull request.
 
 ```quint
 pure def alwaysNothingLeavesWithTheOptionOff(t: Trace): bool =

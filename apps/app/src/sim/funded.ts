@@ -16,12 +16,14 @@ export interface SimFunded {
   readonly unprovable: Set<string>;
   readonly raced: Set<string>;
   readonly refusing: Map<string, number>;
+  readonly fees: Set<string>;
 }
 
 const outsider = { author: "charles-b", association: "CONTRIBUTOR" } as const;
 const evidence = "Change types: non-ui\nTest results: the required tests pass on the fix (214 passed, 0 failed)\nProof of change: the new test fails on the base branch and passes on this one";
 
 export const refOf = (repo: string, name: number | string): string => `${repo}#${name}`;
+const nodeOf = (repo: string, number: number): string => `PR_${repo.replace(/[^A-Za-z0-9]/g, "")}${number}`;
 const headOf = (repo: string, owner: string, branch: string): string => `${repo}|${owner}:${branch}`;
 const nextNumber = (repo: SimRepo): number => Math.max(50, ...repo.pulls.map((pull) => pull.number)) + 1;
 const since = (repos: SimRepos, at: number): number => Math.floor((at - (repos.origin ?? at)) / 1000);
@@ -45,7 +47,7 @@ function bodyOf(funded: SimFunded, repo: SimRepo, pull: SimPull): string {
 }
 
 export function simFunded(repos: SimRepos): SimFunded {
-  const funded: SimFunded = { assigned: new Map(), drafts: new Set(), bodies: new Map(), reviews: new Map(), gaps: new Map(), unprovable: new Set(), raced: new Set(), refusing: new Map() };
+  const funded: SimFunded = { assigned: new Map(), drafts: new Set(), bodies: new Map(), reviews: new Map(), gaps: new Map(), unprovable: new Set(), raced: new Set(), refusing: new Map(), fees: new Set() };
   const asi = simRepo(repos, {
     id: "SlopDotCash/asi", may: {},
     files: {
@@ -105,7 +107,6 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
       if (root !== "repos" || !repo || !login || (repo.isPrivate && !repo.may[login])) return undefined;
       const now = since(repos, at);
       const path = rest.join("/");
-      if (path === "" && ask.method === "GET") return answered({ full_name: repo.id, default_branch: repo.base, private: repo.isPrivate });
       if (path === "issues" && ask.method === "GET") {
         return answered(paged([
           ...repo.issues.map((issue) => ({
@@ -114,14 +115,14 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
           })),
           ...openPulls(repo, now).map((pull) => {
             const page = `https://github.com/${repo.id}/pull/${pull.number}`;
-            return { number: pull.number, title: pull.title, body: bodyOf(funded, repo, pull), html_url: page, user: { login: pull.author }, labels: [], assignees: [], draft: funded.drafts.has(refOf(repo.id, pull.number)), pull_request: { html_url: page } };
+            return { number: pull.number, title: pull.title, body: bodyOf(funded, repo, pull), html_url: page, user: { login: pull.author }, labels: funded.fees.has(refOf(repo.id, pull.number)) ? [{ name: "slopbot:fee-needed" }] : [], assignees: [], draft: funded.drafts.has(refOf(repo.id, pull.number)), pull_request: { html_url: page } };
           }),
         ], url));
       }
       const head = url.searchParams.get("head");
       if (path === "pulls" && ask.method === "GET" && head !== null) {
         const [headOwner, branch] = head.split(":");
-        return answered(openPulls(repo, now).filter((pull) => pull.headRepo.split("/")[0] === headOwner && pull.branch === branch).map((pull) => ({ number: pull.number, html_url: `https://github.com/${repo.id}/pull/${pull.number}` })));
+        return answered(openPulls(repo, now).filter((pull) => pull.headRepo.split("/")[0] === headOwner && pull.branch === branch).map((pull) => ({ number: pull.number, node_id: nodeOf(repo.id, pull.number), html_url: `https://github.com/${repo.id}/pull/${pull.number}` })));
       }
       if (path === "pulls" && ask.method === "POST") {
         const refused = funded.refusing.get(repo.id);

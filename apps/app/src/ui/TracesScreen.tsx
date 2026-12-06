@@ -77,11 +77,11 @@ export function TracesScreen() {
   const traces = useDirectory((directory) => directory.traces);
   const sharing = useDirectory((directory) => directory.shareTraces);
   const { act, busy, failed, why } = useAct();
-  const [opened, setOpened] = useState<{ title: string; text: string }>();
+  const [opened, setOpened] = useState<{ title: string; about: string; text: string }>();
 
   const open = async (entry: TraceEntry) => {
     const text = await act(Traces.read(entry.id));
-    if (text !== undefined) setOpened({ title: `${entry.project}${entry.pull > 0 ? ` #${entry.pull}` : ""}`, text });
+    if (text !== undefined) setOpened({ title: `${entry.project}${entry.pull > 0 ? ` #${entry.pull}` : ""}`, about: `${size(entry.bytes)} · ${Traces.mediaOf(entry)} · sha256 ${entry.sha256}`, text });
   };
 
   return (
@@ -102,6 +102,7 @@ export function TracesScreen() {
       <Dialog open={opened !== undefined} onOpenChange={(next) => { if (!next) setOpened(undefined); }}>
         <DialogContent>
           <DialogTitle>{opened?.title}</DialogTitle>
+          <p className="truncate font-mono text-xs text-muted-foreground">{opened?.about}</p>
           <pre className="max-h-96 overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap">{opened?.text}</pre>
         </DialogContent>
       </Dialog>

@@ -14,10 +14,11 @@ allow it. Why: [PRD, Maintainer](../../product/prd.md#maintainer).
 
 ### A pull request is its stage, its commits, its checks and how often Sloperator has worked on it
 
-Commits are counted: each push is one more. A pull request from outside the
-repository's collaborators is marked so, and one that changes the files
-Sloperator and CI take their orders from (AGENTS.md, CONTRIBUTING.md,
-workflows, agent settings) is marked guarded.
+Commits are counted: each push is one more. Each review that gives no
+verdict and each fix is one try, three at most. A pull request from outside
+the repository's collaborators is marked so when it is first seen, and one
+that changes the files Sloperator and CI take their orders from (AGENTS.md,
+CONTRIBUTING.md, workflows, agent settings) is marked guarded.
 
 ```quint
 type Stage = Unseen | Found | Reviewing | Fixing | Approved | Merging | Merged | NeedsPerson | Closed
@@ -71,6 +72,11 @@ pure val eval_witness_sometimesApprovedAfterALostReview =
 
 ### An approval is for the commits that were reviewed, and a guarded pull request goes to the person
 
+A refusal sends the pull request to the person. An approval records the
+commits it was given, unless the pull request is guarded: then it goes to the
+person instead. A request for a fix starts one, unless the tries are used up
+or the code may not run where the work is placed; then it goes to the person.
+
 ```quint
 pure def handOver(why: Why, p: Pr): Pr = { ...p, stage: NeedsPerson, why: why }
 pure def canJudge(p: Pr, verdict: Verdict, mayRun: bool): bool = p.stage == Reviewing
@@ -98,8 +104,9 @@ pure def lawOutsideCodeNeverRunsOnTheMacUnasked(outside: bool, inABox: bool, run
 
 ### A fix is pushed to the pull request and reviewed again, at most three times
 
-A fix that could not be made counts too. After the third, the pull request
-goes to the person.
+A fix that could not be made counts too. A pushed fix is one more commit,
+and CI starts again on it. After the third try, the pull request goes to the
+person.
 
 ```quint
 pure def worked(commits: int, p: Pr): Pr =
@@ -146,7 +153,8 @@ pure def sometimesAFixCouldNotBePushed(p: Pr): bool = p.stage == NeedsPerson and
 
 A box can fail to start after the review asked for a fix: the plan's limit,
 boat signed out, the container setting turned off. No fix ran, so none is
-counted. The pull request leaves the fix and waits for a box.
+counted. The pull request leaves the fix and waits for the person, saying it
+needs a box.
 
 ```quint
 pure def canLoseBox(p: Pr): bool = p.stage == Fixing and p.outside
@@ -206,6 +214,10 @@ pure def refuseMerge(p: Pr): Pr = handOver(MergeRefused, p)
 
 ### New commits from anyone else void the approval and start the review again
 
+This holds wherever the pull request stands, even with the person, until it
+is being merged. CI starts again, and the pull request is guarded or not by
+what it changes now. The tries already spent still count.
+
 ```quint
 pure def canPushed(p: Pr, guarded: bool): bool = open(p) and p.stage != Merging
 pure def pushed(p: Pr, guarded: bool): Pr =
@@ -224,6 +236,9 @@ pure def alwaysWaitingForThePersonSaysWhy(p: Pr): bool = (p.stage == NeedsPerson
 ```
 
 ### The person can send a pull request back for another round, and GitHub can close it
+
+Sent back, it is reviewed again with three fresh tries. GitHub can close an
+open pull request at any stage.
 
 ```quint
 pure def canRetry(p: Pr): bool = p.stage == NeedsPerson

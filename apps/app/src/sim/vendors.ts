@@ -3,6 +3,20 @@ import type { Provider } from "../world.ts";
 import { type Files, ran, type Part, type Waits, waits } from "./part.ts";
 
 type Script = (prompt: string, cwd: string, at: number) => string | undefined;
+export type Attempt = (prompt: string, cwd: string) => readonly string[] | undefined;
+export type Where = "Mac" | "Box" | "Refused";
+
+export interface AgentCommand {
+  readonly command: string;
+  readonly where: Where;
+}
+
+export interface AgentRun {
+  readonly program: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly commands: readonly AgentCommand[];
+}
 
 export interface SimWindow {
   used: number;
@@ -28,6 +42,8 @@ export interface SimVendors {
   readonly seats: Map<string, SimSeat>;
   readonly arriving: Record<Provider, Arrival[]>;
   readonly spends: Record<Provider, { session: number; long: number }>;
+  readonly attempts: Attempt[];
+  readonly runs: AgentRun[];
   refusing: boolean;
   codes: boolean;
   flaky: boolean;
@@ -63,11 +79,40 @@ export function simVendors(): SimVendors {
       Gemini: [{ email: "ada@analytical.engine", plan: "AI Pro" }, { email: "ada@lovelace.dev", plan: "AI Ultra" }],
     },
     spends: { Claude: { session: 9, long: 2 }, ChatGPT: { session: 12, long: 3 }, Grok: { session: 0, long: 4 }, Gemini: { session: 0, long: 6 } },
+    attempts: [],
+    runs: [],
     refusing: false,
     codes: false,
     flaky: false,
   };
 }
+
+function listed(args: readonly string[], flag: string): string[] {
+  const start = args.indexOf(flag);
+  if (start < 0) return [];
+  const rest = args.slice(start + 1);
+  const end = rest.findIndex((word) => word.startsWith("--"));
+  return (end < 0 ? rest : rest.slice(0, end)).flatMap((word) => (word.startsWith("Bash(") ? [word] : word.split(",")));
+}
+
+const globbed = (pattern: string) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+const chained = (command: string) => /[;&|`<>\n]|\$\(/.test(command.replace(/'[^']*'/g, "''"));
+const placed = (command: string): Where => (/^boat (ssh|push) /.test(command) ? "Box" : "Mac");
+
+function claudeWhere(args: readonly string[], command: string): Where {
+  const mode = after(args, "--permission-mode");
+  if (mode === "bypassPermissions") return placed(command);
+  if (mode === "plan" || !args.includes("--restricted") || !listed(args, "--tools").includes("Bash")) return "Refused";
+  const allowed = listed(args, "--allowedTools").filter((rule) => rule.startsWith("Bash(")).map((rule) => globbed(rule.slice(5, -1)));
+  return !chained(command) && allowed.some((rule) => rule.test(command)) ? placed(command) : "Refused";
+}
+
+const wheres: Record<string, (args: readonly string[], command: string) => Where> = {
+  claude: claudeWhere,
+  codex: (args) => (after(args, "-s") === "read-only" ? "Refused" : "Mac"),
+  grok: (args) => (args.includes("--always-approve") ? "Mac" : "Refused"),
+  gemini: (args) => (after(args, "--approval-mode") === "yolo" ? "Mac" : "Refused"),
+};
 
 function settled(seat: SimSeat, at: number): SimSeat {
   for (const window of [seat.session, seat.long]) {
@@ -106,23 +151,30 @@ interface Turn {
   readonly cwd: string;
   readonly reply: string;
   readonly out: "session" | "long" | undefined;
+  readonly commands: readonly AgentCommand[];
 }
+
+const toolUses = (commands: readonly AgentCommand[]) => commands.flatMap(({ command, where }, index) => [
+  { type: "assistant", message: { content: [{ type: "tool_use", id: `tool-${index}`, name: "Bash", input: { command } }] } },
+  { type: "user", message: { content: [{ type: "tool_result", tool_use_id: `tool-${index}`, is_error: where === "Refused", content: where === "Refused" ? "Permission to use Bash has been denied." : "ok" }] } },
+]);
+const denials = (commands: readonly AgentCommand[]) => commands.flatMap(({ command, where }, index) => (where === "Refused" ? [{ tool_name: "Bash", tool_use_id: `tool-${index}`, tool_input: { command } }] : []));
 
 const claudeLimits = (seat: SimSeat, rejected: "session" | "long" | undefined) => [
   ...(seat.session.resets > 0 ? [{ type: "rate_limit_event", rate_limit_info: { status: rejected === "session" ? "rejected" : "allowed", rateLimitType: "five_hour", utilization: seat.session.used / 100, resetsAt: inSeconds(seat.session.resets) } }] : []),
   ...(seat.long.resets > 0 ? [{ type: "rate_limit_event", rate_limit_info: { status: rejected === "long" ? "rejected" : "allowed", rateLimitType: "seven_day", utilization: seat.long.used / 100, resetsAt: inSeconds(seat.long.resets) } }] : []),
 ];
 
-const streams: Record<string, (turn: Turn, flaky: boolean) => { lines: string[]; code: number }> = {
-  claude: ({ seat, model, cwd, reply, out }, flaky) => {
-    const init = { type: "system", subtype: "init", session_id: `sim-${seat?.runs ?? 0}`, model: model || "default", cwd, permissionMode: "bypassPermissions" };
+const streams: Record<string, (turn: Turn, flaky: boolean, mode: string) => { lines: string[]; code: number }> = {
+  claude: ({ seat, model, cwd, reply, out, commands }, flaky, mode) => {
+    const init = { type: "system", subtype: "init", session_id: `sim-${seat?.runs ?? 0}`, model: model || "default", cwd, permissionMode: mode || "default" };
     if (!seat?.signedIn) return { code: 1, lines: jsonLines([init, { type: "assistant", message: { content: [{ type: "text", text: "Login expired · Please run /login" }] }, error: "authentication_failed" }, { type: "result", subtype: "success", is_error: true, terminal_reason: "api_error", result: "Login expired · Please run /login" }]) };
     if (out) {
       const words = out === "session" ? "You've hit your session limit" : "You've hit your weekly limit";
       return { code: 1, lines: jsonLines([init, ...claudeLimits(seat, out), { type: "assistant", message: { content: [{ type: "text", text: words }] }, error: "rate_limit" }, { type: "result", subtype: "success", is_error: true, terminal_reason: "api_error", api_error_status: 429, result: words }]) };
     }
     const retried = flaky ? [{ type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 600, error_status: 529, error: "overloaded" }, { type: "system", subtype: "api_retry", attempt: 2, max_retries: 10, retry_delay_ms: 1200, error_status: 429, error: "rate_limit" }] : [];
-    return { code: 0, lines: jsonLines([init, ...retried, { type: "assistant", message: { content: [{ type: "text", text: reply }] } }, ...claudeLimits(seat, undefined), { type: "result", subtype: "success", is_error: false, terminal_reason: "completed", num_turns: 1, result: reply }]) };
+    return { code: 0, lines: jsonLines([init, ...retried, ...toolUses(commands), { type: "assistant", message: { content: [{ type: "text", text: reply }] } }, ...claudeLimits(seat, undefined), { type: "result", subtype: "success", is_error: false, terminal_reason: "completed", num_turns: 1 + commands.length, result: reply, permission_denials: denials(commands) }]) };
   },
   codex: ({ seat, reply, out }, flaky) => {
     const started = [{ type: "thread.started", thread_id: `sim-${seat?.runs ?? 0}` }, { type: "turn.started" }];
@@ -223,8 +275,12 @@ export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Par
         const cwd = command.cwd ?? "";
         const out = seat ? spentWindow(seat) : undefined;
         if (seat?.signedIn && !out) spend(vendors, known, seat, at);
+        const working = seat?.signedIn === true && !out;
+        const tried = working ? vendors.attempts.flatMap((attempt) => attempt(prompt, cwd) ?? []) : [];
+        const commands = tried.map((line) => ({ command: line, where: wheres[command.program]?.(command.args, line) ?? "Refused" }));
+        vendors.runs.push({ program: command.program, args: command.args, cwd, commands });
         const reply = scripts.map((script) => script(prompt, cwd, at)).find((answer) => answer !== undefined) ?? "Done.";
-        const stream = streams[command.program]?.({ seat, model: after(command.args, command.program === "claude" ? "--model" : "-m"), cwd, reply, out }, vendors.flaky);
+        const stream = streams[command.program]?.({ seat, model: after(command.args, command.program === "claude" ? "--model" : "-m"), cwd, reply, out, commands }, vendors.flaky, after(command.args, "--permission-mode"));
         return stream ? told(stream.lines, heard, stream.code) : undefined;
       }
       if (first === "login" && second === "status") return seat?.signedIn ? ran("Logged in using ChatGPT\n") : ran("", 1, "Not logged in");

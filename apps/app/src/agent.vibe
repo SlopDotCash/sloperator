@@ -1,11 +1,16 @@
-// spec/app/accounts/roster.md, "Story: Keep working when an account runs out"
+// spec/app/accounts/roster.md, "Story: Keep working when an account runs out"; spec/app/maintainer/pr.md, "A fix runs the code, so an outsider's code is fixed only in a container or with the person's leave"
 import { room } from "../gen/app__accounts.effect.vibe"
 import * as Accounts from "./accounts.vibe"
 import { World, listed, note, parsed, seconds } from "./engine.vibe"
-import type { Host } from "./host.vibe"
-import { HostFailed } from "./host.vibe"
+import { Host, HostFailed } from "./host.vibe"
+import { clean } from "./clean.ts"
 import type { AccountEntry, Provider } from "./world.ts"
 import { appended } from "./world.ts"
+
+export interface Confinement {
+  readonly name: string
+  readonly there: string
+}
 
 export interface Job {
   readonly log: string
@@ -15,17 +20,27 @@ export interface Job {
   readonly cwd: string
   readonly provider?: Provider
   readonly readOnly?: boolean
+  readonly confine?: Confinement
 }
 
 export interface Done {
   readonly account: string
   readonly text: string
   readonly transcript: string
+  readonly checkout: string
+  readonly before: string
+  readonly after: string
+  readonly events: readonly unknown[]
 }
+
+type Turn = Omit<Done, "checkout" | "before" | "after">
 
 export error NoAccount
 export error OutOfUsage { account: string }
 export error AgentFailed { why: string }
+export error CannotConfine { provider: Provider; why: string }
+
+export const confines: Record<Provider, boolean> = { Claude: true, ChatGPT: false, Grok: false, Gemini: false }
 
 data Outcome {
   Finished { text: string }
@@ -36,8 +51,20 @@ data Outcome {
 
 const modelled = (flag: string, model: string) => (model === "" ? [] : [flag, model])
 
+const fileTools = ["Read", "Edit", "Write", "Glob", "Grep"]
+
+const boxedClaude = (box: Confinement) => [
+  "--restricted", "--tools", [...fileTools, "Bash"].join(","),
+  "--permission-mode", "dontAsk", "--permission-prompts", "none",
+  "--allowedTools", ...fileTools, `Bash(boat ssh ${box.name} -- *)`, `Bash(boat push ${box.name} . --to ${box.there})`,
+  "--disallowedTools", "Edit(.git/**)", "Write(.git/**)", "WebFetch", "WebSearch",
+]
+
+const claudeAccess = (job: Job) =>
+  job.confine ? boxedClaude(job.confine) : ["--setting-sources", "user", "--permission-mode", job.readOnly ? "plan" : "bypassPermissions"]
+
 const headless: Record<Provider, (job: Job) => { args: string[]; input?: string }> = {
-  Claude: (job) => ({ args: ["-p", "--output-format", "stream-json", "--verbose", "--setting-sources", "user", "--strict-mcp-config", "--permission-mode", job.readOnly ? "plan" : "bypassPermissions", ...modelled("--model", job.model)], input: job.prompt }),
+  Claude: (job) => ({ args: ["-p", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", ...claudeAccess(job), ...modelled("--model", job.model)], input: job.prompt }),
   ChatGPT: (job) => ({ args: ["exec", "--json", "--skip-git-repo-check", "-c", Accounts.keyring, "-s", job.readOnly ? "read-only" : "workspace-write", ...modelled("-m", job.model), "-"], input: job.prompt }),
   Grok: (job) => ({ args: ["-p", job.prompt, "--output-format", "streaming-json", "--no-auto-update", ...(job.cwd === "" ? [] : ["--cwd", job.cwd]), ...(job.readOnly ? [] : ["--always-approve"]), ...modelled("-m", job.model)] }),
   Gemini: (job) => ({ args: ["-p", job.prompt, "-o", "stream-json", "--skip-trust", "--approval-mode", job.readOnly ? "plan" : "yolo", ...modelled("-m", job.model)] }),
@@ -126,6 +153,20 @@ function scanned(lines: readonly string[], code: number, err: string): { outcome
   return { reading, outcome: Outcome.Broke({ why: errors.find((error) => error !== "") || result || err.trim() || `exit ${code}` }) }
 }
 
+const boxName = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const boxPath = /^\/[A-Za-z0-9._/-]+$/
+
+effect function confinable(job: Job, provider: Provider) {
+  const box = job.confine
+  if (!box) return
+  if (!confines[provider]) throw new CannotConfine({ provider, why: `${Accounts.vendors[provider].program} cannot be limited to running commands in a box` })
+  if (job.cwd === "") throw new CannotConfine({ provider, why: "a confined run needs its working copy" })
+  if (!boxName.test(box.name) || !boxPath.test(box.there) || box.there.split("/").includes("..")) throw new CannotConfine({ provider, why: `the box ${box.name} at ${box.there} cannot be named safely` })
+}
+
+const searched = (job: Job): readonly Provider[] =>
+  job.provider ? [job.provider] : job.confine ? Accounts.providers.filter((provider) => confines[provider]) : Accounts.providers
+
 effect function chosen(job: Job) {
   const entries = (try listed()).accounts
   if (job.account !== "") {
@@ -134,7 +175,7 @@ effect function chosen(job: Job) {
     return entry
   }
   let waiting: AccountEntry | undefined = undefined
-  for (const provider of job.provider ? [job.provider] : Accounts.providers) {
+  for (const provider of searched(job)) {
     const roster = try Accounts.rosterOf(provider)
     const entry = entries.find((held) => held.id === roster.active)
     if (entry && !roster.activeSpent) return entry
@@ -147,21 +188,23 @@ effect function chosen(job: Job) {
 const inner = <A, E extends { readonly _tag: string }, R>(program: A!E!R) =>
   mapError(program, (error) => (error instanceof HostFailed ? error : new AgentFailed({ why: error._tag })))
 
-effect function attempt(job: Job, tried: readonly string[]): Done!(NoAccount | OutOfUsage | AgentFailed | HostFailed)!(World | Host) {
+effect function attempt(job: Job, tried: readonly string[]): Turn!(NoAccount | OutOfUsage | AgentFailed | CannotConfine | HostFailed)!(World | Host) {
   const world = try World
   const entry = try chosen(job)
+  try confinable(job, entry.provider)
   if (tried.includes(entry.id)) throw new OutOfUsage({ account: entry.id })
   if (!room(try inner(Accounts.settled(entry)))) throw new OutOfUsage({ account: entry.id })
   const now = try seconds()
   const { args, input } = headless[entry.provider](job)
   const ran = try Accounts.cli(entry, args, { input, cwd: job.cwd === "" ? undefined : job.cwd }, (line) => {
-    const text = shown(line)
+    const text = clean(shown(line))
     if (text !== "") world.directory.edit((directory) => appended(directory, job.log, { at: now, text, tone: "Plain" }))
   })
-  const { outcome, reading } = scanned(ran.out.split("\n"), ran.code, ran.err)
+  const lines = ran.out.split("\n")
+  const { outcome, reading } = scanned(lines, ran.code, ran.err)
   if (outcome._tag === "Broke") throw new AgentFailed({ why: outcome.why })
   if (outcome._tag !== "SignedOut" && Object.keys(reading).length > 0) try inner(Accounts.took(entry.id, reading))
-  if (outcome._tag === "Finished") return { account: entry.id, text: outcome.text, transcript: ran.out }
+  if (outcome._tag === "Finished") return { account: entry.id, text: outcome.text, transcript: ran.out, events: lines.map(parsed).filter((event) => event !== undefined) }
   if (outcome._tag === "Exhausted") try inner(Accounts.ranOut(entry.id, outcome.window, outcome.resets))
   else try inner(Accounts.lapsed(entry.id))
   const roster = try Accounts.rosterOf(entry.provider)
@@ -171,6 +214,15 @@ effect function attempt(job: Job, tried: readonly string[]): Done!(NoAccount | O
   return try attempt({ ...job, provider: entry.provider }, [...tried, entry.id])
 }
 
-export effect function runAgent(job: Job): Done!(NoAccount | OutOfUsage | AgentFailed | HostFailed)!(World | Host) {
-  return try attempt(job, [])
+effect function headOf(cwd: string) {
+  if (cwd === "") return ""
+  const host = try Host
+  const ran = host.run({ program: "git", args: ["rev-parse", "HEAD"], cwd, timeout: 30 }) catch () => undefined
+  return ran?.code === 0 ? ran.out.trim() : ""
+}
+
+export effect function runAgent(job: Job): Done!(NoAccount | OutOfUsage | AgentFailed | CannotConfine | HostFailed)!(World | Host) {
+  const before = try headOf(job.cwd)
+  const turn = try attempt(job, [])
+  return { ...turn, checkout: job.cwd, before, after: try headOf(job.cwd) }
 }

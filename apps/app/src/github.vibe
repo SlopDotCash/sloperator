@@ -21,6 +21,19 @@ const ghSeconds = 30
 const tokenName = (handle: string) => `github/${handle}`
 const form = (fields: Record<string, string>) => new URLSearchParams(fields).toString()
 
+interface Here { signing: Fiber.Fiber<unknown, unknown> | undefined }
+
+const memory = new WeakMap<object, Here>()
+
+effect function here() {
+  const world = try World
+  return try sync(() => {
+    const found: Here = memory.get(world) ?? { signing: undefined }
+    memory.set(world, found)
+    return found
+  })
+}
+
 effect function send(event: Event) {
   const world = try World
   return try within(world.github, effect { return try (try Machine).send(event) })
@@ -81,7 +94,6 @@ effect function pair(client: string) {
   while (left > 0) {
     try sleep(Duration.seconds(wait))
     left -= wait
-    if (!(try machineNow()).signingIn) throw new SignInFailed({ why: "abandoned" })
     const polled = try host.request({ method: "POST", url: "https://github.com/login/oauth/access_token", headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" }, body: form({ client_id: client, device_code, grant_type: "urn:ietf:params:oauth:grant-type:device_code" }) })
     const granted = Option.getOrElse(Schema.decodeUnknownOption(Granted)(parsed(polled.body)), (): Granted => ({ error: "unreadable" }))
     if (granted.access_token) return granted.access_token
@@ -91,26 +103,34 @@ effect function pair(client: string) {
   throw new SignInFailed({ why: "the code ran out" })
 }
 
-export effect function signIn() {
+effect function signingIn(client: string) {
   const host = try Host
+  const token = try pair(client)
+  const user = Schema.decodeUnknownOption(User)(try asked(token, { method: "GET", path: "/user" }))
+  if (Option.isNone(user)) throw new SignInFailed({ why: "GitHub did not say who signed in" })
+  try host.keep(tokenName(user.value.login), token)
+  try hold(user.value.login, user.value.name ?? user.value.login, "Device")
+  return user.value.login
+}
+
+export effect function signIn() {
+  const memo = try here()
   const client = (try listed()).githubClient
   if (client === "") throw new SignInFailed({ why: "no client id" })
   try send({ type: "startSignIn" })
-  return try onExit(effect {
-    const token = try pair(client)
-    const user = Schema.decodeUnknownOption(User)(try asked(token, { method: "GET", path: "/user" }))
-    if (Option.isNone(user)) throw new SignInFailed({ why: "GitHub did not say who signed in" })
-    try host.keep(tokenName(user.value.login), token)
-    try hold(user.value.login, user.value.name ?? user.value.login, "Device")
-    return user.value.login
-  }, (exit) => effect {
+  const work = fork onExit(signingIn(client), (exit) => effect {
     try edit((directory) => ({ ...directory, pairing: { ...directory.pairing, github: nothingPaired } }))
     if (Exit.isFailure(exit)) try ignore(send({ type: "abandonSignIn" }))
   })
+  try sync(() => { memo.signing = work })
+  return try ensuring(Fiber.join(work), sync(() => { if (memo.signing === work) memo.signing = undefined }))
 }
 
 export effect function abandonSignIn() {
-  try send({ type: "abandonSignIn" })
+  const memo = try here()
+  const work = memo.signing
+  if (work !== undefined) try Fiber.interrupt(work)
+  try ignore(send({ type: "abandonSignIn" }))
   try edit((directory) => ({ ...directory, pairing: { ...directory.pairing, github: nothingPaired } }))
 }
 

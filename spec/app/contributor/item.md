@@ -53,8 +53,10 @@ pure def alwaysNothingTakenIsWorkedOn(i: Item): bool =
 
 A draft is marked ready, an assignee steps back, a competing pull request is
 closed unmerged. Each revisit of the project takes the inventory afresh, and
-an item nobody has in hand any more is worked like a new one: whatever was
-proved before it was skipped is proved again, because the code has moved.
+an item nobody has in hand any more is found again; one still in hand stays
+skipped. Whatever was proved before it was skipped is proved again, because
+the code has moved, and its refused submissions start over, but the tries it
+already spent at proving still count.
 
 ```quint
 pure def alwaysASkippedItemHasAnAttemptLeft(i: Item): bool = i.stage == Skipped implies i.attempts < maxAttempts
@@ -67,6 +69,9 @@ pure val eval_witness_sometimesASkippedItemIsDoneAfterAll =
 ```
 
 ### Sloperator checks again that the item is free, right before it starts and right before it submits
+
+If someone took it meanwhile, the item is skipped, even when its work is
+already proved.
 
 ```quint
 pure def canOvertake(i: Item): bool = i.stage == Found or i.stage == Working
@@ -132,6 +137,8 @@ pure def alwaysAPullRequestComesWithItsSubmission(i: Item): bool =
 ```
 
 ### An item is done once it is submitted and recorded
+
+Until then, an item found or in hand is still to do.
 
 ```quint
 pure def canComplete(i: Item): bool = i.stage == Submitted

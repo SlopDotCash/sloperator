@@ -32,6 +32,7 @@ const Directory = Schema.Struct({
   github: Schema.Array(GitHubEntry),
   githubClient: Schema.String,
   pairing: Schema.Struct({ github: Pairing, slop: Pairing, vendor: Pairing, boat: Pairing }),
+  signing: Schema.String,
   projects: Schema.Array(ProjectEntry),
   funded: Schema.Array(FundedEntry),
   contributor: ContributorEntry,
@@ -69,7 +70,7 @@ export const lineLimit = 2000;
 const linesWhenFull = 50;
 
 const emptyDirectory: Directory = {
-  accounts: [], github: [], githubClient: "", pairing: nothingPairedAnywhere,
+  accounts: [], github: [], githubClient: "", pairing: nothingPairedAnywhere, signing: "",
   projects: [], funded: [], contributor: { account: "", model: "", prompt: "", boxed: false, traces: true, held: "", at: 0, next: 0 }, boxes: [], boat: { who: "", missing: false, refused: [] }, traces: [], shareTraces: true, needs: [], notify: true, kept: {}, logs: {}, at: 0,
 };
 
@@ -93,6 +94,7 @@ function filled(stored: unknown): unknown {
   return {
     ...whole,
     pairing: nothingPairedAnywhere,
+    signing: "",
     contributor: over(emptyDirectory.contributor, whole.contributor),
     boat: over(emptyDirectory.boat, whole.boat),
     accounts: each(blankAccount, whole.accounts),

@@ -187,6 +187,11 @@
         "25cbbe5e8053",
         "31ac92dc9779"
       ],
+      "Story: Run a job off my Mac / A start cut short is abandoned, and the box can be started again": [
+        "46c2d0b7131c",
+        "05615d0b4c2b",
+        "31ac92dc9779"
+      ],
       "Story: Run a job off my Mac / Only an idle box takes a job, and it is idle again when the job ends": [
         "e3b0c44298fc",
         "0052f8994364",
@@ -278,37 +283,47 @@
       ],
       "Story: Do everything there is to do / An item is a gap in the code, an open issue, a pull request to review, or proof missing from my own": [
         "af5c74b3bcfb",
-        "169bb6a8bad9"
+        "5ac166078c79"
       ],
       "Story: Do everything there is to do / An item someone else already has in hand is skipped": [
         "8b6aa4d28de1",
-        "760fc3914ad6",
-        "2373fb4b2c72"
+        "baad14537fb9",
+        "eb39a6f1c25a"
+      ],
+      "Story: Do everything there is to do / A skipped item that a later inventory finds free is found again": [
+        "5dcb9b8482e6",
+        "83d416fea6c5",
+        "eb39a6f1c25a"
       ],
       "Story: Do everything there is to do / Sloperator checks again that the item is free, right before it starts and right before it submits": [
-        "e3b0c44298fc",
+        "15440108fc69",
         "82faf22e5e16",
-        "2373fb4b2c72"
+        "eb39a6f1c25a"
       ],
       "Story: Do everything there is to do / Nothing is submitted without proof": [
         "05025bb93aee",
         "923e1cbac639",
-        "2373fb4b2c72"
+        "eb39a6f1c25a"
+      ],
+      "Story: Do everything there is to do / A proved item whose submission is refused is tried again, then dropped with the reason kept": [
+        "57d05433a0af",
+        "77cda575ca85",
+        "eb39a6f1c25a"
       ],
       "Story: Do everything there is to do / Only code opens a pull request: a review is posted, and proof is added to the pull request it belongs to": [
         "3a3e14220700",
         "033971966283",
-        "2373fb4b2c72"
+        "eb39a6f1c25a"
       ],
       "Story: Do everything there is to do / An item is done once it is submitted and recorded": [
-        "e3b0c44298fc",
+        "f113e131bc50",
         "7378b61d5851",
-        "2373fb4b2c72"
+        "eb39a6f1c25a"
       ],
       "Story: Do everything there is to do / An item can be done, skipped because someone was faster, or dropped": [
         "e3b0c44298fc",
         "9a51add713ab",
-        "2373fb4b2c72"
+        "eb39a6f1c25a"
       ]
     },
     "spec/app/github/index.md": {
@@ -411,7 +426,7 @@
         "d85aaa735206"
       ],
       "Story: Follow a repository I maintain / A project is its settings and what its loop is doing": [
-        "b37268e64001",
+        "2f7205835026",
         "9a4d640ef73e",
         "3ce6871e7626"
       ],
@@ -436,7 +451,7 @@
         "cebaf029c674"
       ],
       "Story: Follow a repository I maintain / Traces are kept in slop.cash until the person turns that off": [
-        "e3b0c44298fc",
+        "456e3d593730",
         "80d1e21fb166",
         "cebaf029c674"
       ],
@@ -482,67 +497,92 @@
         "3a02bbac0fa1"
       ],
       "Story: Review, fix, finish and merge / A pull request is its stage, its commits, its checks and how often Sloperator has worked on it": [
-        "46bda94ace3d",
-        "32429f4079b0"
+        "b2cd3d13a9f1",
+        "e36a5b0afcca"
       ],
       "Story: Review, fix, finish and merge / Sloperator reviews a pull request it has found, and the review ends in a verdict": [
         "ea32f5a35481",
         "377bcfcc6504",
-        "3a755f4ad518"
+        "a4edee2889ea"
+      ],
+      "Story: Review, fix, finish and merge / A review that ends without a verdict is run again, and after the last try the pull request goes to the person": [
+        "a7be0d53d1fe",
+        "5c63f51300b3",
+        "64951581b7e1"
       ],
       "Story: Review, fix, finish and merge / An approval is for the commits that were reviewed, and a guarded pull request goes to the person": [
-        "e3b0c44298fc",
+        "22967cfced19",
         "2dcb05065237",
-        "3a755f4ad518"
+        "a4edee2889ea"
       ],
       "Story: Review, fix, finish and merge / A fix runs the code, so an outsider's code is fixed only in a container or with the person's leave": [
         "5f569c5bfd0f",
         "c2b248abd7c7"
       ],
       "Story: Review, fix, finish and merge / A fix is pushed to the pull request and reviewed again, at most three times": [
-        "ec97084ce9ef",
+        "f5d5f52da523",
         "7ffe2361d3c1",
-        "a0d48adb5974"
+        "64951581b7e1"
+      ],
+      "Story: Review, fix, finish and merge / A fix that changes the guarded files makes the pull request guarded": [
+        "6cb615e7b192",
+        "97f5ae3bbfdf",
+        "70ef85cb223c"
+      ],
+      "Story: Review, fix, finish and merge / A fix that cannot be pushed goes to the person": [
+        "a19aa7142ed7",
+        "91e0e70df636",
+        "64951581b7e1"
+      ],
+      "Story: Review, fix, finish and merge / An outsider's fix whose box cannot be had waits for the person": [
+        "99c20849ac7e",
+        "b3208e71eab1",
+        "64951581b7e1"
       ],
       "Story: Review, fix, finish and merge / CI reports on the newest commits": [
         "e3b0c44298fc",
         "644b9e68cc26",
-        "3a755f4ad518"
+        "a4edee2889ea"
       ],
       "Story: Review, fix, finish and merge / An approved pull request whose CI fails is fixed like any other": [
         "e3b0c44298fc",
         "35c787f03565",
-        "a0d48adb5974"
+        "64951581b7e1"
       ],
       "Story: Review, fix, finish and merge / Sloperator merges only what it approved, never on failing CI, and waits for CI unless told not to": [
         "d06442946cde",
         "7dbf62a73987",
-        "3a755f4ad518"
+        "a4edee2889ea"
       ],
       "Story: Review, fix, finish and merge / A merge GitHub refuses goes to the person": [
         "43c52ec4a9ba",
         "5b3b4394991e",
-        "a0d48adb5974"
+        "64951581b7e1"
       ],
       "Story: Review, fix, finish and merge / New commits from anyone else void the approval and start the review again": [
-        "e3b0c44298fc",
+        "643b6bb121bc",
         "b67d710da42d",
-        "3a755f4ad518"
+        "a4edee2889ea"
       ],
       "Story: Review, fix, finish and merge / Work on one pull request is bounded, and a pull request with the person always says why": [
         "e3b0c44298fc",
         "75a431a965f7",
-        "3a755f4ad518"
+        "a4edee2889ea"
       ],
       "Story: Review, fix, finish and merge / The person can send a pull request back for another round, and GitHub can close it": [
-        "e3b0c44298fc",
+        "35b4e00f8edb",
         "d8cfd565944c",
-        "3a755f4ad518"
+        "a4edee2889ea"
+      ],
+      "Story: Review, fix, finish and merge / A pull request reopened on GitHub is seen again and reviewed from the start": [
+        "84e847802cb9",
+        "6673c77b551c",
+        "a4edee2889ea"
       ],
       "Story: Review, fix, finish and merge / A pull request can merge after a fix, merge without waiting, and end with the person": [
         "e3b0c44298fc",
         "35e8d3b52be7",
-        "3a755f4ad518"
+        "a4edee2889ea"
       ]
     },
     "spec/app/slop/index.md": {
@@ -564,44 +604,64 @@
     },
     "spec/app/traces/index.md": {
       "@document": [
-        "c09942554a85"
+        "4556aa249dbc"
       ],
       "## Story: Store my traces in slop.cash": [
         "86d039f1355c"
       ],
       "Story: Store my traces in slop.cash / A trace is recorded, cleaned, and stored only with the option on": [
         "e3b0c44298fc",
-        "2af097f98cca"
+        "5d566695d9ea"
       ],
       "Story: Store my traces in slop.cash / A trace is cleaned of secrets on this Mac before any of it leaves": [
         "b59662b6b727",
-        "a53a2c04097b",
-        "d5b6c387a0d4"
+        "3d17ba6c5d6d",
+        "e0bdd60cb542"
+      ],
+      "Story: Store my traces in slop.cash / Every kept trace is cleaned, whether or not it will be stored": [
+        "11021088c956",
+        "03af087abf0d",
+        "e0bdd60cb542"
       ],
       "Story: Store my traces in slop.cash / A trace is stored against the pull request its run opened": [
-        "aac414d737e4",
-        "3ae801245f1c",
-        "d5b6c387a0d4"
+        "371a0a61f97b",
+        "5f320cab761f",
+        "e0bdd60cb542"
       ],
       "Story: Store my traces in slop.cash / slop.cash can refuse a trace, and the pull request is never touched by that": [
         "9740d353c4b4",
-        "cd539411358d",
-        "d5b6c387a0d4"
+        "9b2a4a0acdcd",
+        "e0bdd60cb542"
+      ],
+      "Story: Store my traces in slop.cash / An upload under way is finished or given up, and the trace is not withheld meanwhile": [
+        "befe42f3f722",
+        "5e939ff037ad",
+        "44eecd757ca1"
       ],
       "Story: Store my traces in slop.cash / Turning the option off keeps everything not yet stored on this Mac": [
-        "e3b0c44298fc",
-        "c8a247100418",
-        "d5b6c387a0d4"
+        "828960314265",
+        "e7512c59229c",
+        "e0bdd60cb542"
+      ],
+      "Story: Store my traces in slop.cash / A withheld trace that has not been stored can be shared again": [
+        "84f81178462d",
+        "05142f1e6f3d",
+        "e0bdd60cb542"
+      ],
+      "Story: Store my traces in slop.cash / The copy on this Mac can be discarded, and what slop.cash holds is not touched by that": [
+        "b1b386cbf25b",
+        "ace809ea44e0",
+        "44eecd757ca1"
       ],
       "Story: Store my traces in slop.cash / Nothing leaves with the option off, and nothing leaves uncleaned": [
-        "dbb29efcb292",
+        "9ca53986ae4c",
         "d18b40324dec",
-        "d5b6c387a0d4"
+        "e0bdd60cb542"
       ],
       "Story: Store my traces in slop.cash / A trace can be stored, and can be withheld": [
         "e3b0c44298fc",
         "41638880521f",
-        "d5b6c387a0d4"
+        "e0bdd60cb542"
       ]
     },
     "spec/index.md": {
