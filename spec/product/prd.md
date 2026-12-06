@@ -97,7 +97,7 @@ loops go on.
 The same layout for a maintainer project and a contributor project.
 
 - **Header:** repository, the GitHub account it acts as, state, the heartbeat ("last pass 12 s ago"), start and stop.
-- **Settings** (maintainer): provider, account, model, the person's own instructions, wait for CI, watch CI and fix with its branches, run in a container, allow outside code on this Mac, keep traces in slop.cash.
+- **Settings** (maintainer): provider, account, model, the person's own instructions, wait for CI, watch CI and fix with its branches, run in a container, allow outside code on this Mac, offer traces to slop.cash.
 - **Now:** the current phase in words ("Reviewing #412", "Fixing CI on main, attempt 2 of 3", "Held: every Claude account is out of usage, next reset 16:05"), where the work is placed (this Mac, or a box and its size), and which account is being spent.
 - **Pull requests / work items:** each with its stage, attempts used, CI state, and for anything with the person, the reason and a "send back for another round" button.
 - **Live log:** the project's log, newest at the bottom, following by default.
@@ -312,7 +312,7 @@ instead of on the Mac, sized to the job, and see what it costs.
    | XLarge | 32 GB | $0.200 | 28.8 GB |
 
    A job that needs more than the largest runs on the largest and may run out of memory.
-4. Sloperator makes a box, which shows as starting, then idle. Each project has its own box, so one project's code never touches another's.
+4. Sloperator makes a box, which shows as starting, then idle. A start cut short by quitting Sloperator is abandoned at the next launch. Each project has its own box, so one project's code never touches another's.
 5. The idle box takes the job and shows busy; it takes one job at a time. When the job ends it is idle again and is reused for the project's next job.
 6. The project's "Now" line says where the work is placed: the box and its size, or this Mac.
 
@@ -382,7 +382,7 @@ without them. They are asked only where the rules hand a pull request over.
 **Follow a repository.**
 
 1. On Maintainer the person picks "Follow a repository". Sloperator lists only repositories where the active GitHub account may merge.
-2. The person picks one. It appears as a project: stopped, waiting for CI before it merges, not fixing CI, working on this Mac, keeping its traces in slop.cash.
+2. The person picks one. It appears as a project: stopped, waiting for CI before it merges, not fixing CI, working on this Mac, offering its traces to slop.cash.
 
 **Configure.**
 
@@ -396,7 +396,7 @@ without them. They are asked only where the rules hand a pull request over.
 | Watch CI and fix | off | With the branches the person selects. |
 | Run in a container | off | Offered only while boat.dev is signed in. |
 | Allow outside code on this Mac | off | Whether an outside contributor's code may run on the Mac for this project. |
-| Keep traces in slop.cash | on | See [Traces](#traces). |
+| Offer traces to slop.cash | on | Whether the project's traces may leave this Mac. slop.cash has no path for a maintainer's run, so its trace stays here, cleaned, either way; the label says so. See [Traces](#traces). |
 
 Sloperator reads the repository's README, CONTRIBUTING.md and AGENTS.md from
 its default branch, then the person's instructions.
@@ -423,15 +423,16 @@ stopped, each account switch. See [Status and logs](#status-and-logs).
 **A pull request, from found to merged.**
 
 1. **Found.** Sloperator sees an open pull request. It marks whether the author is outside the repository's collaborators, and whether the change touches the files Sloperator and CI take their orders from (AGENTS.md, CONTRIBUTING.md, workflows, agent settings): such a pull request is **guarded**.
-2. **Reviewing.** The agent reads the change against the repository's rules and the person's instructions. The review never runs the change's code. It ends in a verdict: approve, ask for a fix, or refuse.
+2. **Reviewing.** The agent reads the change against the repository's rules and the person's instructions. The review never runs the change's code. It ends in a verdict: approve, ask for a fix, or refuse. A review that ends without a verdict posts nothing and is run again; it counts as one of the three attempts.
 3. **Approved.** The approval is for the commits that were reviewed, and no others.
-4. **Fixing.** On "ask for a fix", the agent makes the fix and Sloperator pushes it to the pull request, which is then reviewed again. At most three attempts; a fix that could not be made counts as one.
+4. **Fixing.** On "ask for a fix", the agent makes the fix and Sloperator pushes it to the pull request, which is then reviewed again. At most three attempts; a fix that could not be made counts as one. A fix that itself changes the guarded files makes the pull request guarded.
 5. **CI.** CI reports on the newest commits: no checks, pending, passing or failing. An approved pull request whose CI fails is fixed like any other, within the same three attempts.
 6. **Merging.** Sloperator itself asks GitHub to merge, for the exact commits that were approved, when: the pull request is approved for its newest commits; it is not guarded; CI is not failing; and CI is not pending, unless "wait for CI" is off.
 7. **Merged**, once GitHub says so.
 
 New commits from anyone else void the approval and start the review again.
-GitHub closing the pull request ends it.
+GitHub closing the pull request ends it. One that is reopened is seen again
+and reviewed from the start.
 
 **A pull request needs a person.** It is handed over, always with a reason,
 shown on Overview, in the project and as a notification:
@@ -441,7 +442,9 @@ shown on Overview, in the project and as a notification:
 | Refused | The review's verdict was to refuse. |
 | Guarded | It was approved but changes the files Sloperator and CI take their orders from. |
 | Out of attempts | Three fixes were tried. |
-| Needs a container | A fix would run an outside contributor's code, the work is placed on this Mac, and the project does not allow that. |
+| Needs a container | A fix would run an outside contributor's code, the work is placed on this Mac, and the project does not allow that; or the box for it could not be had. |
+| No verdict | Its review ended without a verdict, three times running. |
+| Fix not pushed | GitHub refused the push of a fix: the fork does not allow a maintainer's commits. |
 | Merge refused | GitHub refused the merge: branch protection, a conflict or a queue. Sloperator does not try to get around it. |
 
 The person deals with it on GitHub, or picks "Send back for another round",
@@ -537,7 +540,7 @@ counts as zero, after every priced one.
 
 **Never duplicate.**
 
-1. An item someone else already has in hand is **skipped**: an open pull request already fixes the gap or closes the issue; the issue is assigned or claimed; or the pull request is a draft, already under review, or the person's own.
+1. An item someone else already has in hand is **skipped**: an open pull request already fixes the gap or closes the issue; the issue is assigned or claimed; or the pull request is a draft, already under review, or the person's own. A skipped item that a later revisit finds free is found again and worked like a new one.
 2. Sloperator checks again that the item is free right before it starts and right before it submits. If someone was faster, the item is skipped, even with the work done.
 3. Sloperator never opens an issue and never claims one.
 
@@ -545,7 +548,7 @@ counts as zero, after every priced one.
 
 1. Nothing is submitted without proof.
 2. For code, proof is the failure reproduced on the base branch and the repository's required tests passing on the fix. For a review, it is the pull request checked out and tested.
-3. A piece of work that cannot be proved is tried once more, then **dropped** (two attempts). Sloperator never invents work.
+3. A piece of work that cannot be proved is tried once more, then **dropped** (two attempts). Sloperator never invents work. Proved work that GitHub refuses to take (the fork, the push, the pull request, the review) is submitted three times in all, then dropped with that reason, and the next item is taken.
 4. A pull request's description carries the evidence in the form slop.cash asks for: change types, test results, proof of change, and the logs, screenshots or benchmarks its type calls for.
 5. An item is **done** once it is submitted and recorded with slop.cash.
 
@@ -590,7 +593,8 @@ be sent; and withhold it.
 
 What one run recorded: the prompts, the agent's replies, its tool calls and
 their results, from the start of the work to its last check. Every run keeps
-its trace on this Mac, where the project's log view reads it.
+its trace on this Mac, where the project's log view reads it, until the
+person discards that copy. Discarding never touches what slop.cash holds.
 
 ### What storing one means
 
@@ -606,7 +610,7 @@ trace is kept on the Mac. This happens whatever the option says.
 
 **Cleaning.**
 
-1. With the option on, the kept trace is cleaned on this Mac before any of it leaves.
+1. Every kept trace is cleaned on this Mac, whether or not it will be stored, and before any of it leaves.
 2. Credentials, environment values, ignored files, anything outside the repository and absolute paths are replaced with markers by slop.cash's own cleaner. The result is then scanned again for key-shaped text.
 3. The person can open the cleaned file from the Traces screen and see exactly what would be sent.
 
@@ -617,6 +621,7 @@ trace is kept on the Mac. This happens whatever the option says.
 3. The person picks "Approve on slop.cash". slop.cash signs them in through GitHub on its own page; the page is good for five minutes. The person approves, never the agent.
 4. What slop.cash grants lasts ten minutes. Everything waiting is stored within that time. Nothing is written after it ends; Sloperator asks again when it next has something to store.
 5. The trace shows as stored.
+6. While a trace is on its way it cannot be withheld. What slop.cash accepted shows as stored even if the sign-in ended meanwhile; an upload that failed or was cut short waits again.
 
 **Refused.** slop.cash can refuse a trace: too large, or not in the form it
 accepts. The trace stays on this Mac and shows as refused with the reason.
@@ -627,13 +632,18 @@ The pull request is never touched by that.
 1. The person turns the option off for a project.
 2. Everything not yet stored stays on this Mac; a trace already cleaned goes back to kept.
 3. Nothing leaves with the option off. A trace already stored cannot be taken back, and the screen says so.
+4. A withheld trace that has not been stored can be shared again; it is then cleaned and stored like any other.
+
+**Discarding.** The person can remove the copy on this Mac of a trace that
+is kept, stored or refused; one waiting to be stored is withheld first. A
+stored trace stays in slop.cash, and the control says "from this Mac".
 
 ### States
 
 | What | States |
 |---|---|
 | Trace | recording, kept on this Mac, cleaned, stored, refused |
-| Also shown | withheld (option off), waiting for approval (cleaned and linked, no sign-in), not eligible (no single pull request) |
+| Also shown | withheld (option off), waiting for approval (cleaned and linked, no sign-in), on its way, not eligible (no single pull request), discarded from this Mac |
 | slop.cash sign-in | signed out, waiting for approval, granted until a time |
 
 Empty and error states: no runs yet; approval page expired (ask again);

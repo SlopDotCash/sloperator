@@ -22,10 +22,12 @@ missing from one of the person's own.
 ```quint
 type Kind = Gap | Issue | Review | Proof
 type Stage = Unseen | Found | Skipped | Working | Submitted | Done | Dropped
-type Item = { kind: Kind, stage: Stage, taken: bool, proved: bool, attempts: int, opensPr: bool }
+type Item = { kind: Kind, stage: Stage, taken: bool, proved: bool, attempts: int, opensPr: bool,
+  refusals: int, again: bool }
 
 pure val maxAttempts = 2
-pure val initial: Item = { kind: Gap, stage: Unseen, taken: false, proved: false, attempts: 0, opensPr: false }
+pure val initial: Item = { kind: Gap, stage: Unseen, taken: false, proved: false, attempts: 0, opensPr: false,
+  refusals: 0, again: false }
 
 pure def makesCode(k: Kind): bool = k == Gap or k == Issue
 ```
@@ -38,11 +40,30 @@ under review or the person's own. Sloperator never opens an issue and never
 claims one.
 
 ```quint
-pure def canFind(i: Item, kind: Kind, taken: bool): bool = i.stage == Unseen
+pure def canFind(i: Item, kind: Kind, taken: bool): bool =
+  i.stage == Unseen or (i.stage == Skipped and not(taken))
 pure def find(i: Item, kind: Kind, taken: bool): Item =
-  { ...i, kind: kind, taken: taken, stage: if (taken) Skipped else Found }
+  { ...i, kind: kind, taken: taken, stage: if (taken) Skipped else Found, proved: false, refusals: 0,
+    again: i.stage == Skipped }
 pure def alwaysNothingTakenIsWorkedOn(i: Item): bool =
   i.taken implies (i.stage == Skipped or i.stage == Unseen)
+```
+
+### A skipped item that a later inventory finds free is found again
+
+A draft is marked ready, an assignee steps back, a competing pull request is
+closed unmerged. Each revisit of the project takes the inventory afresh, and
+an item nobody has in hand any more is worked like a new one: whatever was
+proved before it was skipped is proved again, because the code has moved.
+
+```quint
+pure def alwaysASkippedItemHasAnAttemptLeft(i: Item): bool = i.stage == Skipped implies i.attempts < maxAttempts
+pure def stepASkippedItemComesBackOnlyFree(before: Item, after: Item): bool =
+  (before.stage == Skipped and after.stage != Skipped) implies
+    (after.stage == Found and not(after.taken) and not(after.proved) and after.again)
+pure def sometimesASkippedItemIsDoneAfterAll(i: Item): bool = i.stage == Done and i.again
+pure val eval_witness_sometimesASkippedItemIsDoneAfterAll =
+  (("find", Review, true), ("find", Review, false), "begin", "prove", "submit", "complete")
 ```
 
 ### Sloperator checks again that the item is free, right before it starts and right before it submits
@@ -74,6 +95,29 @@ pure def alwaysNothingIsSubmittedUnproved(i: Item): bool = (i.stage == Submitted
 pure def alwaysAttemptsAreBounded(i: Item): bool = 0 <= i.attempts and i.attempts <= maxAttempts
 pure def alwaysAnItemInHandHasAnAttemptLeft(i: Item): bool =
   (i.stage == Working or i.stage == Found or i.stage == Unseen) implies i.attempts < maxAttempts
+```
+
+### A proved item whose submission is refused is tried again, then dropped with the reason kept
+
+GitHub can refuse the fork, the push, the pull request, the review or the
+edit of a description. The work is proved and stays proved; only sending it
+failed. Sloperator tries the submission three times in all, then drops the
+item and moves on, and the item keeps saying that it was proved and
+refused. A sign-in that lapsed or a rate limit is not a refusal: the loop is
+held until it clears.
+
+```quint
+pure val maxRefusals = 3
+pure def canRefuseSubmit(i: Item): bool = i.stage == Working and i.proved
+pure def refuseSubmit(i: Item): Item =
+  val refused = i.refusals + 1
+  { ...i, refusals: refused, stage: if (refused >= maxRefusals) Dropped else Working }
+pure def droppedAsRefused(i: Item): bool = i.stage == Dropped and i.proved
+pure def alwaysRefusalsAreBounded(i: Item): bool = 0 <= i.refusals and i.refusals <= maxRefusals
+pure def alwaysOnlyADroppedItemIsOutOfRefusals(i: Item): bool = i.refusals >= maxRefusals implies i.stage == Dropped
+pure def alwaysOnlyProvedWorkIsRefused(i: Item): bool = i.refusals > 0 implies i.proved
+pure def sometimesDroppedAsRefused(i: Item): bool = droppedAsRefused(i) and i.refusals == maxRefusals
+pure def sometimesSubmittedAfterARefusal(i: Item): bool = i.stage == Done and i.refusals > 0
 ```
 
 ### Only code opens a pull request: a review is posted, and proof is added to the pull request it belongs to

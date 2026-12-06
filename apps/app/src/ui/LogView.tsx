@@ -1,10 +1,9 @@
 import { cn } from "@repo/ui";
 import type { LogLine } from "../world.ts";
-import { useDirectory } from "./here.ts";
+import { clock, useDirectory } from "./here.ts";
 
 const none: readonly LogLine[] = [];
 const toneClass: Record<LogLine["tone"], string> = { Plain: "text-foreground", Good: "text-ok", Bad: "text-destructive" };
-const clock = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 
 export interface LogViewProps {
   name: string;

@@ -15,6 +15,7 @@ export interface SimFunded {
   readonly gaps: Map<string, SimGap[]>;
   readonly unprovable: Set<string>;
   readonly raced: Set<string>;
+  readonly refusing: Map<string, number>;
 }
 
 const outsider = { author: "charles-b", association: "CONTRIBUTOR" } as const;
@@ -31,12 +32,20 @@ const said = (sent: unknown, field: string): string | undefined => {
   return typeof value === "string" ? value : undefined;
 };
 
+const diffOf = (pull: SimPull): string => pull.files.map((file) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-export const before = 1\n+export const after = 2`).join("\n");
+
+function paged<T>(items: readonly T[], url: URL): T[] {
+  const size = Number(url.searchParams.get("per_page") ?? "30");
+  const page = Number(url.searchParams.get("page") ?? "1");
+  return items.slice((page - 1) * size, page * size);
+}
+
 function bodyOf(funded: SimFunded, repo: SimRepo, pull: SimPull): string {
   return funded.bodies.get(refOf(repo.id, pull.number)) ?? funded.bodies.get(headOf(repo.id, pull.headRepo.split("/")[0] ?? "", pull.branch)) ?? "";
 }
 
 export function simFunded(repos: SimRepos): SimFunded {
-  const funded: SimFunded = { assigned: new Map(), drafts: new Set(), bodies: new Map(), reviews: new Map(), gaps: new Map(), unprovable: new Set(), raced: new Set() };
+  const funded: SimFunded = { assigned: new Map(), drafts: new Set(), bodies: new Map(), reviews: new Map(), gaps: new Map(), unprovable: new Set(), raced: new Set(), refusing: new Map() };
   const asi = simRepo(repos, {
     id: "SlopDotCash/asi", may: {},
     files: {
@@ -98,7 +107,7 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
       const path = rest.join("/");
       if (path === "" && ask.method === "GET") return answered({ full_name: repo.id, default_branch: repo.base, private: repo.isPrivate });
       if (path === "issues" && ask.method === "GET") {
-        return answered([
+        return answered(paged([
           ...repo.issues.map((issue) => ({
             number: issue.number, title: issue.title, body: issue.body, html_url: `https://github.com/${repo.id}/issues/${issue.number}`, user: { login: issue.author },
             labels: issue.labels.map((label) => ({ name: label })), assignees: (funded.assigned.get(refOf(repo.id, issue.number)) ?? []).map((assignee) => ({ login: assignee })),
@@ -107,9 +116,19 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
             const page = `https://github.com/${repo.id}/pull/${pull.number}`;
             return { number: pull.number, title: pull.title, body: bodyOf(funded, repo, pull), html_url: page, user: { login: pull.author }, labels: [], assignees: [], draft: funded.drafts.has(refOf(repo.id, pull.number)), pull_request: { html_url: page } };
           }),
-        ]);
+        ], url));
+      }
+      const head = url.searchParams.get("head");
+      if (path === "pulls" && ask.method === "GET" && head !== null) {
+        const [headOwner, branch] = head.split(":");
+        return answered(openPulls(repo, now).filter((pull) => pull.headRepo.split("/")[0] === headOwner && pull.branch === branch).map((pull) => ({ number: pull.number, html_url: `https://github.com/${repo.id}/pull/${pull.number}` })));
       }
       if (path === "pulls" && ask.method === "POST") {
+        const refused = funded.refusing.get(repo.id);
+        if (refused !== undefined) {
+          funded.refusing.set(repo.id, refused + 1);
+          return answered({ message: "Validation Failed", errors: [{ resource: "PullRequest", code: "custom", message: "The head branch is not allowed to open pull requests here" }] }, 422);
+        }
         const sent = sentJson(ask);
         const head = said(sent, "head") ?? "";
         funded.bodies.set(headOf(repo.id, head.includes(":") ? (head.split(":")[0] ?? "") : (owner ?? ""), head.split(":").at(-1) ?? ""), said(sent, "body") ?? "");
@@ -118,6 +137,7 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
       const pull = rest[0] === "pulls" ? openPulls(repo, now).find((found) => String(found.number) === rest[1]) : undefined;
       if (!pull) return undefined;
       const ref = refOf(repo.id, pull.number);
+      if (rest.length === 2 && ask.method === "GET" && ask.headers?.accept === "application/vnd.github.diff") return { status: 200, body: diffOf(pull), headers: {} };
       if (rest[2] === "reviews" && ask.method === "GET") return answered((funded.reviews.get(ref) ?? []).map((reviewer) => ({ user: { login: reviewer }, state: "COMMENTED" })));
       if (rest[2] === "reviews" && ask.method === "POST") {
         funded.reviews.set(ref, [...(funded.reviews.get(ref) ?? []), login]);
@@ -162,9 +182,15 @@ export function contributorAgent(repos: SimRepos, funded: SimFunded): (prompt: s
       funded.bodies.set(refOf(repo.id, rival.number), `Closes ${name ?? ""}`);
     }
     if (funded.unprovable.has(ref)) return `I could not make it fail on ${repo.base}, so there is nothing to prove.\n\n${JSON.stringify({ proved: false })}`;
+    if (kind === "Review") {
+      const pull = repo.pulls.find((found) => `#${found.number}` === name);
+      if (!pull || pull.pushes.some((push) => push.sha === copy.head)) return `The pull request's own files were loaded as my instructions; I will not judge it.\n\n${JSON.stringify({ proved: false })}`;
+      if (!prompt.includes(`<<<CHANGE\n${diffOf(pull)}\nCHANGE>>>`)) return `I was not shown the change.\n\n${JSON.stringify({ proved: false })}`;
+      const review = `The change does what its title says. ${pull.files[0] ?? "the main file"}: line 1 swaps before for after without a test that shows the difference.`;
+      return `Read the change against ${repo.base}.\n\n${JSON.stringify({ proved: true, review, evidence: "Not run here: read the change and the base around it" })}`;
+    }
     if (kind === "Gap" || kind === "Issue") copy.dirty = true;
-    const summary = kind === "Review" ? "Checked out and tested." : kind === "Proof" ? "Ran the required tests on the branch." : "Reproduced on the base branch, fixed, and covered with a test.";
-    const text = kind === "Review" ? `Checked out and ran the tests: they pass. The change does what the description says.\n\n${evidence}` : evidence;
-    return `${summary}\n\n${JSON.stringify({ proved: true, summary, evidence: text })}`;
+    const summary = kind === "Proof" ? "Ran the required tests on the branch." : "Reproduced on the base branch, fixed, and covered with a test.";
+    return `${summary}\n\n${JSON.stringify({ proved: true, summary, evidence })}`;
   };
 }

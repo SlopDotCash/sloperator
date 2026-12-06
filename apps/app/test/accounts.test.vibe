@@ -6,7 +6,7 @@ import { World, listed } from "../src/engine.vibe"
 import { simulatedHost } from "../src/host.sim.vibe"
 import { simulation, type Sim } from "../src/sim/index.ts"
 import { memoryStorage } from "../src/sim/storage.ts"
-import { drain, revoke } from "../src/sim/vendors.ts"
+import { drain, revoke, seatsLeft } from "../src/sim/vendors.ts"
 import { worldOver, type Provider } from "../src/world.ts"
 
 function made() {
@@ -49,8 +49,16 @@ it.effect('A run that exhausts the active account switches and runs the turn aga
     const pinned = try worked("Claude", first)
     const after = [try glance(first), try roster("Claude")]
     const logs = (try listed()).logs
+    try sync(() => { sim.vendors.flaky = true })
+    const retried = [try worked("Claude"), try roster("Claude"), (try listed()).logs.work?.length]
+    try sync(() => { sim.vendors.flaky = false })
+    try drained(sim, second, "session", hours(6))
+    const bothOut = [try worked("Claude"), try roster("Claude")]
+    try TestClock.adjust("5 hours")
+    try Accounts.choose(first)
+    const chosenBack = try roster("Claude")
     try Effect.try(() => assert.deepStrictEqual(
-      [none, ran.account, ran.text, ran.transcript.split("\n").length, read, moved, pinned, first, second, logs.accounts?.map((line) => line.text), logs.work?.map((line) => line.text), after],
+      [none, ran.account, ran.text, ran.transcript.split("\n").length, read, moved, pinned, first, second, logs.accounts?.map((line) => line.text), logs.work?.map((line) => line.text), after, retried, bothOut, chosenBack],
       [
         "NoAccount", first, "Fixed it.", 6,
         { provider: "Claude", login: "SignedIn", session: 9, sessionReset: 18000, long: 2, longReset: 604800, longDays: 7, expires: 3600 },
@@ -58,6 +66,9 @@ it.effect('A run that exhausts the active account switches and runs the turn aga
         ["Claude: switched to ada@lovelace.dev"],
         ["Fixed it.", "You've hit your session limit", "ada@analytical.engine ran out. Running the turn again on ada@lovelace.dev", "Fixed it."],
         [["SignedIn", 100, 2], `${second} ready quiet auto 1/2`],
+        [`Fixed it. ${second}`, `${second} ready quiet auto 1/2`, 5],
+        ["OutOfUsage", `${second} spent asking auto 0/2`],
+        `${first} ready quiet auto 1/2`,
       ],
     ))
   }
@@ -89,8 +100,11 @@ it.effect('With automatic switching off the person is asked, their choice resume
     try TestClock.adjust("2 days")
     try Accounts.tick()
     const allBack = [try glance(first), try glance(second), try roster("ChatGPT")]
+    try sync(() => { sim.vendors.flaky = true })
+    const reconnected = try worked("ChatGPT")
+    const named = [(try Accounts.entryOf(first)).label, (try Accounts.entryOf(first)).plan]
     try Effect.try(() => assert.deepStrictEqual(
-      [before, read, refused, resumed, nothing, firstBack, switched, allBack],
+      [before, read, refused, resumed, nothing, firstBack, switched, allBack, reconnected, named],
       [
         `Fixed it. ${first}`, ["SignedIn", 12, 3],
         ["OutOfUsage", `${first} spent asking manual 1/2`],
@@ -99,6 +113,7 @@ it.effect('With automatic switching off the person is asked, their choice resume
         [["SignedIn", 0, 3], ["SignedIn", 0, 100], `${second} spent quiet manual 1/2`],
         `${first} ready quiet auto 1/2`,
         [["SignedIn", 0, 3], ["SignedIn", 0, 0], `${first} ready quiet auto 2/2`],
+        `Fixed it. ${first}`, ["ada@analytical.engine", "plus"],
       ],
     ))
   }
@@ -113,6 +128,12 @@ it.effect('Hold accounts of each provider, switch the active one by hand, and re
     const gemini = try Accounts.add("Gemini")
     sim.vendors.refusing = true
     const abandoned = Accounts.add("ChatGPT") catch (error) => error._tag
+    try sync(() => { sim.vendors.refusing = false; sim.host.stuck.add("codex") })
+    const cancelling = fork Accounts.add("ChatGPT")
+    try TestClock.adjust("1 second")
+    try Fiber.interrupt(cancelling)
+    try sync(() => { sim.host.stuck.delete("codex") })
+    const cancelled = [(try listed()).accounts.filter((entry) => entry.provider === "ChatGPT").length, try sync(() => sim.host.files.list("/Sloperator/accounts/chatgpt")), (try listed()).pairing.vendor, (try listed()).kept]
     const entries = (try listed()).accounts.map((entry) => [entry.id, entry.label, entry.plan].join(" "))
     const ran = [try worked("Grok"), try worked("Gemini"), try worked("Claude", other)]
     try Accounts.tick()
@@ -124,19 +145,26 @@ it.effect('Hold accounts of each provider, switch the active one by hand, and re
     try Accounts.remove(other)
     const heir = try roster("Claude")
     try Accounts.remove(claude)
-    try Accounts.remove(grok)
-    const left = [(try listed()).accounts.map((entry) => entry.id), try roster("Claude"), try roster("Grok"), try worked("Claude"), sim.vendors.seats.size]
+    try sync(() => { sim.host.stuck.add("grok") })
+    const removing = fork Accounts.remove(grok)
+    try TestClock.adjust("1 second")
+    const midway = [(try listed()).accounts.some((entry) => entry.id === grok), try roster("Grok")]
+    try TestClock.adjust("1 minute")
+    try join removing
+    const left = [(try listed()).accounts.map((entry) => entry.id), try roster("Claude"), try roster("Grok"), try worked("Claude"), try sync(() => seatsLeft(sim.vendors, sim.host.files)), sim.host.stopped]
     try Effect.try(() => assert.deepStrictEqual(
-      [abandoned, entries, ran, seen, chosen, daily, heir, left],
+      [abandoned, cancelled, entries, ran, seen, chosen, daily, heir, midway, left],
       [
         "SignInFailed",
-        [`${claude} ada@analytical.engine max`, `${other} ada@lovelace.dev pro`, `${grok} Grok 1 SuperGrok`, `${gemini} ada@analytical.engine `],
+        [0, [], { code: "", url: "" }, {}],
+        [`${claude} ada@analytical.engine max`, `${other} ada@lovelace.dev pro`, `${grok} ada@analytical.engine SuperGrok`, `${gemini} ada@analytical.engine `],
         [`Fixed it. ${grok}`, `Fixed it. ${gemini}`, `Fixed it. ${other}`],
         [["SignedIn", -1, -1], ["SignedIn", 9, 2], ["SignedIn", -1, 4], ["SignedIn", -1, -1]],
         `${other} ready quiet auto 2/2`,
-        ["OutOfUsage", `${gemini} spent asking auto 0/1`, { provider: "Gemini", login: "SignedIn", session: -1, sessionReset: 0, long: 100, longReset: 86400, longDays: 1, expires: 3600 }],
+        ["OutOfUsage", `${gemini} spent asking auto 0/1`, { provider: "Gemini", login: "SignedIn", session: -1, sessionReset: 0, long: 100, longReset: 86401, longDays: 1, expires: 3600 }],
         `${claude} ready quiet auto 1/1`,
-        [[gemini], " ready quiet auto 0/0", " ready quiet auto 0/0", "NoAccount", 1],
+        [false, " ready quiet auto 0/0"],
+        [[gemini], " ready quiet auto 0/0", " ready quiet auto 0/0", "NoAccount", 1, ["gemini", "codex", "grok"]],
       ],
     ))
   }
@@ -155,11 +183,23 @@ it.effect('A sign-in is renewed ahead of its expiry, lapses when the provider st
     try TestClock.adjust("1 hour")
     try Accounts.tick()
     const lapsed = [try glance(id), try roster("Claude"), try worked("Claude")]
-    try Accounts.signInAgain(id)
-    const back = [try glance(id), try roster("Claude"), try worked("Claude")]
+    try sync(() => { sim.vendors.codes = true })
+    const signing = fork Accounts.signInAgain(id)
+    try TestClock.adjust("1 second")
+    const asked = (try listed()).pairing.vendor
+    try Accounts.answer("not-the-code")
+    const stillAsked = (try Accounts.stateOf(id)).login
+    try Accounts.answer("sim-code")
+    try join signing
+    const back = [try glance(id), try roster("Claude"), try worked("Claude"), (try listed()).pairing.vendor]
     try Effect.try(() => assert.deepStrictEqual(
-      [fresh, renewed, lapsed, back],
-      [3600, 6960, [["Lapsed", 9, 2], `${id} spent asking auto 0/1`, "OutOfUsage"], [["SignedIn", -1, -1], `${id} ready quiet auto 1/1`, `Fixed it. ${id}`]],
+      [fresh, renewed, lapsed, asked, stillAsked, back],
+      [
+        3600, 6960, [["Lapsed", 9, 2], `${id} spent asking auto 0/1`, "OutOfUsage"],
+        { code: "Paste code here if prompted >", url: "https://claude.ai/oauth/authorize?code=true&client_id=sim" },
+        "Lapsed",
+        [["SignedIn", -1, -1], `${id} ready quiet auto 1/1`, `Fixed it. ${id}`, { code: "", url: "" }],
+      ],
     ))
   }
 })

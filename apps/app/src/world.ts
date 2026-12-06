@@ -23,14 +23,15 @@ const FundedEntry = Schema.Struct({ id: Schema.String, repo: Schema.String, pool
 const ContributorEntry = Schema.Struct({ account: Schema.String, model: Schema.String, prompt: Schema.String, boxed: Schema.Boolean, traces: Schema.Boolean, held: Schema.String, at: Schema.Number, next: Schema.Number });
 const BoxEntry = Schema.Struct({ id: Schema.String, name: Schema.String, seen: Schema.Number });
 const BoatEntry = Schema.Struct({ who: Schema.String, missing: Schema.Boolean, refused: Schema.Array(Schema.String) });
-const TraceEntry = Schema.Struct({ id: Schema.String, project: Schema.String, pull: Schema.Number, at: Schema.Number, bytes: Schema.Number, kind: Schema.Literals(["Maintainer", "Contributor"]), repo: Schema.String, url: Schema.String, node: Schema.String, path: Schema.String, sha256: Schema.String, provider: Schema.String, model: Schema.String, why: Schema.String });
+const TraceEntry = Schema.Struct({ id: Schema.String, project: Schema.String, pull: Schema.Number, at: Schema.Number, bytes: Schema.Number, kind: Schema.Literals(["Maintainer", "Contributor"]), repo: Schema.String, url: Schema.String, node: Schema.String, path: Schema.String, sha256: Schema.String, provider: Schema.String, model: Schema.String, why: Schema.String, retryAt: Schema.optionalKey(Schema.Number) });
 const LogLine = Schema.Struct({ at: Schema.Number, text: Schema.String, tone: Schema.Literals(["Plain", "Good", "Bad"]) });
 const Pairing = Schema.Struct({ code: Schema.String, url: Schema.String });
+const Need = Schema.Struct({ key: Schema.String, area: Schema.Literals(["Accounts", "GitHub", "Containers", "Maintainer", "Contributor", "Traces"]), text: Schema.String });
 const Directory = Schema.Struct({
   accounts: Schema.Array(AccountEntry),
   github: Schema.Array(GitHubEntry),
   githubClient: Schema.String,
-  pairing: Schema.Struct({ github: Pairing, slop: Pairing }),
+  pairing: Schema.Struct({ github: Pairing, slop: Pairing, vendor: Pairing, boat: Pairing }),
   projects: Schema.Array(ProjectEntry),
   funded: Schema.Array(FundedEntry),
   contributor: ContributorEntry,
@@ -38,6 +39,9 @@ const Directory = Schema.Struct({
   boat: BoatEntry,
   traces: Schema.Array(TraceEntry),
   shareTraces: Schema.Boolean,
+  needs: Schema.Array(Need),
+  notify: Schema.Boolean,
+  kept: Schema.Record(Schema.String, Schema.String),
   logs: Schema.Record(Schema.String, Schema.Array(LogLine)),
   at: Schema.Number,
 });
@@ -55,44 +59,167 @@ export type BoatEntry = typeof BoatEntry.Type;
 export type TraceEntry = typeof TraceEntry.Type;
 export type LogLine = typeof LogLine.Type;
 export type Pairing = typeof Pairing.Type;
+export type Need = typeof Need.Type;
 export type Directory = typeof Directory.Type;
 
 export const nothingPaired: Pairing = { code: "", url: "" };
+export const nothingPairedAnywhere: Directory["pairing"] = { github: nothingPaired, slop: nothingPaired, vendor: nothingPaired, boat: nothingPaired };
 export const logLimit = 400;
+export const lineLimit = 2000;
+const linesWhenFull = 50;
 
 const emptyDirectory: Directory = {
-  accounts: [], github: [], githubClient: "", pairing: { github: nothingPaired, slop: nothingPaired },
-  projects: [], funded: [], contributor: { account: "", model: "", prompt: "", boxed: false, traces: true, held: "", at: 0, next: 0 }, boxes: [], boat: { who: "", missing: false, refused: [] }, traces: [], shareTraces: true, logs: {}, at: 0,
+  accounts: [], github: [], githubClient: "", pairing: nothingPairedAnywhere,
+  projects: [], funded: [], contributor: { account: "", model: "", prompt: "", boxed: false, traces: true, held: "", at: 0, next: 0 }, boxes: [], boat: { who: "", missing: false, refused: [] }, traces: [], shareTraces: true, needs: [], notify: true, kept: {}, logs: {}, at: 0,
 };
 
+const blankAccount: AccountEntry = { id: "", provider: "Claude", label: "", plan: "", ends: 0 };
+const blankGitHub: GitHubEntry = { handle: "", name: "", via: "Device" };
+const blankPull: PullEntry = { number: 0, title: "", author: "", url: "", branch: "", sha: "", said: "" };
+const blankProject: ProjectEntry = { id: "", handle: "", base: "", pulls: [], proposed: {}, doing: "" };
+const blankItem: ItemEntry = { id: "", title: "", url: "", kind: "Issue", number: 0, evidence: "", result: "", trace: "" };
+const blankFunded: FundedEntry = { id: "", repo: "", pool: 0, context: "", items: [], doing: "", base: "", shown: "", standing: "Open", inventoried: false, dryAt: 0, wanted: [] };
+const blankBox: BoxEntry = { id: "", name: "", seen: 0 };
+const blankTrace: TraceEntry = { id: "", project: "", pull: 0, at: 0, bytes: 0, kind: "Maintainer", repo: "", url: "", node: "", path: "", sha256: "", provider: "", model: "", why: "", retryAt: 0 };
+
+type Loose = Record<string, unknown>;
+const isLoose = (found: unknown): found is Loose => typeof found === "object" && found !== null && !Array.isArray(found);
+const over = (blank: object, found: unknown): Loose => ({ ...blank, ...(isLoose(found) ? found : {}) });
+const each = (blank: object, found: unknown, more: (entry: Loose) => Loose = (entry) => entry): Loose[] => (Array.isArray(found) ? found.map((entry: unknown) => more(over(blank, entry))) : []);
+
+function filled(stored: unknown): unknown {
+  if (!isLoose(stored)) return undefined;
+  const whole = over(emptyDirectory, stored);
+  return {
+    ...whole,
+    pairing: nothingPairedAnywhere,
+    contributor: over(emptyDirectory.contributor, whole.contributor),
+    boat: over(emptyDirectory.boat, whole.boat),
+    accounts: each(blankAccount, whole.accounts),
+    github: each(blankGitHub, whole.github),
+    projects: each(blankProject, whole.projects, (project) => ({ ...project, pulls: each(blankPull, project.pulls) })),
+    funded: each(blankFunded, whole.funded, (funded) => ({ ...funded, items: each(blankItem, funded.items) })),
+    boxes: each(blankBox, whole.boxes),
+    traces: each(blankTrace, whole.traces),
+  };
+}
+
 const directoryKey = "directory";
-const decodeDirectory = Schema.decodeUnknownOption(Schema.fromJsonString(Directory));
+const unreadableKey = "directory.unreadable";
+const logPrefix = "log/";
+const decodeDirectory = Schema.decodeUnknownOption(Directory);
+const decodeLog = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(LogLine)));
+
+function parsed(text: string): unknown {
+  try { return JSON.parse(text); } catch { return undefined; }
+}
+
+function keysOf(storage: Storage): string[] {
+  return Array.from({ length: storage.length }, (_, index) => storage.key(index)).filter((key) => key !== null);
+}
+
+export function appended(directory: Directory, log: string, line: LogLine): Directory {
+  const capped = line.text.length > lineLimit ? { ...line, text: `${line.text.slice(0, lineLimit)}…` } : line;
+  return { ...directory, logs: { ...directory.logs, [log]: [...(directory.logs[log] ?? []), capped].slice(-logLimit) } };
+}
 
 export interface Shelf {
+  readonly unreadable: boolean;
   get(this: void): Directory;
   subscribe(this: void, heard: () => void): () => void;
   edit(this: void, change: (directory: Directory) => Directory): void;
+  flush(this: void): void;
 }
 
 function shelfOver(storage: Storage): Shelf {
-  let held = Option.getOrElse(decodeDirectory(storage.getItem(directoryKey) ?? ""), () => emptyDirectory);
+  const raw = storage.getItem(directoryKey) ?? "";
+  const read = raw === "" ? Option.some(emptyDirectory) : decodeDirectory(filled(parsed(raw)));
+  if (Option.isNone(read) && storage.getItem(unreadableKey) === null) storage.setItem(unreadableKey, raw);
+  const saved = new Map<string, readonly LogLine[]>();
+  for (const key of keysOf(storage)) {
+    if (!key.startsWith(logPrefix)) continue;
+    const lines = decodeLog(storage.getItem(key) ?? "");
+    if (Option.isSome(lines)) saved.set(key.slice(logPrefix.length), lines.value);
+  }
+  const first = Option.getOrElse(read, () => emptyDirectory);
+  let held: Directory = { ...first, logs: { ...first.logs, ...Object.fromEntries(saved) } };
+  let kept = held;
   const hearers = new Set<() => void>();
+  const put = (key: string, value: string): boolean => {
+    try { storage.setItem(key, value); return true; } catch { return false; }
+  };
+  const putLogs = (): boolean => {
+    for (const key of [...saved.keys()]) {
+      if (key in held.logs) continue;
+      storage.removeItem(logPrefix + key);
+      saved.delete(key);
+    }
+    for (const [key, lines] of Object.entries(held.logs)) {
+      if (saved.get(key) === lines) continue;
+      if (!put(logPrefix + key, JSON.stringify(lines))) return false;
+      saved.set(key, lines);
+    }
+    return true;
+  };
+  const putDirectory = (): boolean => put(directoryKey, JSON.stringify({ ...held, logs: {} }));
+  const shrunk = (): void => {
+    held = { ...held, logs: Object.fromEntries(Object.entries(held.logs).map(([key, lines]) => [key, lines.slice(-linesWhenFull)])) };
+    held = appended(held, "app", { at: held.at, text: "Storage is full: older log lines were dropped", tone: "Bad" });
+  };
+  const changed = (next: Directory): boolean => Object.entries(next).some(([name, value]) => name !== "logs" && name !== "at" && !Object.is(value, Object.entries(kept).find(([known]) => known === name)?.[1]));
   return {
+    unreadable: Option.isNone(read),
     get: () => held,
     subscribe: (heard) => {
       hearers.add(heard);
       return () => { hearers.delete(heard); };
     },
     edit: (change) => {
-      held = change(held);
-      try { storage.setItem(directoryKey, JSON.stringify(held)); } catch { held = { ...held, logs: {} }; }
+      const next = change(held);
+      if (next === held) return;
+      held = next;
+      if (changed(held)) {
+        if (!putDirectory()) {
+          shrunk();
+          putLogs();
+          putDirectory();
+        }
+        kept = held;
+      }
+      for (const heard of hearers) heard();
+    },
+    flush: () => {
+      if (putLogs()) return;
+      shrunk();
+      putLogs();
       for (const heard of hearers) heard();
     },
   };
 }
 
-type Kept<R, E> = (key: string) => Layer.Layer<R, E, KeyValueStore.KeyValueStore>;
+interface Unit<R, E, S> {
+  readonly stored: (key: string) => Layer.Layer<R, E, KeyValueStore.KeyValueStore>;
+  readonly parseState: (found: unknown) => S | undefined;
+  readonly initial: S;
+}
 export type Cell<M> = ManagedRuntime.ManagedRuntime<M, unknown>;
+
+function flips(names: readonly string[]): Array<ReadonlySet<string>> {
+  const all = names.reduce<Array<Set<string>>>((sets, name) => [...sets, ...sets.map((set) => new Set([...set, name]))], [new Set()]);
+  return all.toSorted((one, other) => one.size - other.size);
+}
+
+function fitted<S extends object>(parse: (found: unknown) => S | undefined, initial: S, raw: string): S | undefined {
+  const found = parsed(raw);
+  if (found === undefined || parse(found) !== undefined) return undefined;
+  const loose = isLoose(found) ? found : {};
+  const missing = Object.entries(initial).filter(([name, value]) => !(name in loose) && typeof value === "boolean").map(([name]) => name);
+  for (const flipped of flips(missing)) {
+    const next = parse(Object.fromEntries(Object.entries(initial).map(([name, value]) => [name, name in loose ? loose[name] : flipped.has(name) ? !value : value])));
+    if (next !== undefined) return next;
+  }
+  return undefined;
+}
 
 export interface World {
   readonly directory: Shelf;
@@ -114,34 +241,38 @@ export interface World {
 export function worldOver(storage: Storage): World {
   const store = KeyValueStore.layerStorage(() => storage);
   const cells = new Map<string, ManagedRuntime.ManagedRuntime<never, unknown>>();
-  const cell = <R, E>(key: string, kept: Kept<R, E>): Cell<R> => {
+  const cell = <R, E, S extends object>(key: string, unit: Unit<R, E, S>): Cell<R> => {
     const found = cells.get(key);
     if (found) return found as Cell<R>;
-    const made = ManagedRuntime.make(Layer.provide(kept(key), store));
+    const fit = fitted(unit.parseState, unit.initial, storage.getItem(key) ?? "");
+    if (fit !== undefined) storage.setItem(key, JSON.stringify(fit));
+    const made = ManagedRuntime.make(Layer.provide(unit.stored(key), store));
     cells.set(key, made);
     return made;
   };
   return {
     directory: shelfOver(storage),
-    github: cell("github", GitHub.stored),
-    boat: cell("boat", Boat.stored),
-    queue: cell("queue", Queue.stored),
-    slop: cell("slop", Slop.stored),
-    roster: (provider) => cell(`roster/${provider}`, Roster.stored),
-    account: (id) => cell(`account/${id}`, Account.stored),
-    box: (id) => cell(`box/${id}`, Box.stored),
-    project: (id) => cell(`project/${id}`, Project.stored),
-    pull: (project, number) => cell(`pull/${project}/${number}`, Pr.stored),
-    ci: (project, branch) => cell(`ci/${project}/${branch}`, Ci.stored),
-    item: (id) => cell(`item/${id}`, Item.stored),
-    trace: (id) => cell(`trace/${id}`, Trace.stored),
+    github: cell("github", GitHub),
+    boat: cell("boat", Boat),
+    queue: cell("queue", Queue),
+    slop: cell("slop", Slop),
+    roster: (provider) => cell(`roster/${provider}`, Roster),
+    account: (id) => cell(`account/${id}`, Account),
+    box: (id) => cell(`box/${id}`, Box),
+    project: (id) => cell(`project/${id}`, Project),
+    pull: (project, number) => cell(`pull/${project}/${number}`, Pr),
+    ci: (project, branch) => cell(`ci/${project}/${branch}`, Ci),
+    item: (id) => cell(`item/${id}`, Item),
+    trace: (id) => cell(`trace/${id}`, Trace),
     forget: async (prefix) => {
-      for (const [key, found] of cells) {
-        if (!key.startsWith(prefix)) continue;
+      const under = prefix.endsWith("/") ? prefix : `${prefix}/`;
+      const meant = (key: string) => key !== directoryKey && key !== unreadableKey && !key.startsWith(logPrefix) && (key === prefix || key.startsWith(under));
+      for (const [key, found] of [...cells]) {
+        if (!meant(key)) continue;
         cells.delete(key);
         await found.dispose();
-        storage.removeItem(key);
       }
+      for (const key of keysOf(storage)) if (meant(key)) storage.removeItem(key);
     },
   };
 }

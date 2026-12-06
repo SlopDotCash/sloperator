@@ -44,6 +44,21 @@ pure def failToStart(b: Box): Box = { ...b, phase: NoBox, failedStart: true }
 pure def sometimesAStartFails(b: Box): bool = b.failedStart
 ```
 
+### A start cut short is abandoned, and the box can be started again
+
+Quitting Sloperator while a box starts leaves nobody waiting for it. On the
+next launch the start is abandoned: nothing failed, so the box does not say
+that its last start did, and its next job starts it afresh. A machine that
+did come up on boat's side stops by its own time to live.
+
+```quint
+pure def canAbandonStart(b: Box): bool = b.phase == Starting
+pure def abandonStart(b: Box): Box = { ...b, phase: NoBox, idleFor: 0 }
+pure def stepAnAbandonedStartIsNotAFailedOne(before: Box, via: str, after: Box): bool =
+  via == "abandonStart" implies (after.phase == NoBox and after.failedStart == before.failedStart)
+pure val eval_witness_canAbandonStart = (("start", 4), "abandonStart")
+```
+
 ### Only an idle box takes a job, and it is idle again when the job ends
 
 ```quint

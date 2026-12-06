@@ -1,5 +1,6 @@
+import { Host } from "./host.vibe"
 import type { Cell, Directory, LogLine, World as WorldShape } from "./world.ts"
-import { logLimit } from "./world.ts"
+import { appended } from "./world.ts"
 
 export service World: WorldShape {}
 
@@ -24,15 +25,65 @@ export effect function seconds() {
 
 export effect function note(log: string, text: string, tone: LogLine["tone"] = "Plain") {
   const at = try seconds()
-  try edit((directory) => ({ ...directory, logs: { ...directory.logs, [log]: [...(directory.logs[log] ?? []), { at, text, tone }].slice(-logLimit) } }))
+  try edit((directory) => appended(directory, log, { at, text, tone }))
 }
 
 export function parsed(text: string): unknown {
   try { return JSON.parse(text) } catch { return undefined }
 }
 
+export function lastObject(text: string): unknown {
+  const end = text.lastIndexOf("}")
+  for (let start = text.indexOf("{"); start >= 0 && start < end; start = text.indexOf("{", start + 1)) {
+    const found = parsed(text.slice(start, end + 1))
+    if (found !== undefined) return found
+  }
+  return undefined
+}
+
 export effect function stamp() {
   const at = try seconds()
   try edit((directory) => ({ ...directory, at }))
   return at
+}
+
+export effect function told(title: string, body: string) {
+  if (!(try listed()).notify) return
+  const host = try Host
+  host.notify(title, body) catch () => undefined
+}
+
+export const clis = ["claude", "codex", "grok", "gemini", "gh", "git", "boat"] as const
+export type Cli = (typeof clis)[number]
+
+export interface Installed {
+  readonly program: Cli
+  readonly path: string
+  readonly version: string
+}
+
+export effect function installed(): Installed[]!!Host {
+  const host = try Host
+  const all: Installed[] = []
+  const versionOf = effect (program: Cli) => (try host.run({ program, args: ["--version"], timeout: 20 })).out
+  for concurrent (const program of clis) {
+    const path = host.found(program) catch () => ""
+    const said = path === "" ? "" : versionOf(program) catch () => ""
+    all.push({ program, path, version: said.split("\n")[0]?.trim() ?? "" })
+  }
+  return clis.flatMap((program) => all.filter((found) => found.program === program))
+}
+
+export effect function opened(url: string) {
+  const host = try Host
+  host.open(url) catch () => undefined
+}
+
+export interface Found {
+  readonly clis: readonly Installed[]
+  readonly support: string
+}
+
+export effect function found(): Found!!Host {
+  return { clis: try installed(), support: (try Host).support }
 }

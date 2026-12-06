@@ -2,13 +2,25 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
   "description": "The Sloperator window calls the host commands and nothing else",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "allow-host-run",
+    "allow-host-stop",
+    "allow-host-say",
+    "allow-host-reset",
+    "allow-host-found",
+    "allow-host-write",
+    "allow-host-read",
+    "allow-host-remove",
+    "allow-host-list",
     "allow-host-request",
     "allow-host-keep",
     "allow-host-recall",
     "allow-host-open",
-    "allow-host-support"
+    "allow-host-support",
+    "allow-host-notify",
+    "allow-host-attention"
   ]
 }

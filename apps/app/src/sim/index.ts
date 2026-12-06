@@ -1,14 +1,26 @@
 import { boat, simBoat, type SimBoat } from "./boat.ts";
 import { contributorAgent, fundedGitHub, simFunded, type SimFunded } from "./funded.ts";
 import { gitHubAccounts, simGitHub, type SimGitHub } from "./github.ts";
-import type { Part } from "./part.ts";
+import { type Files, filesOver, type Part } from "./part.ts";
 import { git, gitHubRepos, maintainerAgent, simRepos, type SimRepos } from "./repos.ts";
 import { simSlop, slopCash, type SimSlop } from "./slop.ts";
 import { simVendors, vendorClis, type SimVendors } from "./vendors.ts";
 
 export type Script = (prompt: string, cwd: string, at: number) => string | undefined;
 
+export interface SimHost {
+  readonly files: Files;
+  readonly missing: Set<string>;
+  readonly stuck: Set<string>;
+  readonly notified: { title: string; body: string }[];
+  readonly stopped: string[];
+  readonly opened: string[];
+  attention: readonly string[];
+  offline: boolean;
+}
+
 export interface Sim {
+  readonly host: SimHost;
   readonly github: SimGitHub;
   readonly repos: SimRepos;
   readonly funded: SimFunded;
@@ -27,6 +39,7 @@ export function simulation(): Sim {
   const boxes = simBoat();
   const funded = simFunded(repos);
   const scripts: Script[] = [maintainerAgent(repos), contributorAgent(repos, funded)];
-  const sim: Sim = { github, repos, funded, boat: boxes, slop, vendors, scripts, parts: [gitHubAccounts(github), vendorClis(vendors, scripts), slopCash(slop), fundedGitHub(github, repos, funded), gitHubRepos(github, repos), git(github, repos), boat(boxes)] };
+  const host: SimHost = { files: filesOver(new Map()), missing: new Set(), stuck: new Set(), notified: [], stopped: [], opened: [], attention: [], offline: false };
+  const sim: Sim = { host, github, repos, funded, boat: boxes, slop, vendors, scripts, parts: [gitHubAccounts(github), vendorClis(vendors, scripts), slopCash(slop), fundedGitHub(github, repos, funded), gitHubRepos(github, repos), git(github, repos), boat(boxes)] };
   return sim;
 }

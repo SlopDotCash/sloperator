@@ -1,5 +1,7 @@
 import { cn } from "@repo/ui";
 import type { ComponentProps, ReactNode } from "react";
+import { opened } from "../engine.vibe";
+import { useSloperator } from "./here.ts";
 
 export type Tone = "Ok" | "Warn" | "Bad" | "Idle" | "Live";
 
@@ -64,9 +66,37 @@ export function Row({ className, ...props }: RowProps) {
   return <li className={cn("flex min-h-14 items-center gap-4 border-b border-border px-1 py-3 last:border-b-0", className)} {...props} />;
 }
 
+export type OutProps = Omit<ComponentProps<"a">, "href" | "target" | "rel"> & {
+  href: string;
+};
+
+export function Out({ href, className, onClick, ...props }: OutProps) {
+  const { engine, simulated } = useSloperator();
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      className={cn("underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
+      onClick={(event) => {
+        onClick?.(event);
+        if (simulated) return;
+        event.preventDefault();
+        engine.runFork(opened(href));
+      }}
+      {...props}
+    />
+  );
+}
+
 const failures: Record<string, string> = {
+  NoGitHub: "No GitHub account is signed in",
+  Missing: "A command-line tool this needs is not installed",
+  TimedOut: "It took too long and was stopped",
+  Offline: "The network is unreachable",
+  Unexpected: "Something went wrong inside Sloperator",
   Rejected: "Not possible right now",
-  HostFailed: "Could not reach it",
+  HostFailed: "This Mac could not do that",
   SignInFailed: "Sign-in did not finish",
   GitHubRefused: "GitHub refused",
   NoSuchAccount: "That account is gone",
@@ -89,8 +119,16 @@ const failures: Record<string, string> = {
 
 export interface FailedProps {
   tag: string;
+  why?: string;
 }
 
-export function Failed({ tag }: FailedProps) {
-  return tag ? <p role="alert" className="text-sm text-destructive">{failures[tag] ?? "That did not work"}</p> : null;
+export function Failed({ tag, why = "" }: FailedProps) {
+  if (tag === "") return null;
+  const known = failures[tag];
+  return (
+    <div role="alert" className="flex flex-col gap-1 text-sm text-destructive">
+      <p>{known ?? (why === "" ? "That did not work" : why)}</p>
+      {known !== undefined && why !== "" ? <p className="line-clamp-3 text-xs wrap-break-word text-muted-foreground">{why}</p> : null}
+    </div>
+  );
 }

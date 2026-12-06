@@ -6,8 +6,8 @@ import { useMachine as useBox } from "../../gen/app__boat__box.react.ts";
 import { type Phase, costCents, idleLimit } from "../../gen/app__boat__box.ts";
 import * as Boat from "../boat.vibe";
 import type { BoxEntry } from "../world.ts";
-import { Dot, Failed, Row, Screen, type Tone } from "./bits.tsx";
-import { type Acting, useAct, useDirectory, useSloperator } from "./here.ts";
+import { Dot, Failed, Out, Row, Screen, type Tone } from "./bits.tsx";
+import { type Acting, installs, useAct, useDirectory, useSloperator } from "./here.ts";
 
 const sizes: readonly Size[] = ["Small", "Standard", "Large", "XLarge"];
 const phases: Record<Phase, { tone: Tone; label: string }> = {
@@ -55,6 +55,7 @@ export function ContainersScreen() {
   const { world } = useSloperator();
   const { state, can } = useLink(world.boat);
   const boat = useDirectory((directory) => directory.boat);
+  const pairing = useDirectory((directory) => directory.pairing.boat);
   const boxes = useDirectory((directory) => directory.boxes);
   const acting = useAct();
   const signing = useAct();
@@ -74,9 +75,15 @@ export function ContainersScreen() {
         </>
       }
     >
-      {boat.missing && <code className="rounded-md bg-muted px-3 py-2 font-mono text-xs select-all">curl -fsSL https://boat.dev/install | sh</code>}
-      <Failed tag={signing.failed || acting.failed} />
-      {!signedIn ? <EmptyState title="Connect boat.dev to run work off this Mac" /> : (
+      {boat.missing && <code className="rounded-md bg-muted px-3 py-2 font-mono text-xs select-all">{installs.boat}</code>}
+      <Failed tag={signing.failed || acting.failed} why={signing.failed ? signing.why : acting.why} />
+      {state.link === "SigningIn" && pairing.url !== "" ? (
+        <div className="flex flex-col items-start gap-2 rounded-md border border-border px-4 py-3">
+          <span className="text-sm text-muted-foreground">Type this code on boat.dev</span>
+          {pairing.code !== "" && <code aria-label="Sign-in code" className="font-mono text-2xl font-semibold tracking-widest select-all">{pairing.code}</code>}
+          <Out href={pairing.url} className="text-sm">Open the sign-in page</Out>
+        </div>
+      ) : !signedIn ? <EmptyState title="Connect boat.dev to run work off this Mac" /> : (
         <>
           <ul aria-label="Machine sizes" className="grid grid-cols-4 gap-3">
             {sizes.map((size) => {

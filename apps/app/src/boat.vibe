@@ -1,11 +1,13 @@
-// spec/app/boat/index.md, "Story: Connect boat.dev"; spec/app/boat/index.md, "Story: Give each job a machine that fits it"; spec/app/boat/box.md, "Story: Run a job off my Mac"
+// spec/app/boat/index.md, "Story: Connect boat.dev"; spec/app/boat/index.md, "Story: Give each job a machine that fits it"; spec/app/boat/box.md, "Story: Run a job off my Mac"; spec/app/boat/box.md, "A start cut short is abandoned, and the box can be started again"
 import type { Event as LinkEvent, Size } from "../gen/app__boat.effect.vibe"
 import { Machine as Link, memoryOf } from "../gen/app__boat.effect.vibe"
 import type { Event as BoxEvent } from "../gen/app__boat__box.effect.vibe"
-import { Machine as Box, Rejected, canFinish, canStop, overdue, up } from "../gen/app__boat__box.effect.vibe"
-import { World, edit, listed, note, parsed, seconds, within } from "./engine.vibe"
-import { Host } from "./host.vibe"
-import type { HostFailed, Ran } from "./host.vibe"
+import { Machine as Box, Rejected, canFinish, overdue, up } from "../gen/app__boat__box.effect.vibe"
+import { World, edit, listed, note, opened, parsed, seconds, within } from "./engine.vibe"
+import { Host, reasonOf } from "./host.vibe"
+import type { HostFailed, Ran, Reason } from "./host.vibe"
+import type { BoxEntry, Directory, Pairing } from "./world.ts"
+import { nothingPaired } from "./world.ts"
 
 export error NoBox { why: string }
 export error BoatRefused { why: string }
@@ -15,23 +17,85 @@ schema Status { account: Account }
 schema MachineType { type: string; available: boolean }
 schema Limits { machineTypes: MachineType[] }
 schema Sandbox { id: string; name?: string | null; state?: string }
+schema Listing { sandboxes: Sandbox[] }
 schema Refusal { error?: string; message?: string }
+schema Pending { url?: string; userCode?: string; instruction?: string }
+
+type There = "On" | "Off" | "Moving" | "Gone" | "SignedOut" | "Unknown"
+
+interface Here {
+  read: boolean
+  signing: Fiber.Fiber<unknown, unknown> | undefined
+  readonly starting: Set<string>
+  readonly probed: Map<string, number>
+}
 
 const typeOf: Record<Size, string> = { Small: "small", Standard: "default", Large: "large", XLarge: "xlarge" }
 const sizes: readonly Size[] = ["Small", "Standard", "Large", "XLarge"]
-const timeToLive = "7200"
+const ttl = 7200
+const timeToLive = String(ttl)
+const probeEvery = 60
+const awakeAfter = 120
+const keepAliveEvery = 1200
+const settleTries = 6
+const slowVerbs: Readonly<Record<string, number>> = { new: 1800, resume: 1800, push: 1800, stop: 600, login: 60 }
+const codeOf: Record<Reason, number> = { Missing: 127, TimedOut: 124, Stopped: 1, Offline: 1, Failed: 1 }
 const boatLog = "boat"
 const labelOf = (id: string) => `slop ${id}`
 const lines = (text: string) => text.trim().split("\n").map(parsed)
+const gone = (there: There) => there === "Off" || there === "Gone"
+const memory = new WeakMap<object, Here>()
 
-effect function boat(args: readonly string[]) {
+effect function here() {
+  const world = try World
+  return try sync(() => {
+    const found: Here = memory.get(world) ?? { read: false, signing: undefined, starting: new Set<string>(), probed: new Map<string, number>() }
+    memory.set(world, found)
+    return found
+  })
+}
+
+function limitOf(args: readonly string[]): { timeout?: number } {
+  const verb = args[0] ?? ""
+  if (verb === "ssh") return {}
+  return { timeout: args.includes("--wait") ? 1200 : (slowVerbs[verb] ?? 180) }
+}
+
+effect function boat(args: readonly string[], heard?: (line: string) => void) {
   const host = try Host
-  return host.run({ program: "boat", args, env: { BOAT_NO_UPDATE: "1" } }) catch (error): Ran => ({ code: 127, out: "", err: error.why })
+  return host.run({ program: "boat", args, env: { BOAT_NO_UPDATE: "1" }, mixed: heard !== undefined, ...limitOf(args) }, heard) catch (error: HostFailed): Ran => ({ code: codeOf[reasonOf(error)], out: "", err: error.why })
 }
 
 function whyNot(ran: Ran) {
   const told = lines(ran.out).flatMap((line) => Option.toArray(Schema.decodeUnknownOption(Refusal)(line))).map((refusal) => refusal.error ?? refusal.message ?? "").find((why) => why !== "")
   return told ?? (ran.err.trim().split("\n").at(-1) || `boat exited with ${ran.code}`)
+}
+
+function thereOf(ran: Ran): There {
+  const info = Schema.decodeUnknownOption(Sandbox)(parsed(ran.out))
+  if (ran.code === 0 && Option.isSome(info)) {
+    const state = info.value.state ?? ""
+    if (/running|ready|idle/i.test(state)) return "On"
+    if (/deleted|expired|destroyed/i.test(state)) return "Gone"
+    return /stopped|error|failed/i.test(state) ? "Off" : "Moving"
+  }
+  const why = whyNot(ran)
+  if (/not signed in|not logged in|unauthori[sz]ed|boat login/i.test(why)) return "SignedOut"
+  return /not found|no such|expired|deleted/i.test(why) ? "Gone" : "Unknown"
+}
+
+function pendingIn(text: string): Pairing | undefined {
+  for (const line of text.split("\n")) {
+    const told = Option.getOrUndefined(Schema.decodeUnknownOption(Pending)(parsed(line)))
+    const url = told?.url ?? line.match(/https?:\/\/[^\s"]+/)?.[0]
+    if (url !== undefined) return { url, code: told?.userCode ?? told?.instruction?.match(/types\s+([\w-]+)/)?.[1] ?? "" }
+  }
+  return undefined
+}
+
+function placed(directory: Directory, entry: BoxEntry): Directory {
+  const known = directory.boxes.some((box) => box.id === entry.id)
+  return { ...directory, boxes: known ? directory.boxes.map((box) => (box.id === entry.id ? entry : box)) : [...directory.boxes, entry] }
 }
 
 effect function link(event: LinkEvent) {
@@ -73,22 +137,50 @@ export effect function refresh() {
   return signedIn
 }
 
+effect function signingIn() {
+  const world = try World
+  const shown = (text: string) => {
+    const pairing = pendingIn(text)
+    if (pairing !== undefined) world.directory.edit((directory) => ({ ...directory, pairing: { ...directory.pairing, boat: pairing } }))
+  }
+  const started = try boat(["login", "--json"])
+  try sync(() => shown(started.out))
+  const pairing = (try listed()).pairing.boat
+  if (pairing.url !== "") try opened(pairing.url)
+  const ran = started.code !== 0 || (try refresh()) ? started : try boat(["login", "--wait", "--json"], shown)
+  if (!(try refresh())) throw new BoatRefused({ why: whyNot(ran) })
+  try note(boatLog, "Signed in to boat.dev", "Good")
+}
+
 export effect function signIn() {
+  const memo = try here()
   try link({ type: "startSignIn" })
-  return try onExit(effect {
-    const ran = try boat(["login", "--wait"])
-    if (!(try refresh())) throw new BoatRefused({ why: whyNot(ran) })
-    try note(boatLog, "Signed in to boat.dev", "Good")
-  }, (exit) => effect {
+  const work = fork onExit(signingIn(), (exit) => effect {
+    try edit((directory) => ({ ...directory, pairing: { ...directory.pairing, boat: nothingPaired } }))
     if (Exit.isFailure(exit)) try ignore(link({ type: "abandonSignIn" }))
   })
+  try sync(() => { memo.signing = work })
+  return try ensuring(Fiber.join(work), sync(() => { if (memo.signing === work) memo.signing = undefined }))
 }
 
 export effect function abandonSignIn() {
-  try link({ type: "abandonSignIn" })
+  const memo = try here()
+  const work = memo.signing
+  if (work !== undefined) try Fiber.interrupt(work)
+  try ignore(link({ type: "abandonSignIn" }))
 }
 
 export effect function signOut() {
+  const memo = try here()
+  const boxes = (try listed()).boxes
+  for (const entry of boxes) {
+    const found = try boxNow(entry.id)
+    if (found.phase === "Busy" || (found.phase === "Starting" && memo.starting.has(entry.id))) throw new BoatRefused({ why: `the box of ${entry.id} has a job: sign out when it is done` })
+  }
+  for (const entry of boxes) {
+    const found = try boxNow(entry.id)
+    if (found.phase === "Idle" || found.phase === "Stopping") try stopBox(entry.id)
+  }
   try link({ type: "signOut" })
   try boat(["logout"])
   try edit((directory) => ({ ...directory, boat: { ...directory.boat, who: "" } }))
@@ -99,22 +191,44 @@ effect function nameOf(id: string) {
   return (try listed()).boxes.find((entry) => entry.id === id)?.name ?? ""
 }
 
-effect function running(name: string) {
-  const info = Schema.decodeUnknownOption(Sandbox)(parsed((try boat(["info", name, "--json"])).out))
-  return Option.isSome(info) && /running|ready|idle/i.test(info.value.state ?? "")
+effect function there(name: string): There!!(Host) {
+  if (name === "") return "Gone"
+  return thereOf(try boat(["info", name, "--json"]))
+}
+
+effect function looked(id: string, name: string) {
+  const memo = try here()
+  const now = try seconds()
+  try sync(() => { memo.probed.set(id, now) })
+  return try there(name)
 }
 
 effect function labelled(id: string) {
-  const listing = parsed((try boat(["list", "--all", "--json"])).out)
-  const found = Option.getOrElse(Schema.decodeUnknownOption(Schema.Array(Sandbox))(listing), (): readonly Sandbox[] => [])
-  return found.find((sandbox) => sandbox.name === labelOf(id))?.id ?? ""
+  const listing = Schema.decodeUnknownOption(Listing)(parsed((try boat(["list", "--all", "--json"])).out))
+  const named = (Option.isSome(listing) ? listing.value.sandboxes : []).filter((sandbox) => sandbox.name === labelOf(id) && !/deleted|expired|destroyed/i.test(sandbox.state ?? ""))
+  return (named.find((sandbox) => /running|ready|idle/i.test(sandbox.state ?? "")) ?? named[0])?.id ?? ""
+}
+
+effect function settled(name: string) {
+  let found = try there(name)
+  for (let tries = 0; found === "Moving" && tries < settleTries; tries += 1) {
+    try sleep(Duration.seconds(10))
+    found = try there(name)
+  }
+  return found
 }
 
 effect function woken(id: string, type: string) {
   const known = (try nameOf(id)) || (try labelled(id))
   if (known !== "") {
-    const resumed = try boat(["resume", known, "--type", type, "--ttl", timeToLive, "--json"])
-    if (resumed.code === 0 || (try running(known))) return known
+    const resuming = ["resume", known, "--type", type, "--ttl", timeToLive, "--json"]
+    const resumed = try boat(resuming)
+    if (resumed.code === 0) return known
+    const first = try there(known)
+    const now = first === "Moving" ? try settled(known) : first
+    if (now === "On") return known
+    if (first === "Moving" && now === "Off" && (try boat(resuming)).code === 0) return known
+    if (now !== "Gone") throw new NoBox({ why: whyNot(resumed) })
   }
   const made = try boat(["new", "--type", type, "--name", labelOf(id), "--ttl", timeToLive, "--json"])
   const name = lines(made.out).flatMap((line) => Option.toArray(Schema.decodeUnknownOption(Sandbox)(line))).at(-1)?.id
@@ -123,36 +237,54 @@ effect function woken(id: string, type: string) {
 }
 
 effect function started(id: string, needGb: number) {
-  const size = (try box(id, { type: "start", needGb })).size
-  try note(id, `Starting a ${size} box (${memoryOf(size)} GB) for a ${needGb} GB job`)
-  const name = woken(id, typeOf[size]) catch effect (error) => {
-    try box(id, { type: "failToStart" })
-    try note(id, `No box: ${error.why}. Working on this Mac`, "Bad")
-    try refresh()
-    throw error
-  }
-  const seen = try seconds()
-  try edit((directory) => ({ ...directory, boxes: [...directory.boxes.filter((entry) => entry.id !== id), { id, name, seen }] }))
-  try box(id, { type: "cameUp" })
-  try note(id, `Box ${name} is up`, "Good")
-  return name
+  const memo = try here()
+  try sync(() => { memo.starting.add(id) })
+  return try ensuring(effect {
+    const size = (try box(id, { type: "start", needGb })).size
+    const before = try nameOf(id)
+    const begun = try seconds()
+    try edit((directory) => placed(directory, { id, name: before, seen: begun }))
+    try note(id, `Starting a ${size} box (${memoryOf(size)} GB) for a ${needGb} GB job`)
+    const name = woken(id, typeOf[size]) catch effect (error) => {
+      try box(id, { type: "failToStart" })
+      try note(id, `No box: ${error.why}. Working on this Mac`, "Bad")
+      try refresh()
+      throw error
+    }
+    const seen = try seconds()
+    try edit((directory) => placed(directory, { id, name, seen }))
+    try box(id, { type: "cameUp" })
+    try note(id, `Box ${name} is up`, "Good")
+    return name
+  }, sync(() => { memo.starting.delete(id) }))
 }
 
 effect function taken(id: string, needGb: number) {
   if ((try linkNow()).link !== "SignedIn") throw new NoBox({ why: "boat.dev is not signed in" })
+  const memo = try here()
   const found = try boxNow(id)
   if (found.phase === "Busy") throw new NoBox({ why: "its box already has a job" })
-  if (found.phase === "Starting") try box(id, { type: "lose" })
-  if (found.phase === "Stopping") try box(id, { type: "stopped" })
+  if (found.phase === "Stopping") throw new NoBox({ why: "its box is stopping" })
+  if (found.phase === "Starting") {
+    if (memo.starting.has(id)) throw new NoBox({ why: "its box is starting" })
+    try box(id, { type: "abandonStart" })
+  }
   const name = try nameOf(id)
-  const usable = found.phase === "Idle" && (try running(name))
+  const state = found.phase === "Idle" ? try looked(id, name) : "Gone"
+  if (found.phase === "Idle" && state === "SignedOut") {
+    try refresh()
+    throw new NoBox({ why: "boat.dev is not signed in" })
+  }
+  if (found.phase === "Idle" && state === "Unknown") throw new NoBox({ why: "boat.dev did not answer" })
+  const usable = found.phase === "Idle" && state === "On"
   if (found.phase === "Idle" && !usable) {
     try box(id, { type: "lose" })
     try note(id, `Box ${name} was lost: starting another`, "Bad")
   }
   const ready = usable ? name : try started(id, needGb)
   try box(id, { type: "begin" })
-  try boat(["extend", ready, "--ttl", timeToLive])
+  const extended = try boat(["extend", ready, "--ttl", timeToLive])
+  if (extended.code !== 0) try note(id, `Box ${ready} could not be kept alive: ${whyNot(extended)}`, "Bad")
   return ready
 }
 
@@ -170,10 +302,13 @@ export effect function releaseBox(id: string): void!HostFailed!(World | Host) {
 export effect function runInBox(id: string, command: string) {
   const name = try nameOf(id)
   const ran = try boat(["ssh", name, "--", command])
-  if (ran.code === 255 && !(try running(name))) {
-    try box(id, { type: "lose" })
-    try note(id, `Box ${name} was lost while it worked`, "Bad")
-    throw new NoBox({ why: "the box was lost" })
+  if (ran.code === 255) {
+    const state = try looked(id, name)
+    if (gone(state) || state === "Moving") {
+      try box(id, { type: "lose" })
+      try note(id, `Box ${name} was lost while it worked`, "Bad")
+      throw new NoBox({ why: "the box was lost" })
+    }
   }
   return ran
 }
@@ -188,28 +323,57 @@ export effect function putInBox(id: string, dir: string) {
 
 export effect function stopBox(id: string) {
   const name = try nameOf(id)
-  if (canStop(try boxNow(id))) {
+  const found = try boxNow(id)
+  if (found.phase === "Idle") {
     try box(id, { type: "stop" })
     try note(id, `Stopping box ${name}`)
-  }
+  } else if (found.phase !== "Stopping") throw new BoatRefused({ why: "its box is not idle" })
   const stopped = try boat(["stop", name, "--yes"])
-  if (stopped.code !== 0 && (try running(name))) throw new BoatRefused({ why: whyNot(stopped) })
+  if (stopped.code !== 0 && !gone(try there(name))) throw new BoatRefused({ why: whyNot(stopped) })
   try box(id, { type: "stopped" })
   try note(id, `Box ${name} is stopped; its disk is kept`)
 }
 
-effect function watched(id: string, name: string, seen: number) {
+effect function adopted(id: string, name: string) {
+  const memo = try here()
+  if (memo.starting.has(id)) return
+  const known = name || (try labelled(id))
+  const state = try there(known)
+  if (state === "SignedOut") return try ignore(refresh())
+  if (state === "Unknown" || state === "Moving") return
+  if (state === "On") {
+    const seen = try seconds()
+    try edit((directory) => placed(directory, { id, name: known, seen }))
+    try box(id, { type: "cameUp" })
+    return try note(id, `Box ${known} is up`, "Good")
+  }
+  try box(id, { type: "abandonStart" })
+  try note(id, "The box's start was cut short: the next job starts it again")
+}
+
+effect function watched(id: string, name: string) {
+  const memo = try here()
   const now = try seconds()
   const found = try boxNow(id)
+  if (found.phase === "Starting") return try adopted(id, name)
   if (!up(found)) return
-  if (now > seen) {
-    try box(id, { type: "elapse", seconds: now - seen })
-    try edit((directory) => ({ ...directory, boxes: directory.boxes.map((entry) => (entry.id === id ? { ...entry, seen: now } : entry)) }))
-  }
+  const seen = (try listed()).boxes.find((entry) => entry.id === id)?.seen ?? now
+  const gap = Math.max(0, now - seen)
+  const due = gap > awakeAfter || now - (memo.probed.get(id) ?? 0) >= probeEvery
+  const state = due ? try looked(id, name) : "On"
+  if (gap > awakeAfter && !gone(state) && state !== "On") return
+  const counted = gone(state) ? Math.min(gap, ttl) : gap
+  if (counted > 0) try box(id, { type: "elapse", seconds: counted })
+  try edit((directory) => ({ ...directory, boxes: directory.boxes.map((entry) => (entry.id === id ? { ...entry, seen: now } : entry)) }))
+  if (state === "SignedOut") return try ignore(refresh())
   if (found.phase === "Stopping") return try stopBox(id)
-  if (!(try running(name))) {
+  if (gone(state)) {
     try box(id, { type: "lose" })
     return try note(id, `Box ${name} is gone: boat stopped it`, "Bad")
+  }
+  if (found.phase === "Busy" && Math.floor(now / keepAliveEvery) > Math.floor(seen / keepAliveEvery)) {
+    const extended = try boat(["extend", name, "--ttl", timeToLive])
+    if (extended.code !== 0) try note(id, `Box ${name} could not be kept alive: ${whyNot(extended)}`, "Bad")
   }
   if (overdue(try boxNow(id))) {
     try note(id, `Box ${name} sat idle for ten minutes`)
@@ -217,15 +381,23 @@ effect function watched(id: string, name: string, seen: number) {
   }
 }
 
-const read = new WeakSet<object>()
+effect function unseen(id: string, name: string) {
+  const memo = try here()
+  const found = try boxNow(id)
+  if (found.phase === "Starting" && !memo.starting.has(id)) return try box(id, { type: "abandonStart" })
+  if (!up(found)) return
+  try box(id, { type: "lose" })
+  try note(id, `Box ${name} can no longer be seen: boat.dev is signed out, and boat stops it by itself within two hours`, "Bad")
+}
 
 export effect function tick() {
-  const world = try World
-  if (!read.has(world)) {
-    read.add(world)
+  const memo = try here()
+  if (!memo.read) {
+    try sync(() => { memo.read = true })
     try refresh()
   }
+  const signedIn = (try linkNow()).link === "SignedIn"
   for (const entry of (try listed()).boxes) {
-    watched(entry.id, entry.name, entry.seen) catch effect (error) => { try note(entry.id, `Box ${entry.name}: ${error._tag}`, "Bad") }
+    (signedIn ? watched(entry.id, entry.name) : unseen(entry.id, entry.name)) catch effect (error) => { try note(entry.id, `Box ${entry.name}: ${"why" in error ? error.why : "it changed meanwhile"}`, "Bad") }
   }
 }

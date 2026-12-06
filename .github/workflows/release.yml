@@ -32,7 +32,15 @@ jobs:
             desktop/target
           key: desktop-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock') }}
           restore-keys: desktop-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/vibestack
+            ~/.quint
+          key: vibestack-formal-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-workspace.yaml') }}
+          restore-keys: vibestack-formal-${{ runner.os }}-${{ runner.arch }}-
       - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vibestack doctor --install
       - id: version
         run: |
           version="$(cargo metadata --manifest-path desktop/Cargo.toml --no-deps --format-version 1 | jq -r '.packages[0].version')"
@@ -50,17 +58,18 @@ jobs:
           NOTARY_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           NOTARY_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          signed=false
           notarized=false
           if [ -n "$CERTIFICATE" ] && [ -n "$CERTIFICATE_PASSWORD" ] && [ -n "$SIGNING_IDENTITY" ]; then
             export APPLE_CERTIFICATE="$CERTIFICATE" APPLE_CERTIFICATE_PASSWORD="$CERTIFICATE_PASSWORD" APPLE_SIGNING_IDENTITY="$SIGNING_IDENTITY"
-            signed=true
             if [ -n "$NOTARY_APPLE_ID" ] && [ -n "$NOTARY_PASSWORD" ] && [ -n "$NOTARY_TEAM_ID" ]; then
               export APPLE_ID="$NOTARY_APPLE_ID" APPLE_PASSWORD="$NOTARY_PASSWORD" APPLE_TEAM_ID="$NOTARY_TEAM_ID"
               notarized=true
             fi
           fi
-          echo "signed=$signed" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$notarized" != true ]; then
+            echo "::error::a tagged release needs the APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID secrets: an unsigned or un-notarized DMG is refused by Gatekeeper"
+            exit 1
+          fi
           echo "notarized=$notarized" >> "$GITHUB_OUTPUT"
           pnpm desktop:build
       - id: dmg
@@ -87,7 +96,7 @@ jobs:
           name: Sloperator-${{ steps.version.outputs.version }}-universal
           path: release/*.dmg
           if-no-files-found: error
-      - if: github.ref_type == 'tag'
+      - if: github.ref_type == 'tag' && steps.build.outputs.notarized == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

@@ -40,6 +40,20 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - if: steps.ready.outputs.deploy == 'true'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/vibestack
+            ~/.quint
+          key: vibestack-formal-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-workspace.yaml') }}
+          restore-keys: vibestack-formal-${{ runner.os }}-${{ runner.arch }}-
+      - if: steps.ready.outputs.deploy == 'true'
         run: pnpm install --frozen-lockfile
       - if: steps.ready.outputs.deploy == 'true'
+        run: pnpm exec vibestack doctor --install
+      - if: steps.ready.outputs.deploy == 'true'
+        run: pnpm exec turbo run build --filter=@repo/app
+      - if: steps.ready.outputs.deploy == 'true'
         run: pnpm cli deploy --stage production --verify
+        env:
+          VIBESTACK_PREBUILT: "1"

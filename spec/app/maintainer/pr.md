@@ -23,7 +23,7 @@ workflows, agent settings) is marked guarded.
 type Stage = Unseen | Found | Reviewing | Fixing | Approved | Merging | Merged | NeedsPerson | Closed
 type Ci = NoChecks | Pending | Passing | Failing
 type Verdict = Approve | AskForFix | Refuse
-type Why = NoReason | OutOfAttempts | Refused | Guarded | NeedsABox | MergeRefused
+type Why = NoReason | OutOfAttempts | Refused | Guarded | NeedsABox | MergeRefused | NoVerdict | CannotPush
 type Pr = { stage: Stage, ci: Ci, head: int, approvedHead: int, attempts: int, why: Why, outside: bool,
   guarded: bool, mergedCi: Ci, mergedWithoutWaiting: bool }
 
@@ -44,6 +44,29 @@ instructions, and never runs the change's code.
 ```quint
 pure def canBeginReview(p: Pr): bool = p.stage == Found
 pure def beginReview(p: Pr): Pr = { ...p, stage: Reviewing }
+```
+
+### A review that ends without a verdict is run again, and after the last try the pull request goes to the person
+
+An agent can stop short, or end with something that is not a verdict.
+Nothing was judged, so nothing is posted to the pull request and it is not
+refused. The lost review counts as one of the three tries; once none is
+left the pull request waits for the person, and says that its review gave
+no verdict.
+
+```quint
+pure def canLoseReview(p: Pr): bool = p.stage == Reviewing
+pure def loseReview(p: Pr): Pr =
+  val tried = if (p.attempts >= maxAttempts) p.attempts else p.attempts + 1
+  if (tried >= maxAttempts) handOver(NoVerdict, { ...p, attempts: tried }) else { ...p, attempts: tried, stage: Found }
+pure def stepOnlyAVerdictRefuses(before: Pr, via: str, after: Pr): bool =
+  (after.why == Refused and before.why != Refused) implies via == "judge"
+pure def sometimesAReviewGaveNoVerdict(p: Pr): bool = p.stage == NeedsPerson and p.why == NoVerdict
+pure def sometimesApprovedAfterALostReview(p: Pr): bool = p.stage == Approved and p.attempts > 0 and p.head == 0
+pure val eval_witness_sometimesAReviewGaveNoVerdict =
+  (("see", false, false), "beginReview", "loseReview", "beginReview", "loseReview", "beginReview", "loseReview")
+pure val eval_witness_sometimesApprovedAfterALostReview =
+  (("see", false, false), "beginReview", "loseReview", "beginReview", ("judge", Approve, true))
 ```
 
 ### An approval is for the commits that were reviewed, and a guarded pull request goes to the person
@@ -86,6 +109,51 @@ pure def canPushFix(p: Pr): bool = p.stage == Fixing
 pure def pushFix(p: Pr): Pr = worked(1, p)
 pure def canGiveUpFix(p: Pr): bool = p.stage == Fixing
 pure def giveUpFix(p: Pr): Pr = worked(0, p)
+```
+
+### A fix that changes the guarded files makes the pull request guarded
+
+Sloperator's own fix can touch the files it and CI take their orders from,
+most often a workflow it edited to make CI pass. That fix is pushed like any
+other and reviewed again, and the pull request is guarded from then on, so
+an approval sends it to the person instead of merging.
+
+```quint
+pure def canPushGuardedFix(p: Pr): bool = p.stage == Fixing
+pure def pushGuardedFix(p: Pr): Pr = worked(1, { ...p, guarded: true })
+pure def stepAGuardedFixGuardsThePullRequest(before: Pr, via: str, after: Pr): bool =
+  via == "pushGuardedFix" implies (after.guarded and after.head > before.head)
+pure def sometimesAGuardedFixGoesToThePerson(p: Pr): bool =
+  p.stage == NeedsPerson and p.why == Guarded and p.attempts > 0
+pure val eval_witness_sometimesAGuardedFixGoesToThePerson =
+  (("see", false, false), "beginReview", ("judge", AskForFix, true), "pushGuardedFix", "beginReview",
+   ("judge", Approve, true))
+```
+
+### A fix that cannot be pushed goes to the person
+
+A pull request from a fork takes a maintainer's push only while its author
+allows that. Where GitHub refuses the push the fix stays on this Mac, and
+the pull request waits for the person and says that it could not be pushed.
+
+```quint
+pure def canRefusePush(p: Pr): bool = p.stage == Fixing
+pure def refusePush(p: Pr): Pr = handOver(CannotPush, p)
+pure def sometimesAFixCouldNotBePushed(p: Pr): bool = p.stage == NeedsPerson and p.why == CannotPush
+```
+
+### An outsider's fix whose box cannot be had waits for the person
+
+A box can fail to start after the review asked for a fix: the plan's limit,
+boat signed out, the container setting turned off. No fix ran, so none is
+counted. The pull request leaves the fix and waits for a box.
+
+```quint
+pure def canLoseBox(p: Pr): bool = p.stage == Fixing and p.outside
+pure def loseBox(p: Pr): Pr = handOver(NeedsABox, p)
+pure def stepLosingABoxCountsNoAttempt(before: Pr, via: str, after: Pr): bool =
+  via == "loseBox" implies (after.attempts == before.attempts and after.head == before.head)
+pure val eval_witness_canLoseBox = (("see", true, false), "beginReview", ("judge", AskForFix, true), "loseBox")
 ```
 
 ### CI reports on the newest commits
@@ -162,6 +230,22 @@ pure def canRetry(p: Pr): bool = p.stage == NeedsPerson
 pure def retry(p: Pr): Pr = { ...p, stage: Found, why: NoReason, attempts: 0 }
 pure def canClose(p: Pr): bool = open(p)
 pure def close(p: Pr): Pr = { ...p, stage: Closed, why: NoReason }
+```
+
+### A pull request reopened on GitHub is seen again and reviewed from the start
+
+Whatever was approved before it was closed no longer counts: its commits are
+taken as new, its tries start over, and it is guarded or not by what it
+changes now.
+
+```quint
+pure def canReopen(p: Pr, guarded: bool): bool = p.stage == Closed
+pure def reopen(p: Pr, guarded: bool): Pr =
+  { ...p, stage: Found, why: NoReason, attempts: 0, head: p.head + 1, ci: Pending, guarded: guarded }
+pure def stepAClosedPullRequestComesBackOnlyAsNew(before: Pr, after: Pr): bool =
+  (before.stage == Closed and after.stage != Closed) implies
+    (after.stage == Found and after.attempts == 0 and after.approvedHead < after.head)
+pure val eval_witness_canReopen = (("see", false, false), "close", ("reopen", false))
 ```
 
 ### A pull request can merge after a fix, merge without waiting, and end with the person

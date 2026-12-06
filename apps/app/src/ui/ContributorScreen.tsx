@@ -4,12 +4,12 @@ import { useState } from "react";
 import { useMachine as useBoat } from "../../gen/app__boat.react.ts";
 import { useMachine as useQueue } from "../../gen/app__contributor.react.ts";
 import { useMachine as useItem } from "../../gen/app__contributor__item.react.ts";
-import type { Stage } from "../../gen/app__contributor__item.ts";
+import { type Item, type Stage, droppedAsRefused, maxAttempts } from "../../gen/app__contributor__item.ts";
 import * as Contributor from "../contributor.vibe";
 import type { FundedEntry, ItemEntry, LogLine } from "../world.ts";
-import { Dot, Failed, Row, Screen, type Tone } from "./bits.tsx";
+import { Dot, Failed, Out, Row, Screen, type Tone } from "./bits.tsx";
 import { SlopSignIn } from "./SlopSignIn.tsx";
-import { type Acting, useAct, useDirectory, useSloperator } from "./here.ts";
+import { type Acting, clock, contributorShown, useAct, useDirectory, useSloperator } from "./here.ts";
 
 const kinds: readonly { kind: ItemEntry["kind"]; label: string }[] = [
   { kind: "Gap", label: "Gaps" },
@@ -28,7 +28,7 @@ const staged: Record<Stage, { tone: Tone; label: string }> = {
   Dropped: { tone: "Bad", label: "Dropped: no proof" },
 };
 
-const clock = (seconds: number): string => new Date(seconds * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const shownOf = (item: Item): { tone: Tone; label: string } => (droppedAsRefused(item) ? { tone: "Bad", label: "Dropped: GitHub refused it" } : item.stage === "Working" && item.refusals > 0 ? { tone: "Warn", label: "Submission refused: trying again" } : staged[item.stage]);
 const money = (cents: number): string => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 const field = "h-9 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
@@ -46,16 +46,16 @@ function ItemRow({ entry }: { entry: ItemEntry }) {
   const { world } = useSloperator();
   const { state } = useItem(world.item(entry.id));
   if (!state) return null;
-  const { tone, label } = staged[state.stage];
+  const { tone, label } = shownOf(state);
   const out = state.stage === "Skipped" || state.stage === "Dropped";
   return (
     <li className="flex items-center gap-3 py-1.5 text-sm">
       <Dot tone={tone} label={label} />
-      <a className={cn("min-w-0 flex-1 truncate hover:underline", out && "text-muted-foreground line-through")} href={entry.result || entry.url} target="_blank" rel="noreferrer">
+      <Out className={cn("min-w-0 flex-1 truncate no-underline hover:underline", out && "text-muted-foreground line-through")} href={entry.result || entry.url}>
         {entry.number > 0 ? `#${entry.number} ` : ""}{entry.title}
-      </a>
-      {state.attempts > 0 && state.stage !== "Done" && <span aria-label="Attempts used" className="text-xs text-muted-foreground tabular-nums">{state.attempts}/2</span>}
-      {entry.result !== "" && <a className="text-xs text-primary underline" href={entry.result} target="_blank" rel="noreferrer">{entry.kind === "Review" ? "review" : "pull request"}</a>}
+      </Out>
+      {state.attempts > 0 && state.stage !== "Done" && <span aria-label="Attempts used" className="text-xs text-muted-foreground tabular-nums">{state.attempts}/{maxAttempts}</span>}
+      {entry.result !== "" && <Out className="text-xs text-primary" href={entry.result}>{entry.kind === "Review" ? "review" : "pull request"}</Out>}
     </li>
   );
 }
@@ -95,6 +95,7 @@ function Settings({ acting }: { acting: Acting }) {
   const [model, setModel] = useState(settings.model);
   const [prompt, setPrompt] = useState(settings.prompt);
   const { act, busy } = acting;
+  const removed = settings.account !== "" && !accounts.some((account) => account.id === settings.account);
   const changed = model.trim() !== settings.model || prompt !== settings.prompt;
   return (
     <form aria-label="Contributor settings" className="grid max-w-2xl grid-cols-2 gap-x-4 gap-y-3" onSubmit={(event) => { event.preventDefault(); void act(Contributor.configure({ model: model.trim(), prompt })); }}>
@@ -102,6 +103,7 @@ function Settings({ acting }: { acting: Acting }) {
         <Label htmlFor="contributor-account">Account</Label>
         <select id="contributor-account" className={field} value={settings.account} onChange={(event) => void act(Contributor.configure({ account: event.target.value }))}>
           <option value="">The active one</option>
+          {removed && <option value={settings.account} disabled>A removed account: choose another</option>}
           {accounts.map((account) => <option key={account.id} value={account.id}>{account.provider} · {account.label}</option>)}
         </select>
       </div>
@@ -121,7 +123,7 @@ function Settings({ acting }: { acting: Acting }) {
       )}
       <div className="col-span-2 flex items-center gap-2">
         <Checkbox id="contributor-traces" checked={settings.traces} onCheckedChange={(checked) => void act(Contributor.configure({ traces: checked === true }))} />
-        <Label htmlFor="contributor-traces">Store traces in slop.cash</Label>
+        <Label htmlFor="contributor-traces">Store traces in slop.cash, private and for good</Label>
         <span className="text-xs text-muted-foreground">A qualifying trace doubles the Points of its pull request. Nothing is sold.</span>
       </div>
       <div className="col-span-2 flex items-center justify-between gap-4">
@@ -137,24 +139,28 @@ export function ContributorScreen() {
   const { state, can } = useQueue(world.queue);
   const funded = useDirectory((directory) => directory.funded);
   const { held, at, next } = useDirectory((directory) => directory.contributor);
+  const now = useDirectory((directory) => directory.at);
   const acting = useAct();
   const [picked, setPicked] = useState("");
   if (!state) return null;
-  const { act, busy, failed } = acting;
+  const { act, busy, failed, why } = acting;
+  const running = contributorShown({ on: state.on, held, at, now, current: state.current });
   const ordered = [...funded].sort((one, other) => other.pool - one.pool || one.id.localeCompare(other.id));
   const shown = ordered.find((project) => project.id === picked) ?? ordered.find((project) => project.id === state.current);
   const standing = (project: FundedEntry): { tone: Tone; label: string } =>
     project.id === state.current ? { tone: "Live", label: "In hand" } : project.standing === "Dry" ? { tone: "Idle", label: "Worked dry" } : { tone: "Ok", label: "Has work left" };
+  const beaten = Math.max(0, ...funded.filter((project) => project.id !== state.current && project.standing === "Open").map((project) => project.pool));
 
   return (
     <Screen
       title="Contributor"
       actions={<>
-        {at > 0 && <span className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums"><Dot tone={state.on && held === "" ? "Live" : "Idle"} label={state.on ? "Running" : "Off"} /><time aria-label="Last step">{clock(at)}</time></span>}
+        {at > 0 && <span className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums"><Dot tone={running.tone} label={running.said} /><time aria-label="Last step">{clock(at)}</time></span>}
         {can({ type: "setOn", on: !state.on }) && <Button variant={state.on ? "outline" : "primary"} disabled={busy} onClick={() => void act(Contributor.setOn(!state.on))}>{state.on ? "Turn off" : "Turn on"}</Button>}
       </>}
     >
-      {held !== "" && <Alert variant="destructive">Held: {held}</Alert>}
+      {state.on && held !== "" && <Alert variant="destructive">Held: {held}</Alert>}
+      {state.on && held === "" && running.tone === "Bad" && <Alert variant="destructive">{running.said}</Alert>}
       {state.on && held === "" && state.current === "" && state.open === 0 && funded.length > 0 && (
         <p role="status" className="text-sm text-muted-foreground">Nothing left to do in any funded project{next > 0 ? <> · next look <time>{clock(next)}</time></> : null}</p>
       )}
@@ -169,7 +175,10 @@ export function ContributorScreen() {
                   <span className={cn("truncate text-sm font-medium", project.standing === "Dry" && "text-muted-foreground")}>{project.repo}</span>
                   <span className="truncate text-xs text-muted-foreground">{project.doing}</span>
                 </button>
-                <span aria-label="Monthly pool" className={cn("shrink-0 text-right tabular-nums", project.pool > 0 ? "text-lg font-semibold" : "text-sm text-muted-foreground")}>{project.pool > 0 ? money(project.pool) : project.shown || "no price"}</span>
+                <span className="flex shrink-0 flex-col items-end">
+                  <span aria-label="Monthly pool" className={cn("text-right tabular-nums", project.pool > 0 ? "text-lg font-semibold" : "text-sm text-muted-foreground")}>{project.pool > 0 ? money(project.pool) : project.shown || "no price"}</span>
+                  {project.id === state.current && beaten > 0 && <span aria-label="Pool it beat" className="text-xs text-muted-foreground tabular-nums">over {money(beaten)}</span>}
+                </span>
               </Row>
             );
           })}
@@ -177,7 +186,7 @@ export function ContributorScreen() {
       )}
       {shown && <Inventory project={shown} />}
       <Settings acting={acting} />
-      <Failed tag={failed} />
+      <Failed tag={failed} why={why} />
     </Screen>
   );
 }

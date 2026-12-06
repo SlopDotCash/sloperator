@@ -2,11 +2,21 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "host_run",
+            "host_stop",
+            "host_say",
+            "host_reset",
+            "host_found",
+            "host_write",
+            "host_read",
+            "host_remove",
+            "host_list",
             "host_request",
             "host_keep",
             "host_recall",
             "host_open",
             "host_support",
+            "host_notify",
+            "host_attention",
         ]),
     ))
     .expect("tauri build script")

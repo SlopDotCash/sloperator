@@ -4,6 +4,11 @@ export interface Command {
   readonly env?: Readonly<Record<string, string>>
   readonly cwd?: string
   readonly input?: string
+  readonly id?: string
+  readonly until?: readonly number[]
+  readonly timeout?: number
+  readonly tty?: boolean
+  readonly mixed?: boolean
 }
 
 export interface Ran {
@@ -17,21 +22,40 @@ export interface Ask {
   readonly url: string
   readonly headers?: Readonly<Record<string, string>>
   readonly body?: string
+  readonly base64?: string
+  readonly file?: string
+  readonly binary?: boolean
+  readonly timeout?: number
 }
 
 export interface Answer {
   readonly status: number
   readonly body: string
+  readonly headers?: Readonly<Record<string, string>>
 }
 
-export error HostFailed { what: string; why: string }
+export type Reason = "Missing" | "TimedOut" | "Stopped" | "Offline" | "Failed"
+
+export error HostFailed { what: string; why: string; reason?: Reason }
+
+export function reasonOf(failure: HostFailed): Reason {
+  return failure.reason ?? "Failed"
+}
 
 export service Host {
   readonly support: string
   readonly simulated: boolean
   run(command: Command, heard?: (line: string) => void): Ran!HostFailed
+  say(id: string, text: string): void!HostFailed
+  found(program: string): string!HostFailed
   request(ask: Ask): Answer!HostFailed
   keep(name: string, value: string): void!HostFailed
   recall(name: string): string!HostFailed
   open(url: string): void!HostFailed
+  write(path: string, text: string): void!HostFailed
+  read(path: string): string!HostFailed
+  remove(path: string): void!HostFailed
+  list(path: string): readonly string[]!HostFailed
+  notify(title: string, body: string): void!HostFailed
+  attention(lines: readonly string[]): void!HostFailed
 }

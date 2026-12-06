@@ -18,7 +18,7 @@ Why: [PRD, Maintainer](../../product/prd.md#maintainer).
 
 Sloperator offers only repositories where the active GitHub account may
 merge. A project starts unfollowed, waiting for CI before it merges, not
-fixing CI, working on this Mac, and keeping its traces in slop.cash.
+fixing CI, working on this Mac, and offering its traces to slop.cash.
 
 ```quint
 import index as A from "../accounts/index"
@@ -94,6 +94,11 @@ pure def watches(p: Project, branch: str): bool = p.fixCi and p.branches.contain
 ```
 
 ### Traces are kept in slop.cash until the person turns that off
+
+The setting says whether the project's traces may leave this Mac. slop.cash
+takes a trace only for a contribution's pull request
+([Traces](../traces/index.md)), so a maintainer's run stays on this Mac,
+cleaned, with the setting on or off, and the setting's label says so.
 
 ```quint
 pure def canSetTraces(p: Project, on: bool): bool = p.followed and on != p.traces

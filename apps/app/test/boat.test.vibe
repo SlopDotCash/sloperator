@@ -1,0 +1,134 @@
+import { assert, it } from "@effect/vitest"
+import { TestClock } from "effect/testing"
+import { Machine as BoxMachine } from "../gen/app__boat__box.effect.vibe"
+import * as Boat from "../src/boat.vibe"
+import { World, listed, within } from "../src/engine.vibe"
+import { simulatedHost } from "../src/host.sim.vibe"
+import { simulation, type Sim } from "../src/sim/index.ts"
+import { memoryStorage } from "../src/sim/storage.ts"
+import { worldOver } from "../src/world.ts"
+
+const id = "ada-lovelace/engine"
+
+function made() {
+  const sim = simulation()
+  return { sim, layer: Layer.mergeAll(Layer.effect(World, sync(() => worldOver(memoryStorage()))), simulatedHost(sim)) }
+}
+
+effect function cut() {
+  const world = try World
+  try within(try sync(() => world.box(id)), effect { try (try BoxMachine).send({ type: "start", needGb: 7 }) })
+}
+
+effect function shown() {
+  const { phase, upFor, jobs, failedStart } = try Boat.boxNow(id)
+  return `${phase} up ${upFor} jobs ${jobs}${failedStart ? " failed" : ""}`
+}
+
+effect function ticks(count: number, every: Duration.Input) {
+  for (let turn = 0; turn < count; turn += 1) {
+    try TestClock.adjust(every)
+    try Boat.tick()
+  }
+}
+
+effect function cutShort(sim: Sim, state: "running" | "stopped") {
+  Boat.stopBox(id) catch () => undefined
+  try sync(() => {
+    const held = sim.boat.boxes.get("sbx_0001")
+    if (held) held.state = state
+    if (held) held.until = Number.MAX_SAFE_INTEGER
+  })
+  try cut()
+  try Boat.tick()
+}
+
+const lastSaid = (lines: readonly { text: string }[] | undefined) => lines?.at(-1)?.text ?? ""
+
+it.effect('Connecting boat.dev shows and opens its sign-in link, Cancel stops the wait, and signing out stops the idle box first (spec/app/boat/index.md, "Story: Connect boat.dev"; spec/app/boat/box.md, "Story: Run a job off my Mac")', () => effect {
+  const { sim, layer } = made()
+  provide layer {
+    try sync(() => { sim.boat.person = "away" })
+    const signing = fork Boat.signIn()
+    try TestClock.adjust("1 second")
+    const waiting = [(try Boat.linkNow()).link, (try listed()).pairing.boat, [...sim.host.opened]]
+    try Boat.abandonSignIn()
+    const ended = try exit(Fiber.join(signing))
+    const cancelled = [(try Boat.linkNow()).link, (try listed()).pairing.boat, [...sim.host.stopped], Exit.isFailure(ended) && Cause.hasInterruptsOnly(ended.cause)]
+    try sync(() => { sim.boat.person = "signs" })
+    try Boat.signIn()
+    const box = try Boat.ensureBox(id, 7)
+    const busy = Boat.signOut() catch (error) => ("why" in error ? error.why : error._tag)
+    try Boat.releaseBox(id)
+    try Boat.signOut()
+    const out = [(try Boat.linkNow()).link, try shown(), [...sim.boat.boxes.values()].map((held) => held.state), sim.boat.who]
+    try Boat.signIn()
+    try Boat.ensureBox(id, 7)
+    try Boat.releaseBox(id)
+    try Boat.tick()
+    try sync(() => { sim.boat.who = "" })
+    try ticks(2, "1 minute")
+    const elsewhere = [(try Boat.linkNow()).link, try shown(), lastSaid((try listed()).logs[id])]
+    try Effect.try(() => assert.deepStrictEqual([waiting, cancelled, box, busy, out, elsewhere], [
+      ["SigningIn", { code: "BOAT-1000", url: "https://boat.dev/login/device?code=BOAT-1000" }, ["https://boat.dev/login/device?code=BOAT-1000"]],
+      ["SignedOut", { code: "", url: "" }, ["boat"], true],
+      "sbx_0001",
+      `the box of ${id} has a job: sign out when it is done`,
+      ["SignedOut", "NoBox up 0 jobs 1", ["stopped"], ""],
+      ["SignedOut", "NoBox up 60 jobs 2", "Box sbx_0001 can no longer be seen: boat.dev is signed out, and boat stops it by itself within two hours"],
+    ]))
+  }
+})
+
+it.effect('A box is found again by its label, kept alive through a long job, not given up on one failed look, counted only while boat ran it, never resumed while it stops, and a start cut short is settled (spec/app/boat/box.md, "Story: Run a job off my Mac"; spec/app/boat/box.md, "A start cut short is abandoned, and the box can be started again")', () => effect {
+  const { sim, layer } = made()
+  provide layer {
+    try Boat.signIn()
+    try cut()
+    try sync(() => {
+      sim.boat.made = 1
+      sim.boat.boxes.set("sbx_0001", { id: "sbx_0001", name: `slop ${id}`, type: "default", state: "running", until: 7_200_000, stops: 0, ran: [] })
+    })
+    const adopted = [try Boat.ensureBox(id, 7), sim.boat.boxes.size, try shown()]
+    try ticks(30, "5 minutes")
+    const longJob = [try shown(), sim.boat.boxes.get("sbx_0001")?.state]
+    const looks = sim.boat.asked.filter((verb) => verb === "info").length
+    try ticks(12, "5 seconds")
+    const throttled = sim.boat.asked.filter((verb) => verb === "info").length - looks
+    try sync(() => { sim.boat.failing = 1 })
+    try ticks(1, "1 minute")
+    const blip = try shown()
+    try Boat.releaseBox(id)
+    const before = (try Boat.boxNow(id)).upFor
+    try TestClock.adjust("3 days")
+    try Boat.tick()
+    const closed = [try shown(), (try Boat.boxNow(id)).upFor - before, lastSaid((try listed()).logs[id])]
+    try Boat.ensureBox(id, 7)
+    try Boat.releaseBox(id)
+    try sync(() => { sim.boat.stopTakes = 30_000 })
+    const stopping = fork Boat.stopBox(id)
+    try TestClock.adjust("1 second")
+    const meanwhile = Boat.ensureBox(id, 7) catch (error) => error.why
+    try TestClock.adjust("30 seconds")
+    try Fiber.join(stopping)
+    const resumed = [try Boat.ensureBox(id, 7), sim.boat.made, sim.boat.boxes.size]
+    try Boat.releaseBox(id)
+    try sync(() => { sim.boat.stopTakes = 0 })
+    try cutShort(sim, "running")
+    const cameUp = try shown()
+    try Boat.stopBox(id)
+    try cutShort(sim, "stopped")
+    const abandoned = try shown()
+    try Effect.try(() => assert.deepStrictEqual([adopted, longJob, throttled, blip, closed, meanwhile, resumed, cameUp, abandoned], [
+      ["sbx_0001", 1, "Busy up 0 jobs 0"],
+      ["Busy up 9000 jobs 0", "running"],
+      1,
+      "Busy up 9120 jobs 0",
+      ["NoBox up 16320 jobs 1", 7200, "Box sbx_0001 is gone: boat stopped it"],
+      "its box is stopping",
+      ["sbx_0001", 1, 1],
+      "Idle up 16320 jobs 3",
+      "NoBox up 16320 jobs 3",
+    ]))
+  }
+})

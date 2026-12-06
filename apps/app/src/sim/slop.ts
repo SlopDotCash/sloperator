@@ -1,6 +1,6 @@
 import type { Answer, Ask } from "../host.vibe";
 import { measured } from "../sha256.ts";
-import { answered, bearer, ran, sentJson, type Part } from "./part.ts";
+import { answered, bearer, sentJson, type Files, type Part } from "./part.ts";
 
 export interface SimWanted {
   readonly number: number;
@@ -33,7 +33,8 @@ export interface SimRun {
   readonly projectId: string;
   readonly repository: string;
   readonly pulls: string[];
-  intent?: { readonly capability: string; readonly sha256: string; readonly bytes: number; readonly contentType: string };
+  readonly events: Map<string, { readonly occurredAt: string; readonly githubUrl: string }>;
+  intent?: { readonly capability: string; readonly sha256: string; readonly bytes: number; readonly contentType: string; consumed: boolean };
   trace?: string;
   finalized: boolean;
 }
@@ -44,7 +45,7 @@ export interface SimSlop {
   readonly assertions: Set<string>;
   readonly sessions: Map<string, number>;
   readonly runs: SimRun[];
-  readonly files: Map<string, string>;
+  readonly down: string[];
   login: string;
   approves: boolean;
   limitBytes: number;
@@ -71,7 +72,7 @@ export function simSlop(): SimSlop {
       project("charter", "charter-dao/charter", 900, 0, { approvedScope: "Governance contracts." }),
       { ...project("fly-ai", "fly-ai/runtime", 700, 700, { approvedScope: "Runtime fixes." }), status: "paused", cleared: false },
     ],
-    flows: new Map(), assertions: new Set(), sessions: new Map(), runs: [], files: new Map(),
+    flows: new Map(), assertions: new Set(), sessions: new Map(), runs: [], down: [],
     login: "ada-lovelace", approves: true, limitBytes: 8_388_608,
   };
 }
@@ -156,19 +157,33 @@ const idempotent = /^[A-Za-z0-9_-]{16,128}$/;
 const exact = /^[@~]?[A-Za-z0-9](?:[A-Za-z0-9._:@/+~-]{0,126}[A-Za-z0-9])?$/;
 const contentTypes = ["text/plain", "application/x-ndjson"];
 
-function writes(slop: SimSlop, ask: Ask, at: number): Answer | undefined {
+const stateOf = (run: SimRun): string => (run.finalized ? "finalized" : run.trace === undefined ? "awaiting_trace" : "trace_uploaded");
+
+function outage(slop: SimSlop, step: string): Answer | undefined {
+  const index = slop.down.indexOf(step);
+  if (index < 0) return undefined;
+  slop.down.splice(index, 1);
+  return refused(503, "private_intake_unavailable", "Private trace intake is unavailable");
+}
+
+function writes(slop: SimSlop, ask: Ask, at: number, files: Files): Answer | undefined {
   if (!ask.url.startsWith(`${api}/api/v1/`)) return undefined;
   const path = ask.url.slice(api.length + "/api/v1".length);
   const upload = /^\/trace-uploads\/([^/]+)$/.exec(path);
   if (upload && ask.method === "PUT") {
     const run = slop.runs.find((each) => each.intent?.capability === upload[1]);
-    if (!run?.intent) return refused(404, "upload_capability_invalid");
+    if (!run?.intent) return refused(404, "not_found", "Upload capability not found");
+    if (run.intent.consumed) return refused(410, "upload_capability_invalid", "Upload capability is used or expired");
     if (run.finalized) return refused(409, "run_finalized");
-    const sent = measured(ask.body ?? "");
+    const body = ask.body ?? (ask.file === undefined ? undefined : files.read(ask.file)) ?? "";
+    const sent = measured(body);
     if (ask.headers?.["content-type"] !== run.intent.contentType) return refused(409, "intent_mismatch", "content type does not match the intent");
     if (sent.bytes !== run.intent.bytes) return refused(409, "intent_mismatch", "trace size does not match the intent");
     if (ask.headers.digest !== `sha-256=${sent.sha256}` || sent.sha256 !== run.intent.sha256) return refused(422, "digest_mismatch");
-    run.trace = ask.body ?? "";
+    const failed = outage(slop, "put");
+    if (failed) return failed;
+    run.trace = body;
+    run.intent.consumed = true;
     return answered({ serverRunId: run.id, clientRunId: run.clientRunId, traceObjectId: `sha256:${sent.sha256}`, traceSha256: sent.sha256, sizeBytes: sent.bytes, state: "trace_attached" }, 201);
   }
   const route = /^\/runs(?:\/([^/]+)\/(trace-intents|events|finalize))?$/.exec(path);
@@ -177,18 +192,20 @@ function writes(slop: SimSlop, ask: Ask, at: number): Answer | undefined {
   const key = ask.headers?.["idempotency-key"] ?? "";
   if (!idempotent.test(key)) return refused(400, "invalid_idempotency_key");
   const sent = fields(ask);
+  const failed = outage(slop, route[2] ?? "run");
+  if (failed) return failed;
   if (!route[1]) {
     const existing = slop.runs.find((each) => each.key === key);
-    if (existing) return answered({ serverRunId: existing.id, clientRunId: existing.clientRunId, state: existing.finalized ? "finalized" : "open" });
+    if (existing) return answered({ serverRunId: existing.id, clientRunId: existing.clientRunId, state: stateOf(existing) });
     const home = slop.projects.find((each) => each.id === sent.projectId);
     if (!identifier.test(text(sent.clientRunId))) return refused(400, "invalid_request", "invalid clientRunId");
     if (!home || home.status !== "active") return refused(400, "invalid_request", "invalid projectId");
     if (home.repository !== sent.repository) return refused(400, "invalid_request", "invalid repository");
     if (home.revision !== sent.projectPolicyRevision) return refused(400, "invalid_request", "invalid projectPolicyRevision");
     for (const name of ["provider", "model", "client", "clientVersion"]) if (!exact.test(text(sent[name]))) return refused(400, "invalid_request", `invalid ${name}`);
-    const run: SimRun = { id: `run-${slop.runs.length + 1}`, owner: slop.login, key, clientRunId: text(sent.clientRunId), projectId: home.id, repository: home.repository, pulls: [], finalized: false };
+    const run: SimRun = { id: `run-${slop.runs.length + 1}`, owner: slop.login, key, clientRunId: text(sent.clientRunId), projectId: home.id, repository: home.repository, pulls: [], events: new Map(), finalized: false };
     slop.runs.push(run);
-    return answered({ serverRunId: run.id, clientRunId: run.clientRunId, state: "open" }, 201);
+    return answered({ serverRunId: run.id, clientRunId: run.clientRunId, state: stateOf(run) }, 201);
   }
   const run = slop.runs.find((each) => each.id === route[1]);
   if (!run) return refused(404, "not_found", "run not found");
@@ -205,8 +222,11 @@ function writes(slop: SimSlop, ask: Ask, at: number): Answer | undefined {
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(text(sent.occurredAt))) return refused(400, "invalid_request", "invalid occurredAt");
     if (sent.kind !== "pull_request_opened") return refused(400, "invalid_request", "invalid event kind");
     if (!new RegExp(`^https://github\\.com/${run.repository}/pull/\\d+$`).test(text(sent.githubUrl))) return refused(400, "invalid_request", "invalid githubUrl");
+    const prior = run.events.get(key);
+    if (prior) return prior.occurredAt === text(sent.occurredAt) && prior.githubUrl === text(sent.githubUrl) ? answered({ eventId: `event-${[...run.events.keys()].indexOf(key) + 1}`, runId: run.id, kind: sent.kind }) : refused(409, "idempotency_conflict", "Idempotency key or trace was reused");
+    run.events.set(key, { occurredAt: text(sent.occurredAt), githubUrl: text(sent.githubUrl) });
     run.pulls.push(text(sent.githubUrl));
-    return answered({ eventId: `event-${run.pulls.length}`, runId: run.id, kind: sent.kind }, 201);
+    return answered({ eventId: `event-${run.events.size}`, runId: run.id, kind: sent.kind }, 201);
   }
   const bytes = typeof sent.sizeBytes === "number" ? sent.sizeBytes : 0;
   if (!/^[a-f0-9]{64}$/.test(text(sent.sha256))) return refused(400, "invalid_request", "invalid sha256");
@@ -214,23 +234,13 @@ function writes(slop: SimSlop, ask: Ask, at: number): Answer | undefined {
   if (!contentTypes.includes(text(sent.contentType))) return refused(415, "unsupported_media_type");
   if (sent.termsVersion !== "private-trace-v4") return refused(400, "invalid_request", "invalid termsVersion");
   if (run.trace !== undefined && run.intent?.sha256 !== sent.sha256) return refused(409, "trace_conflict");
-  run.intent = { capability: `upload-${run.id}-${text(sent.sha256)}`.slice(0, 64), sha256: text(sent.sha256), bytes, contentType: text(sent.contentType) };
-  return answered({ serverRunId: run.id, uploadUrl: `${api}/api/v1/trace-uploads/${run.intent.capability}`, expiresAt: new Date(at + 600_000).toISOString(), sha256: run.intent.sha256, sizeBytes: bytes, contentType: run.intent.contentType }, 201);
+  const intent = run.intent !== undefined && run.intent.sha256 === sent.sha256 ? run.intent : { capability: `upload-${run.id}-${text(sent.sha256)}`.slice(0, 64), sha256: text(sent.sha256), bytes, contentType: text(sent.contentType), consumed: false };
+  run.intent = intent;
+  return answered({ serverRunId: run.id, uploadUrl: `${api}/api/v1/trace-uploads/${intent.capability}`, expiresAt: new Date(at + 600_000).toISOString(), sha256: intent.sha256, sizeBytes: bytes, contentType: intent.contentType }, 201);
 }
 
 export function slopCash(slop: SimSlop): Part {
   return {
-    run: (command) => {
-      const path = command.args.at(-1) ?? "";
-      if (!path.includes("/traces")) return undefined;
-      switch (command.program) {
-        case "mkdir": return ran();
-        case "tee": slop.files.set(path, command.input ?? ""); return ran(command.input ?? "");
-        case "cat": return slop.files.has(path) ? ran(slop.files.get(path)) : ran("", 1, `cat: ${path}: No such file or directory`);
-        case "rm": slop.files.delete(path); return ran();
-        default: return undefined;
-      }
-    },
-    request: (ask, at) => signIns(slop, ask, at) ?? writes(slop, ask, at) ?? (ask.method === "GET" && ask.url.startsWith(`${site}/`) ? reads(slop, ask.url.slice(site.length), at) : undefined),
+    request: (ask, at, files) => signIns(slop, ask, at) ?? writes(slop, ask, at, files) ?? (ask.method === "GET" && ask.url.startsWith(`${site}/`) ? reads(slop, ask.url.slice(site.length), at) : undefined),
   };
 }

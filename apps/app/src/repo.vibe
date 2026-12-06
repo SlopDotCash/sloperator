@@ -16,9 +16,10 @@ schema RepoFound { full_name: string; default_branch: string; private: boolean; 
 schema HeadRepo { full_name: string }
 schema Head { sha: string; ref: string; repo: HeadRepo | null }
 schema Base { ref: string }
-schema PullFound { number: number; title: string; html_url: string; draft?: boolean; user: Login | null; author_association: string; head: Head; base: Base; maintainer_can_modify?: boolean }
-schema PullNow { state: string; merged: boolean; head: Head }
-schema FileFound { filename: string }
+schema Merging { allow_merge_commit?: boolean | null; allow_squash_merge?: boolean | null; allow_rebase_merge?: boolean | null }
+schema PullFound { number: number; title: string; html_url: string; draft?: boolean; user: Login | null; author_association: string; head: Head; base: Base }
+schema PullNow { state: string; merged: boolean; head: Head; maintainer_can_modify?: boolean }
+schema FileFound { filename: string; previous_filename?: string }
 schema CheckRun { status: string; conclusion: string | null }
 schema CheckRuns { check_runs: CheckRun[] }
 schema Combined { state: string; total_count: number }
@@ -53,13 +54,13 @@ export interface Pull {
   readonly fork: boolean
   readonly outside: boolean
   readonly draft: boolean
-  readonly pushable: boolean
 }
 
 export interface PullState {
   readonly open: boolean
   readonly merged: boolean
   readonly sha: string
+  readonly pushable: boolean
 }
 
 export interface Merge {
@@ -96,21 +97,46 @@ export interface Opening {
   readonly sha: string
 }
 
+export type MergeMethod = "merge" | "squash" | "rebase"
+
 const insiders = ["OWNER", "MEMBER", "COLLABORATOR"]
 const failed = ["failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"]
-const guardedFiles = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "CONTRIBUTING.md", ".mcp.json", "vibestack.json"]
-const guardedDirectories = [".github/", ".claude/", ".codex/", ".cursor/", ".gemini/", ".grok/", ".agents/"]
+const broke = ["failure", "timed_out", "startup_failure"]
+const guardedFiles = ["agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md", "contributing.md", ".mcp.json", ".cursorrules", "vibestack.json"]
+const guardedDirectories = [".github", ".claude", ".codex", ".cursor", ".gemini", ".grok", ".agents"]
 const instructionFiles = ["README.md", "CONTRIBUTING.md", "AGENTS.md"]
 const logTail = 200
+const perPage = 100
+const fileListPages = 30
+const listPages = 10
+const longestBody = 65536
+const gitSeconds = 1800
 
 export function guards(path: string): boolean {
-  return guardedFiles.includes(path) || guardedDirectories.some((directory) => path.startsWith(directory))
+  const parts = path.toLowerCase().split("/")
+  return guardedFiles.includes(parts.at(-1) ?? "") || parts.slice(0, -1).some((part) => guardedDirectories.includes(part))
 }
+
+function mergeMethodOf(settings: Merging): MergeMethod {
+  return settings.allow_merge_commit !== false ? "merge" : settings.allow_squash_merge !== false ? "squash" : "rebase"
+}
+
+const paging = (path: string, page: number) => `${path}${path.includes("?") ? "&" : "?"}per_page=${perPage}&page=${page}`
 
 effect function shaped<S extends Schema.ConstraintDecoder<unknown>>(shape: S, value: unknown, what: string) {
   const found = Schema.decodeUnknownOption(shape)(value)
   if (Option.isNone(found)) throw new Unreadable({ what })
   return found.value
+}
+
+effect function paged<T, E, R>(read: (page: number) => readonly T[]!E!R, pages: number) {
+  const items: T[] = []
+  for (let page = 1; page <= pages; page++) {
+    const found = try read(page)
+    items.push(...found)
+    if (found.length < perPage) return { items, complete: true }
+  }
+  return { items, complete: false }
 }
 
 const pullOf = (repo: string, found: PullFound): Pull => {
@@ -127,39 +153,52 @@ const pullOf = (repo: string, found: PullFound): Pull => {
     fork: headRepo !== repo,
     outside: !insiders.includes(found.author_association),
     draft: found.draft ?? false,
-    pushable: headRepo === repo || (headRepo !== "" && (found.maintainer_can_modify ?? false)),
   }
 }
 
 export effect function maintainable(handle: string) {
-  const found = try shaped(Schema.Array(RepoFound), try github(handle, "GET", "/user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member"), "repositories")
+  const found = (try paged((page) => effect {
+    return try shaped(Schema.Array(RepoFound), try github(handle, "GET", paging("/user/repos?sort=pushed&affiliation=owner,collaborator,organization_member", page)), "repositories")
+  }, listPages)).items
   return found
     .filter((repo) => repo.permissions?.admin || repo.permissions?.maintain || repo.permissions?.push)
     .map((repo): Repository => ({ id: repo.full_name, base: repo.default_branch, isPrivate: repo.private }))
 }
 
 export effect function openPulls(handle: string, repo: string) {
-  const found = try shaped(Schema.Array(PullFound), try github(handle, "GET", `/repos/${repo}/pulls?state=open&sort=created&direction=asc&per_page=100`), "pull requests")
+  const found = (try paged((page) => effect {
+    return try shaped(Schema.Array(PullFound), try github(handle, "GET", paging(`/repos/${repo}/pulls?state=open&sort=created&direction=asc`, page)), "pull requests")
+  }, listPages)).items
   return found.map((pull) => pullOf(repo, pull))
 }
 
 export effect function pullState(handle: string, repo: string, number: number) {
   const found = try shaped(PullNow, try github(handle, "GET", `/repos/${repo}/pulls/${number}`), "pull request")
-  return { open: found.state === "open", merged: found.merged, sha: found.head.sha } satisfies PullState
+  const headRepo = found.head.repo?.full_name ?? ""
+  const pushable = headRepo === repo || (headRepo !== "" && (found.maintainer_can_modify ?? false))
+  return { open: found.state === "open", merged: found.merged, sha: found.head.sha, pushable } satisfies PullState
 }
 
-export effect function changedFiles(handle: string, repo: string, number: number) {
-  const found = try shaped(Schema.Array(FileFound), try github(handle, "GET", `/repos/${repo}/pulls/${number}/files?per_page=100`), "changed files")
-  return found.map((file) => file.filename)
+export effect function guardedChange(handle: string, repo: string, number: number) {
+  const found = try paged((page) => effect {
+    return try shaped(Schema.Array(FileFound), try github(handle, "GET", paging(`/repos/${repo}/pulls/${number}/files`, page)), "changed files")
+  }, fileListPages)
+  return !found.complete || found.items.some((file) => guards(file.filename) || guards(file.previous_filename ?? ""))
 }
 
 export effect function checksAt(handle: string, repo: string, sha: string) {
-  const runs = (try shaped(CheckRuns, try github(handle, "GET", `/repos/${repo}/commits/${sha}/check-runs?per_page=100`), "checks")).check_runs
+  const checks = try paged((page) => effect {
+    return (try shaped(CheckRuns, try github(handle, "GET", paging(`/repos/${repo}/commits/${sha}/check-runs`, page)), "checks")).check_runs
+  }, listPages)
   const combined = try shaped(Combined, try github(handle, "GET", `/repos/${repo}/commits/${sha}/status`), "statuses")
+  const workflows = (try paged((page) => effect {
+    return (try shaped(Runs, try github(handle, "GET", paging(`/repos/${repo}/actions/runs?head_sha=${sha}`, page)), "runs")).workflow_runs
+  }, listPages)).items
+  const runs = checks.items
   const statuses = combined.total_count > 0 ? combined.state : "none"
   const ci: Ci = runs.some((run) => failed.includes(run.conclusion ?? "")) || statuses === "failure" || statuses === "error" ? "Failing"
-    : runs.some((run) => run.status !== "completed") || statuses === "pending" ? "Pending"
-    : runs.length === 0 && statuses === "none" ? "NoChecks"
+    : !checks.complete || runs.some((run) => run.status !== "completed") || statuses === "pending" || workflows.some((run) => run.status !== "completed" || run.conclusion === "action_required") ? "Pending"
+    : runs.length === 0 && statuses === "none" && workflows.length === 0 ? "NoChecks"
     : "Passing"
   return ci
 }
@@ -173,7 +212,8 @@ export effect function review(handle: string, repo: string, number: number, sha:
 }
 
 export effect function mergePinned(handle: string, repo: string, number: number, sha: string) {
-  return github(handle, "PUT", `/repos/${repo}/pulls/${number}/merge`, { sha }) |> Effect.map(%, (): Merge => ({ merged: true, why: "" })) catch effect (error) => match (error) {
+  const settings = Option.getOrElse(Schema.decodeUnknownOption(Merging)(try github(handle, "GET", `/repos/${repo}`)), (): Merging => ({}))
+  return github(handle, "PUT", `/repos/${repo}/pulls/${number}/merge`, { sha, merge_method: mergeMethodOf(settings) }) |> Effect.map(%, (): Merge => ({ merged: true, why: "" })) catch effect (error) => match (error) {
     when GitHubRefused: do {
       if (error.status !== 405 && error.status !== 409 && error.status !== 422) throw error
       const refusal = Schema.decodeUnknownOption(Refusal)(parsed(error.body))
@@ -185,11 +225,14 @@ export effect function mergePinned(handle: string, repo: string, number: number,
 }
 
 export effect function branchRun(handle: string, repo: string, branch: string) {
-  const runs = (try shaped(Runs, try github(handle, "GET", `/repos/${repo}/actions/runs?branch=${encodeURIComponent(branch)}&event=push&per_page=1`), "runs")).workflow_runs
+  const runs = (try shaped(Runs, try github(handle, "GET", paging(`/repos/${repo}/actions/runs?branch=${encodeURIComponent(branch)}&event=push`, 1)), "runs")).workflow_runs
   const latest = runs[0]
   if (!latest) return { ci: "NoChecks", sha: "", run: 0, url: "" } satisfies BranchRun
-  const ci: Ci = latest.status !== "completed" ? "Pending" : failed.includes(latest.conclusion ?? "") ? "Failing" : "Passing"
-  return { ci, sha: latest.head_sha, run: latest.id, url: latest.html_url } satisfies BranchRun
+  const head = runs.filter((run) => run.head_sha === latest.head_sha)
+  const broken = head.find((run) => broke.includes(run.conclusion ?? ""))
+  const ci: Ci = broken ? "Failing" : head.some((run) => run.status !== "completed") ? "Pending" : "Passing"
+  const shown = broken ?? latest
+  return { ci, sha: latest.head_sha, run: shown.id, url: shown.html_url } satisfies BranchRun
 }
 
 effect function raw(handle: string, path: string) {
@@ -199,15 +242,21 @@ effect function raw(handle: string, path: string) {
     url: `https://api.github.com${path}`,
     headers: { authorization: `Bearer ${try tokenOf(handle)}`, accept: "application/vnd.github.raw+json", "x-github-api-version": "2022-11-28", "user-agent": "sloperator" },
   })
-  return answer.status === 200 ? answer.body : ""
+  if (answer.status === 200) return answer.body
+  if (answer.status === 404 || answer.status === 410) return ""
+  throw new GitHubRefused({ status: answer.status, body: answer.body })
 }
 
 export effect function failedLog(handle: string, repo: string, run: number) {
-  const jobs = (try shaped(Jobs, try github(handle, "GET", `/repos/${repo}/actions/runs/${run}/jobs?filter=latest&per_page=100`), "jobs")).jobs
-  const job = jobs.find((found) => failed.includes(found.conclusion ?? ""))
+  const jobs = (try paged((page) => effect {
+    return (try shaped(Jobs, try github(handle, "GET", paging(`/repos/${repo}/actions/runs/${run}/jobs?filter=latest`, page)), "jobs")).jobs
+  }, listPages)).items
+  const job = jobs.find((found) => broke.includes(found.conclusion ?? "")) ?? jobs.find((found) => failed.includes(found.conclusion ?? ""))
   if (!job) return ""
   const log = try raw(handle, `/repos/${repo}/actions/jobs/${job.id}/logs`)
-  return `Job "${job.name}" failed.\n${log.split("\n").slice(-logTail).join("\n")}`
+  const ended = `Job "${job.name}" ended in ${job.conclusion ?? "failure"}.`
+  if (log === "") return `${ended} GitHub no longer keeps its log.`
+  return `${ended}\n${log.split("\n").slice(-logTail).join("\n")}`
 }
 
 export effect function fileAt(handle: string, repo: string, branch: string, path: string) {
@@ -231,7 +280,9 @@ export effect function needGb(handle: string, repo: string, branch: string) {
 }
 
 export effect function issues(handle: string, repo: string) {
-  const found = try shaped(Schema.Array(IssueFound), try github(handle, "GET", `/repos/${repo}/issues?state=open&per_page=100`), "issues")
+  const found = (try paged((page) => effect {
+    return try shaped(Schema.Array(IssueFound), try github(handle, "GET", paging(`/repos/${repo}/issues?state=open`, page)), "issues")
+  }, listPages)).items
   return found.filter((issue) => issue.pull_request === undefined).map((issue): Issue => ({
     number: issue.number,
     title: issue.title,
@@ -243,11 +294,13 @@ export effect function issues(handle: string, repo: string) {
 }
 
 export effect function fork(handle: string, repo: string) {
-  return (try shaped(Forked, try github(handle, "POST", `/repos/${repo}/forks`, {}), "fork")).full_name
+  const name = (try shaped(Forked, try github(handle, "POST", `/repos/${repo}/forks`, {}), "fork")).full_name
+  try retry(github(handle, "GET", `/repos/${name}`), { schedule: Schedule.spaced("2 seconds"), times: 15, while: (error) => error._tag === "GitHubRefused" && error.status === 404 })
+  return name
 }
 
 export effect function openPull(handle: string, repo: string, proposal: Proposal) {
-  const opened = try shaped(Opened, try github(handle, "POST", `/repos/${repo}/pulls`, proposal), "opened pull request")
+  const opened = try shaped(Opened, try github(handle, "POST", `/repos/${repo}/pulls`, { ...proposal, body: proposal.body.slice(0, longestBody) }), "opened pull request")
   return { number: opened.number, url: opened.html_url, sha: opened.head.sha } satisfies Opening
 }
 
@@ -261,8 +314,13 @@ effect function spawned(handle: string, dir: string, args: readonly string[]) {
   const command: Command = {
     program: "git",
     args: dir === "" ? args : ["-C", dir, ...args],
+    timeout: gitSeconds,
     env: {
       GIT_TERMINAL_PROMPT: "0",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_ASKPASS: "",
+      SSH_ASKPASS: "",
       GIT_CONFIG_COUNT: "3",
       GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
       GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Base64.encode(`x-access-token:${token}`)}`,
@@ -321,6 +379,6 @@ export effect function commitAll(handle: string, dir: string, message: string) {
   return try git(handle, dir, ["rev-parse", "HEAD"])
 }
 
-export effect function push(handle: string, dir: string, to: string, branch: string) {
-  try git(handle, dir, ["push", remote(to), `HEAD:refs/heads/${branch}`])
+export effect function push(handle: string, dir: string, to: string, branch: string, overwrite: boolean = false) {
+  try git(handle, dir, ["push", remote(to), `${overwrite ? "+" : ""}HEAD:refs/heads/${branch}`])
 }

@@ -13,8 +13,8 @@ import * as Accounts from "../accounts.vibe";
 import * as Maintainer from "../maintainer.vibe";
 import type { Repository } from "../repo.vibe";
 import type { ProjectEntry, Provider, PullEntry } from "../world.ts";
-import { Dot, Failed, Row, Screen, type Tone } from "./bits.tsx";
-import { type Acting, useAct, useDirectory, useSloperator } from "./here.ts";
+import { Dot, Failed, Out, Row, Screen, type Tone } from "./bits.tsx";
+import { type Acting, ago, useAct, useDirectory, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
 
 type Standing = { tone: Tone; label: string };
@@ -44,7 +44,7 @@ const checks: Record<Ci, Standing> = {
   Passing: { tone: "Ok", label: "CI passing" },
   Failing: { tone: "Bad", label: "CI failing" },
 };
-const whys: Record<Why, string> = { NoReason: "", OutOfAttempts: "Out of attempts", Refused: "Refused", Guarded: "Changes guarded files", NeedsABox: "Needs a container", MergeRefused: "GitHub refused the merge" };
+const whys: Record<Why, string> = { NoReason: "", OutOfAttempts: "Out of tries", Refused: "Refused", Guarded: "Changes guarded files", NeedsABox: "Outside code not allowed", MergeRefused: "GitHub refused the merge", NoVerdict: "No verdict", CannotPush: "Fix not pushed" };
 const healths: Record<Health, Standing> = {
   Green: { tone: "Ok", label: "green" },
   Red: { tone: "Bad", label: "red" },
@@ -54,11 +54,6 @@ const healths: Record<Health, Standing> = {
 };
 const models: Record<Provider, readonly string[]> = { Claude: ["opus", "sonnet", "haiku"], ChatGPT: ["gpt-5.5", "gpt-5.4", "gpt-5.3-codex"], Grok: ["grok-code"], Gemini: ["pro", "flash"] };
 const field = "h-9 rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
-
-function ago(seconds: number): string {
-  if (seconds < 60) return `${Math.max(0, seconds)} s ago`;
-  return seconds < 3600 ? `${Math.floor(seconds / 60)} min ago` : `${Math.floor(seconds / 3600)} h ago`;
-}
 
 function told(project: Project, at: number, doing: string): string {
   const seen = shown(project, at);
@@ -102,14 +97,14 @@ function PullRow({ id, pull, acting }: { id: string; pull: PullEntry; acting: Ac
     <Row className={cn(state.stage === "NeedsPerson" && "order-first", done && "order-last opacity-60")}>
       <Dot tone={done ? "Idle" : tone} label={label} />
       <div className="flex min-w-0 flex-1 flex-col">
-        <a href={pull.url} target="_blank" rel="noreferrer" className="truncate text-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">#{pull.number} {pull.title}</a>
-        <span className="truncate text-xs text-muted-foreground">{[label, pull.author, state.outside ? "outside" : "", state.guarded ? "guarded" : "", whys[state.why], state.stage === "NeedsPerson" ? pull.said : ""].filter((part) => part !== "").join(" · ")}</span>
+        <Out href={pull.url} className="truncate text-sm font-medium no-underline hover:underline">#{pull.number} {pull.title}</Out>
+        <span className="truncate text-xs text-muted-foreground">{[label, pull.author, state.outside ? "outside" : "", state.guarded ? "guarded" : "", state.why === "NeedsABox" && state.guarded ? "" : whys[state.why], state.stage === "NeedsPerson" ? pull.said : ""].filter((part) => part !== "").join(" · ")}</span>
       </div>
       {can({ type: "retry" }) && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Maintainer.retry(id, pull.number))}>Send back</Button>}
-      <span role="meter" aria-label="Fix attempts" aria-valuemin={0} aria-valuemax={maxAttempts} aria-valuenow={state.attempts} title={`${state.attempts} of ${maxAttempts} fixes tried`} className="flex shrink-0 gap-0.5">
+      <span role="meter" aria-label="Tries" aria-valuemin={0} aria-valuemax={maxAttempts} aria-valuenow={state.attempts} title={`${state.attempts} of ${maxAttempts} tries used`} className="flex shrink-0 gap-0.5">
         {Array.from({ length: maxAttempts }, (_, index) => <span key={index} className={cn("h-3 w-1 rounded-full", index < state.attempts ? "bg-foreground" : "bg-muted")} />)}
       </span>
-      {!done && <Dot tone={checks[state.ci].tone} label={checks[state.ci].label} />}
+      {!done && state.stage !== "NeedsPerson" && <Dot tone={checks[state.ci].tone} label={checks[state.ci].label} />}
     </Row>
   );
 }
@@ -220,7 +215,7 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
         <span className="min-w-0 flex-1 truncate">{told(state, at, entry.doing)}</span>
         <span className="shrink-0 text-xs text-muted-foreground">{[`as ${entry.handle}`, boxed ? "in a boat.dev box" : state.inBox ? "on this Mac: boat.dev is signed out" : "on this Mac"].join(" · ")}</span>
       </div>
-      <Failed tag={acting.failed} />
+      <Failed tag={acting.failed} why={acting.why} />
       <section aria-label="Settings" className="flex flex-col gap-4 rounded-md border border-border p-4">
         <Agent key={`${state.provider}/${state.account}/${state.model}`} id={id} project={state} acting={acting} />
         <Instructions key={state.prompt} id={id} project={state} acting={acting} />
@@ -229,7 +224,7 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
           <Toggle label="Run in a container" on={state.inBox} offered={can({ type: "setInBox", on: !state.inBox }) && (boat.state.offered || state.inBox)} busy={acting.busy} set={(on) => void acting.act(Maintainer.setInBox(id, on))} />
           <Toggle label="Watch CI and fix" on={state.fixCi} offered={can({ type: "setFixCi", on: !state.fixCi })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setFixCi(id, on))} />
           <Toggle label="Allow outside code on this Mac" on={state.runsOutsideCode} offered={can({ type: "setRunsOutsideCode", on: !state.runsOutsideCode })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setRunsOutsideCode(id, on))} />
-          <Toggle label="Keep traces in slop.cash" on={state.traces} offered={can({ type: "setTraces", on: !state.traces })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setTraces(id, on))} />
+          <Toggle label="Offer traces to slop.cash (maintainer runs stay on this Mac)" on={state.traces} offered={can({ type: "setTraces", on: !state.traces })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setTraces(id, on))} />
         </div>
         {state.fixCi && (
           <ul aria-label="Watched branches" className="flex flex-wrap items-center gap-2">
@@ -250,7 +245,7 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
 export function MaintainerScreen() {
   const projects = useDirectory((directory) => directory.projects);
   const at = useDirectory((directory) => directory.at);
-  const { act, busy, failed } = useAct();
+  const { act, busy, failed, why } = useAct();
   const [picked, setPicked] = useState("");
   const [offered, setOffered] = useState<readonly Repository[] | undefined>(undefined);
   const entry = projects.find((each) => each.id === picked);
@@ -269,7 +264,7 @@ export function MaintainerScreen() {
   return (
     <Screen title="Maintainer" actions={<Button onClick={() => void open(true)}>Follow a repository</Button>}>
       {projects.length === 0 ? <EmptyState title="Follow a repository you maintain" /> : <ul>{projects.map((each) => <ProjectRow key={each.id} entry={each} at={at} open={setPicked} />)}</ul>}
-      <Failed tag={failed} />
+      <Failed tag={failed} why={why} />
       <Dialog open={offered !== undefined} onOpenChange={(next) => void open(next)}>
         <DialogContent>
           <DialogTitle>Follow a repository</DialogTitle>

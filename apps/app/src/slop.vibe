@@ -2,12 +2,12 @@
 import type { Event } from "../gen/app__slop.effect.vibe"
 import { Machine, canExpire, mayWrite } from "../gen/app__slop.effect.vibe"
 import { World, edit, parsed, seconds, within } from "./engine.vibe"
-import { Host } from "./host.vibe"
+import { Host, HostFailed, reasonOf } from "./host.vibe"
 import type { Ask } from "./host.vibe"
 import { nothingPaired } from "./world.ts"
 
 export error SlopSignInFailed { why: string }
-export error SlopRefused { status: number; code: string; why: string }
+export error SlopRefused { status: number; code: string; why: string; retry?: number }
 export error NotSignedIn
 
 export interface Funded {
@@ -106,7 +106,8 @@ export effect function slopAsk(ask: Ask) {
   const answer = try host.request(ask)
   if (answer.status < 400) return parsed(answer.body)
   const problem = Option.getOrElse(Schema.decodeUnknownOption(Problem)(parsed(answer.body)), (): Problem => ({}))
-  throw new SlopRefused({ status: answer.status, code: problem.error ?? "", why: problem.message || problem.error || `HTTP ${answer.status}` })
+  const wait = answer.headers?.["retry-after"] ?? ""
+  throw new SlopRefused({ status: answer.status, code: problem.error ?? "", why: problem.message || problem.error || `HTTP ${answer.status}`, ...(/^\d+$/.test(wait) ? { retry: Number(wait) } : {}) })
 }
 
 effect function read<A>(url: string, decode: (input: unknown) => Option.Option<A>) {
@@ -130,13 +131,15 @@ export effect function tick() {
   const host = try Host
   const at = try seconds()
   if (!canExpire(try held(), at)) return
-  try send({ type: "expire", at })
   try host.keep(bearerName, "")
+  try send({ type: "expire", at })
 }
 
 export effect function giveUp() {
-  try send({ type: "giveUp" })
+  if ((try held()).link === "Asking") try send({ type: "giveUp" })
 }
+
+const passing = (error: unknown) => (error instanceof SlopRefused && (error.status === 429 || error.status >= 500)) || (error instanceof HostFailed && reasonOf(error) === "Offline")
 
 effect function approved(started: Started) {
   const ends = instant(started.expiresAt)
@@ -146,7 +149,10 @@ effect function approved(started: Started) {
     try sleep(Duration.seconds(Math.max(1, wait)))
     if ((try held()).link !== "Asking") throw new SlopSignInFailed({ why: "given up" })
     if ((try seconds()) >= until) throw new SlopSignInFailed({ why: "the approval page ran out" })
-    const answer = try slopAsk({ method: "POST", url: `${identity}/v1/oauth/poll`, headers: json, body: JSON.stringify({ flowId: started.flowId, pollCapability: started.pollCapability, audience }) })
+    const answer = slopAsk({ method: "POST", url: `${identity}/v1/oauth/poll`, headers: json, body: JSON.stringify({ flowId: started.flowId, pollCapability: started.pollCapability, audience }) }) catch effect (error) => {
+      if (!passing(error)) throw error
+      return { status: "pending", retryAfterSeconds: error instanceof SlopRefused ? error.retry : undefined }
+    }
     const polled = Option.getOrElse(Schema.decodeUnknownOption(Polled)(answer), (): Polled => ({ status: "pending" }))
     if (polled.status === "complete" && polled.assertion) return polled.assertion
     wait = polled.retryAfterSeconds ?? wait
@@ -172,12 +178,10 @@ export effect function signIn() {
     return until
   }, (exit) => effect {
     try edit((directory) => ({ ...directory, pairing: { ...directory.pairing, slop: nothingPaired } }))
-    if (Exit.isFailure(exit)) try ignore(send({ type: "giveUp" }))
+    if (!Exit.isFailure(exit)) return
+    try ignore(giveUp())
+    try ignore(host.keep(bearerName, ""))
   })
-}
-
-effect function funded(row: Cleared, listed: ReadonlyArray<Listed>, vaults: ReadonlyArray<Vaulted>): Funded[]!!Host {
-  return fundedBy(row, listed, vaults) catch (): Funded[] => []
 }
 
 effect function fundedBy(row: Cleared, listed: ReadonlyArray<Listed>, vaults: ReadonlyArray<Vaulted>) {
@@ -187,7 +191,11 @@ effect function fundedBy(row: Cleared, listed: ReadonlyArray<Listed>, vaults: Re
   const cap = units(reward.monthlyCapMinor)
   const free = (vaults.find((each) => each.projectId === found.id)?.vaults ?? []).reduce((sum, vault) => sum + units(vault.freeBalance), 0)
   if (cap <= 0 || free < cap) return []
-  const answer = try read(`${slopSite}/api/v1/projects/${found.id}`, loose)
+  const answer = read(`${slopSite}/api/v1/projects/${found.id}`, loose) catch effect (error) => {
+    if (error instanceof SlopRefused && (error.status === 404 || error.status === 410)) return undefined
+    throw error
+  }
+  if (answer === undefined) return []
   const detail = Option.getOrElse(Schema.decodeUnknownOption(Detail)(answer), (): Detail => ({ project: found, skillsPublished: false }))
   if (!detail.skillsPublished || detail.project.status !== "active") return []
   const manifest = read(`${row.project_url}skill-manifest.json`, Schema.decodeUnknownOption(Manifest)) catch (): Manifest => ({ revision: "" })
@@ -208,7 +216,7 @@ export effect function fundedProjects() {
   const everything = try read(`${slopSite}/api/v1/projects`, loose)
   const funding = try read(`${slopSite}/api/v1/pool-funding`, Schema.decodeUnknownOption(PoolFunding))
   const listed = (Array.isArray(everything.projects) ? everything.projects : []).flatMap((each: unknown) => Option.toArray(Schema.decodeUnknownOption(Listed)(each)))
-  const found = try forEach(cleared.projects, (row) => funded(row, listed, funding.projects), { concurrency: 4 })
+  const found = try forEach(cleared.projects, (row) => fundedBy(row, listed, funding.projects), { concurrency: 4 })
   return found.flat().sort((one, other) => other.pool - one.pool || one.id.localeCompare(other.id))
 }
 

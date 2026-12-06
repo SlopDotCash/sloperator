@@ -2,8 +2,8 @@
 import type { Event } from "../gen/app__github.effect.vibe"
 import { Machine } from "../gen/app__github.effect.vibe"
 import { World, edit, listed, parsed, within } from "./engine.vibe"
-import { Host } from "./host.vibe"
-import type { Answer, Ask } from "./host.vibe"
+import { Host, reasonOf } from "./host.vibe"
+import type { Answer, Ask, Ran } from "./host.vibe"
 import { nothingPaired } from "./world.ts"
 
 export error GitHubRefused { status: number; body: string }
@@ -17,6 +17,7 @@ schema Granted { access_token?: string; error?: string }
 schema User { login: string; name: string | null }
 
 const scopes = "repo workflow read:org"
+const ghSeconds = 30
 const tokenName = (handle: string) => `github/${handle}`
 const form = (fields: Record<string, string>) => new URLSearchParams(fields).toString()
 
@@ -25,12 +26,24 @@ effect function send(event: Event) {
   return try within(world.github, effect { return try (try Machine).send(event) })
 }
 
+effect function machineNow() {
+  const world = try World
+  return try within(world.github, effect { return try (try Machine).get() })
+}
+
+effect function cliToken(handle: string) {
+  const host = try Host
+  const ran = try host.run({ program: "gh", args: ["auth", "token", "--hostname", "github.com", "--user", handle], timeout: ghSeconds })
+  return ran.code === 0 ? ran.out.trim() : ""
+}
+
 export effect function tokenOf(handle: string) {
   const host = try Host
   const entry = (try listed()).github.find((held) => held.handle === handle)
   if (!entry) throw new NoSuchAccount({ handle })
-  if (entry.via === "Device") return try host.recall(tokenName(handle))
-  return (try host.run({ program: "gh", args: ["auth", "token", "--hostname", "github.com", "--user", handle] })).out.trim()
+  const token = entry.via === "Device" ? try host.recall(tokenName(handle)) : try cliToken(handle)
+  if (token === "") throw new GitHubRefused({ status: 401, body: `Sloperator holds no token for ${handle}` })
+  return token
 }
 
 effect function asked(token: string, ask: Pick<Ask, "method" | "body"> & { path: string }) {
@@ -68,6 +81,7 @@ effect function pair(client: string) {
   while (left > 0) {
     try sleep(Duration.seconds(wait))
     left -= wait
+    if (!(try machineNow()).signingIn) throw new SignInFailed({ why: "abandoned" })
     const polled = try host.request({ method: "POST", url: "https://github.com/login/oauth/access_token", headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" }, body: form({ client_id: client, device_code, grant_type: "urn:ietf:params:oauth:grant-type:device_code" }) })
     const granted = Option.getOrElse(Schema.decodeUnknownOption(Granted)(parsed(polled.body)), (): Granted => ({ error: "unreadable" }))
     if (granted.access_token) return granted.access_token
@@ -97,11 +111,16 @@ export effect function signIn() {
 
 export effect function abandonSignIn() {
   try send({ type: "abandonSignIn" })
+  try edit((directory) => ({ ...directory, pairing: { ...directory.pairing, github: nothingPaired } }))
 }
 
 export effect function onThisMac() {
   const host = try Host
-  const ran = try host.run({ program: "gh", args: ["auth", "status", "--json", "hosts"] })
+  const ran = host.run({ program: "gh", args: ["auth", "status", "--json", "hosts"], timeout: ghSeconds }) catch effect (error) => {
+    if (reasonOf(error) !== "Missing") throw error
+    const none: Ran = { code: 127, out: "", err: error.why }
+    return none
+  }
   const hosts = Option.getOrElse(Schema.decodeUnknownOption(Hosts)(parsed(ran.out)), (): Hosts => ({ hosts: {} }))
   const held = (try listed()).github
   return (hosts.hosts["github.com"] ?? []).filter((found) => found.state === "success" && !held.some((entry) => entry.handle === found.login)).map((found) => found.login)
@@ -109,7 +128,9 @@ export effect function onThisMac() {
 
 export effect function takeFromThisMac(handle: string) {
   try send({ type: "startSignIn" })
-  try tapError(hold(handle, handle, "Cli"), () => ignore(send({ type: "abandonSignIn" })))
+  try onExit(hold(handle, handle, "Cli"), (exit) => effect {
+    if (Exit.isFailure(exit)) try ignore(send({ type: "abandonSignIn" }))
+  })
 }
 
 export effect function choose(handle: string) {
@@ -118,8 +139,7 @@ export effect function choose(handle: string) {
 
 export effect function remove(handle: string) {
   const host = try Host
-  const world = try World
-  const state = try within(world.github, effect { return try (try Machine).get() })
+  const state = try machineNow()
   const entries = (try listed()).github
   const entry = entries.find((held) => held.handle === handle)
   if (!entry) throw new NoSuchAccount({ handle })

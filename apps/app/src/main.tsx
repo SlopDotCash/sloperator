@@ -16,5 +16,6 @@ const host = inTauri ? tauriHost : simulatedHost(simulation(), 300);
 const here: Sloperator = { world, simulated: !inTauri, engine: ManagedRuntime.make(Layer.mergeAll(Layer.succeed(World, world), host)) };
 
 here.engine.runFork(run());
+addEventListener("pagehide", () => { world.directory.flush(); });
 
 createRoot(document.getElementById("root")!).render(<StrictMode><Here value={here}><App /></Here></StrictMode>);

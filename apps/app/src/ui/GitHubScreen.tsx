@@ -1,9 +1,10 @@
 // spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "Story: Switch the active GitHub account"
-import { Button, Dialog, DialogContent, DialogTitle, EmptyState } from "@repo/ui";
+import { Button, Dialog, DialogContent, DialogTitle, EmptyState, Input, Label } from "@repo/ui";
 import { useState } from "react";
 import { useMachine } from "../../gen/app__github.react.ts";
+import { edit } from "../engine.vibe";
 import * as GitHub from "../github.vibe";
-import { Dot, Failed, Row, Screen } from "./bits.tsx";
+import { Dot, Failed, Out, Row, Screen } from "./bits.tsx";
 import { useAct, useDirectory, useSloperator } from "./here.ts";
 
 export function GitHubScreen() {
@@ -12,14 +13,16 @@ export function GitHubScreen() {
   const accounts = useDirectory((directory) => directory.github);
   const pairing = useDirectory((directory) => directory.pairing.github);
   const client = useDirectory((directory) => directory.githubClient);
-  const { act, busy, failed } = useAct();
+  const { act, busy, failed, why, cancel } = useAct();
   const [adding, setAdding] = useState(false);
   const [onThisMac, setOnThisMac] = useState<readonly string[]>([]);
+  const [draft, setDraft] = useState("");
   if (!state) return null;
 
   const open = async (next: boolean) => {
     setAdding(next);
     if (next) setOnThisMac((await act(GitHub.onThisMac())) ?? []);
+    else if (busy) cancel();
     else if (can({ type: "abandonSignIn" })) await act(GitHub.abandonSignIn());
   };
   const finish = async (program: Parameters<typeof act>[0]) => {
@@ -44,21 +47,32 @@ export function GitHubScreen() {
           ))}
         </ul>
       )}
-      <Failed tag={failed} />
+      <Failed tag={failed} why={why} />
       <Dialog open={adding} onOpenChange={(next) => void open(next)}>
         <DialogContent>
           <DialogTitle>Add a GitHub account</DialogTitle>
-          {pairing.code ? (
+          {state.signingIn && pairing.code ? (
             <div className="flex flex-col items-center gap-3 py-4">
               <output aria-label="Code to enter at GitHub" className="font-mono text-3xl font-semibold tracking-widest">{pairing.code}</output>
-              <a className="text-sm text-primary underline" href={pairing.url} target="_blank" rel="noreferrer">{pairing.url}</a>
+              <Out className="text-sm text-primary" href={pairing.url}>{pairing.url}</Out>
+              <Button variant="outline" onClick={() => void open(false)}>Cancel</Button>
             </div>
           ) : (
             <div className="flex flex-col gap-2 py-2">
               {onThisMac.map((handle) => (
                 <Button key={handle} variant="outline" disabled={busy || !can({ type: "startSignIn" })} onClick={() => void finish(GitHub.takeFromThisMac(handle))}>Use {handle} from gh</Button>
               ))}
-              <Button disabled={busy || client === "" || !can({ type: "startSignIn" })} onClick={() => void finish(GitHub.signIn())}>Sign in at github.com</Button>
+              {client === "" ? (
+                <form className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); void act(edit((directory) => ({ ...directory, githubClient: draft.trim() }))); }}>
+                  <Label htmlFor="github-client-here">GitHub OAuth client ID, to sign in at github.com</Label>
+                  <div className="flex gap-2">
+                    <Input id="github-client-here" value={draft} placeholder="Iv23…" onChange={(event) => setDraft(event.target.value)} />
+                    <Button type="submit" variant="outline" disabled={busy || draft.trim() === ""}>Save</Button>
+                  </div>
+                </form>
+              ) : (
+                <Button disabled={busy || !can({ type: "startSignIn" })} onClick={() => void finish(GitHub.signIn())}>Sign in at github.com</Button>
+              )}
             </div>
           )}
         </DialogContent>

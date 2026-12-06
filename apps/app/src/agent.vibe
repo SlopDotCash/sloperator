@@ -5,7 +5,7 @@ import { World, listed, note, parsed, seconds } from "./engine.vibe"
 import type { Host } from "./host.vibe"
 import { HostFailed } from "./host.vibe"
 import type { AccountEntry, Provider } from "./world.ts"
-import { logLimit } from "./world.ts"
+import { appended } from "./world.ts"
 
 export interface Job {
   readonly log: string
@@ -70,6 +70,12 @@ function shown(line: string): string {
   return worded(at(event, "type")).includes("error") || at(event, "type") === "turn.failed" ? failure(event) : said(event)
 }
 
+function windowOf(kind: string): Accounts.Window | "scoped" | "" {
+  if (kind === "five_hour") return "session"
+  if (kind === "seven_day") return "long"
+  return kind === "seven_day_opus" || kind === "seven_day_sonnet" ? "scoped" : ""
+}
+
 function scanned(lines: readonly string[], code: number, err: string): { outcome: Outcome; reading: Accounts.Reading } {
   let reading: Accounts.Reading = {}
   let rejected: Accounts.Window | "" = ""
@@ -83,17 +89,16 @@ function scanned(lines: readonly string[], code: number, err: string): { outcome
     const type = worded(at(event, "type"))
     if (type === "rate_limit_event") {
       const info = at(event, "rate_limit_info")
-      const kind = worded(at(info, "rateLimitType"))
-      const window: Accounts.Window | "" = kind === "five_hour" ? "session" : kind.startsWith("seven_day") && !kind.includes("overage") ? "long" : ""
+      const window = windowOf(worded(at(info, "rateLimitType")))
       const refused = at(info, "status") === "rejected" && at(info, "isUsingOverage") !== true
       const used = counted(at(info, "utilization"))
       const reset = counted(at(info, "resetsAt"))
       const until = reset > 100_000_000_000 ? Math.floor(reset / 1000) : Math.max(0, Math.floor(reset))
       const percent = refused ? 100 : used < 0 ? -1 : Math.min(99, Math.round(used <= 1 ? used * 100 : used))
       if (window === "session" && (refused || used >= 0)) reading = { ...reading, session: percent, sessionReset: until }
-      if (window === "long" && (refused || used >= 0)) reading = { ...reading, long: Math.max(percent, reading.long ?? -1), longReset: until }
-      if (refused) {
-        rejected = window
+      if (window === "long" && (refused || used >= 0)) reading = { ...reading, long: percent, longReset: until }
+      if (refused && window !== "") {
+        rejected = window === "scoped" ? "long" : window
         resets = until
         errors.push("claude:rate_limit")
       }
@@ -101,27 +106,24 @@ function scanned(lines: readonly string[], code: number, err: string): { outcome
       result = worded(at(event, "result"))
       failed = failed || at(event, "is_error") === true || at(event, "status") === "error"
     } else if (type === "turn.failed" || type.includes("error")) {
-      failed = true
+      failed = failed || type === "turn.failed"
       errors.push(failure(event))
     } else {
       const tag = worded(at(event, "error"))
-      if (tag !== "") {
-        failed = true
-        errors.push(`claude:${tag}`)
-      }
+      if (tag !== "" && type !== "system") errors.push(`claude:${tag}`)
       const text = event === undefined ? line.trim() : said(event)
       if (text !== "") last = text
     }
   }
-  const told = [...errors, failed ? result : "", failed ? err : ""].join("\n")
+  if (!failed) return { reading, outcome: Outcome.Finished({ text: result || last }) }
+  const told = [...errors, result, err].join("\n")
   if (limit.test(told)) {
     const stamp = resetting.exec(told)?.[1]
     const window: Accounts.Window | "" = rejected !== "" ? rejected : told.includes("session limit") ? "session" : /weekly limit|monthly limit|QUOTA|Quota|Opus limit/.test(told) ? "long" : ""
     return { reading, outcome: Outcome.Exhausted({ window, resets: resets > 0 ? resets : stamp ? Number(stamp) : 0 }) }
   }
   if (code === 41 || lapse.test(told)) return { reading, outcome: Outcome.SignedOut() }
-  if (failed) return { reading, outcome: Outcome.Broke({ why: errors.find((error) => error !== "") || result || err.trim() || `exit ${code}` }) }
-  return { reading, outcome: Outcome.Finished({ text: result || last }) }
+  return { reading, outcome: Outcome.Broke({ why: errors.find((error) => error !== "") || result || err.trim() || `exit ${code}` }) }
 }
 
 effect function chosen(job: Job) {
@@ -151,14 +153,12 @@ effect function attempt(job: Job, tried: readonly string[]): Done!(NoAccount | O
   if (tried.includes(entry.id)) throw new OutOfUsage({ account: entry.id })
   if (!room(try inner(Accounts.settled(entry)))) throw new OutOfUsage({ account: entry.id })
   const now = try seconds()
-  const lines: string[] = []
   const { args, input } = headless[entry.provider](job)
   const ran = try Accounts.cli(entry, args, { input, cwd: job.cwd === "" ? undefined : job.cwd }, (line) => {
-    lines.push(line)
     const text = shown(line)
-    if (text !== "") world.directory.edit((directory) => ({ ...directory, logs: { ...directory.logs, [job.log]: [...(directory.logs[job.log] ?? []), { at: now, text, tone: "Plain" as const }].slice(-logLimit) } }))
+    if (text !== "") world.directory.edit((directory) => appended(directory, job.log, { at: now, text, tone: "Plain" }))
   })
-  const { outcome, reading } = scanned(lines.length > 0 ? lines : ran.out.split("\n"), ran.code, ran.err)
+  const { outcome, reading } = scanned(ran.out.split("\n"), ran.code, ran.err)
   if (outcome._tag === "Broke") throw new AgentFailed({ why: outcome.why })
   if (outcome._tag !== "SignedOut" && Object.keys(reading).length > 0) try inner(Accounts.took(entry.id, reading))
   if (outcome._tag === "Finished") return { account: entry.id, text: outcome.text, transcript: ran.out }

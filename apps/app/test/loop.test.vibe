@@ -1,0 +1,111 @@
+import { assert, it } from "@effect/vitest"
+import { TestClock } from "effect/testing"
+import { Machine as RosterMachine } from "../gen/app__accounts__roster.effect.vibe"
+import { Machine as GitHubMachine } from "../gen/app__github.effect.vibe"
+import { Machine as TraceMachine } from "../gen/app__traces.effect.vibe"
+import { World, edit, listed, note, parsed, within } from "../src/engine.vibe"
+import { Host, reasonOf } from "../src/host.vibe"
+import { simulatedHost } from "../src/host.sim.vibe"
+import { run } from "../src/loop.vibe"
+import { simulation } from "../src/sim/index.ts"
+import { ran, waits } from "../src/sim/part.ts"
+import { memoryStorage } from "../src/sim/storage.ts"
+import { worldOver } from "../src/world.ts"
+
+function made(storage: Storage = memoryStorage()) {
+  const sim = simulation()
+  return { sim, storage, layer: Layer.mergeAll(Layer.effect(World, sync(() => worldOver(storage))), simulatedHost(sim)) }
+}
+
+it.effect('A question waiting for the person reaches the menu bar and a notification once, and one hung command-line tool does not stop the passes (spec/app/maintainer/index.md, "Story: See that it is running"; spec/app/accounts/roster.md, "Story: Keep working when an account runs out")', () => effect {
+  const { sim, layer } = made()
+  provide layer {
+    const world = try World
+    const roster = try sync(() => world.roster("ChatGPT"))
+    try within(roster, effect {
+      const machine = try RosterMachine
+      try machine.send({ type: "add", id: "first" })
+      try machine.send({ type: "add", id: "second" })
+      try machine.send({ type: "setAuto", on: false, heir: "" })
+      try machine.send({ type: "runOutActive", heir: "" })
+    })
+    try sync(() => { sim.host.stuck.add("boat") })
+    const loop = fork run()
+    try TestClock.adjust("12 seconds")
+    const asked = { needs: (try listed()).needs.map((need) => `${need.area}: ${need.key}`), menu: sim.host.attention.length, notified: sim.host.notified.length }
+    try within(roster, effect { try (try RosterMachine).send({ type: "choose", id: "second", spent: false }) })
+    try TestClock.adjust("6 minutes")
+    const after = try listed()
+    try Fiber.interrupt(loop)
+    try Effect.try(() => assert.deepStrictEqual(
+      [asked, after.needs, sim.host.attention, sim.host.notified.length, after.at >= 370, sim.host.stopped.includes("boat")],
+      [{ needs: ["Accounts: asking/ChatGPT"], menu: 1, notified: 1 }, [], [], 1, true, true],
+    ))
+  }
+})
+
+it.effect('A command that never answers is stopped at its time limit or when the person cancels, one that is not installed says so, and a pasted code reaches a sign-in running in a terminal (spec/app/accounts/index.md, "Story: Add an account")', () => effect {
+  const { sim, layer } = made()
+  provide layer {
+    const host = try Host
+    try sync(() => {
+      sim.host.stuck.add("codex")
+      sim.host.missing.add("gh")
+      sim.parts.unshift({ run: (command) => (command.program === "gemini" && command.tty ? waits(["Paste the code:"], { said: (text, heard) => { heard("Signed in"); return ran(text.trim()) } }) : undefined) })
+    })
+    const slow = fork effect { return host.run({ program: "codex", args: ["app-server"], until: [1], timeout: 30 }) catch (error) => reasonOf(error) }
+    const cancelled = fork host.run({ program: "codex", args: ["login"] })
+    try TestClock.adjust("10 seconds")
+    try Fiber.interrupt(cancelled)
+    const stoppedByCancel = [...sim.host.stopped]
+    try TestClock.adjust("30 seconds")
+    const timedOut = join slow
+    const missing = [host.run({ program: "gh", args: ["auth", "status"] }) catch (error) => reasonOf(error), try host.found("gh"), (try host.found("git")) !== ""]
+    const heard: string[] = []
+    const signing = fork host.run({ program: "gemini", args: [], tty: true, id: "sign-in", timeout: 600 }, (line) => { heard.push(line) })
+    try TestClock.adjust("1 second")
+    try host.say("sign-in", "4/0Ab-code\n")
+    const signedIn = join signing
+    try host.write("/Sloperator/traces/one.txt", "kept")
+    const files = [try host.read("/Sloperator/traces/one.txt"), try host.list("/Sloperator/traces"), try host.read("/Sloperator/traces/none.txt")]
+    try host.remove("/Sloperator/traces")
+    try Effect.try(() => assert.deepStrictEqual(
+      [stoppedByCancel, timedOut, sim.host.stopped, missing, heard, signedIn.out, files, sim.host.files.list("/Sloperator/traces")],
+      [["codex"], "TimedOut", ["codex", "codex"], ["Missing", "", true], ["Paste the code:", "Signed in"], "4/0Ab-code", ["kept", ["one.txt"], ""], []],
+    ))
+  }
+})
+
+it.effect('After a restart a sign-in left half-way is cleared, logs written before it are still there, an old stored directory and a trace stored before its machine grew still load, and forgetting a project removes what was stored for it only (spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/maintainer/index.md, "Story: See that it is running")', () => effect {
+  const storage = try sync(() => memoryStorage())
+  const before = made(storage)
+  provide before.layer {
+    const world = try World
+    try within(world.github, effect { try (try GitHubMachine).send({ type: "startSignIn" }) })
+    try edit((directory) => ({ ...directory, githubClient: "Iv1.kept", pairing: { ...directory.pairing, github: { code: "WDJB-MJHT", url: "https://github.com/login/device" } } }))
+    try note("app", "x".repeat(5000))
+    try sync(() => world.directory.flush())
+  }
+  try sync(() => {
+    const stored = parsed(storage.getItem("directory") ?? "{}")
+    storage.setItem("directory", JSON.stringify({ ...(typeof stored === "object" ? stored : {}), needs: undefined, kept: undefined, notify: undefined, traces: [{ id: "old", project: "p", pull: 1, at: 1, bytes: 1, kind: "Maintainer", repo: "r", url: "", node: "", path: "", sha256: "", provider: "", model: "", why: "" }] }))
+    storage.setItem("trace/old", JSON.stringify({ stage: "Cleaned", share: true, linked: true }))
+    for (const key of ["pull/ada/engine/1", "pull/ada/engine/2", "pull/ada/engine-room/1", "ci/ada/engine/main"]) storage.setItem(key, "{}")
+  })
+  const after = made(storage)
+  provide after.layer {
+    const world = try World
+    const loop = fork run()
+    try TestClock.adjust("1 second")
+    try Fiber.interrupt(loop)
+    const directory = try listed()
+    const signingIn = (try within(world.github, effect { return try (try GitHubMachine).get() })).signingIn
+    const old = try within(try sync(() => world.trace("old")), effect { return try (try TraceMachine).get() })
+    try promise(() => world.forget("pull/ada/engine"))
+    const left = try sync(() => ["pull/ada/engine/1", "pull/ada/engine/2", "pull/ada/engine-room/1", "ci/ada/engine/main"].filter((key) => storage.getItem(key) !== null))
+    try Effect.try(() => assert.deepStrictEqual(
+      [world.directory.unreadable, directory.githubClient, directory.pairing.github.code, signingIn, old, directory.traces.map((trace) => trace.id), directory.notify, directory.logs.app?.[0]?.text.length, left, storage.getItem("directory")?.includes("xxxx")],
+      [false, "Iv1.kept", "", false, { stage: "Cleaned", share: true, linked: true, scrubbed: true, sending: false, discarded: false }, ["old"], true, 2001, ["pull/ada/engine-room/1", "ci/ada/engine/main"], false],
+    ))
+  }
+})

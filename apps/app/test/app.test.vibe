@@ -4,19 +4,30 @@ import { Machine as GitHubMachine } from "../gen/app__github.effect.vibe"
 import { World, edit, listed, within } from "../src/engine.vibe"
 import * as GitHub from "../src/github.vibe"
 import { simulatedHost } from "../src/host.sim.vibe"
-import { simulation } from "../src/sim/index.ts"
+import * as Repo from "../src/repo.vibe"
+import { simulation, type Sim } from "../src/sim/index.ts"
+import { mint, simPull, simRepo } from "../src/sim/repos.ts"
 import { memoryStorage } from "../src/sim/storage.ts"
 import { worldOver } from "../src/world.ts"
 
-const fresh = () => Layer.mergeAll(Layer.effect(World, sync(() => worldOver(memoryStorage()))), Layer.unwrap(sync(() => simulatedHost(simulation()))))
+const fresh = (sim: Sim) => Layer.mergeAll(Layer.effect(World, sync(() => worldOver(memoryStorage()))), simulatedHost(sim))
+
+function accountsWorld() {
+  const sim = simulation()
+  return { sim, layer: fresh(sim) }
+}
 
 effect function gitHubNow() {
   const world = try World
   return try within(world.github, effect { return try (try GitHubMachine).get() })
 }
 
-it.effect('Add two GitHub accounts, switch, and remove the active one (spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "Story: Switch the active GitHub account")', () => effect {
-  provide fresh() {
+it.effect('Add two GitHub accounts, abandon and cancel a sign-in, switch, and remove the active one (spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "Story: Switch the active GitHub account")', () => effect {
+  const { sim, layer } = accountsWorld()
+  provide layer {
+    sim.host.missing.add("gh")
+    const withoutGh = try GitHub.onThisMac()
+    sim.host.missing.delete("gh")
     const found = try GitHub.onThisMac()
     try GitHub.takeFromThisMac("ada-lovelace")
     const refusedWithoutClient = GitHub.signIn() catch (error) => error._tag
@@ -27,16 +38,79 @@ it.effect('Add two GitHub accounts, switch, and remove the active one (spec/app/
     try TestClock.adjust("5 seconds")
     const signedIn = join signing
     const two = try gitHubNow()
+    const abandoning = fork GitHub.signIn()
+    try TestClock.adjust("1 second")
+    const shown = (try listed()).pairing.github.code
+    try GitHub.abandonSignIn()
+    const cleared = (try listed()).pairing.github.code
+    try TestClock.adjust("5 seconds")
+    const abandoned = Fiber.join(abandoning) catch (error) => error._tag
+    const cancelling = fork GitHub.signIn()
+    try TestClock.adjust("1 second")
+    try Fiber.interrupt(cancelling)
+    const cancelled = [(try listed()).pairing.github.code, (try gitHubNow()).signingIn, [...sim.github.pairings.values()].map((paired) => paired.polls)]
     try GitHub.choose("grace-hopper")
     try GitHub.remove("grace-hopper")
     const afterRemoval = try gitHubNow()
     const call = try GitHub.github("ada-lovelace", "GET", "/user")
+    sim.github.onThisMac.splice(0)
+    const lapsed = GitHub.github("ada-lovelace", "GET", "/user") catch (error) => error._tag === "GitHubRefused" ? error.status : 0
     try GitHub.remove("ada-lovelace")
     const none = try gitHubNow()
     const left = (try listed()).github
     try Effect.try(() => assert.deepStrictEqual(
-      [found, refusedWithoutClient, pairing, signedIn, two, afterRemoval, call, none, left],
-      [["ada-lovelace", "ada-at-work"], "SignInFailed", "WDJB-MJHT", "grace-hopper", { held: 2, active: "ada-lovelace", signingIn: false }, { held: 1, active: "ada-lovelace", signingIn: false }, { login: "ada-lovelace", name: "Ada Lovelace" }, { held: 0, active: "", signingIn: false }, []],
+      [withoutGh, found, refusedWithoutClient, pairing, signedIn, two, shown, cleared, abandoned, cancelled, afterRemoval, call, lapsed, none, left],
+      [[], ["ada-lovelace", "ada-at-work"], "SignInFailed", "WDJB-MJHT", "grace-hopper", { held: 2, active: "ada-lovelace", signingIn: false }, "WDJB-MJHT", "", "SignInFailed", ["", false, [2, 0, 0]], { held: 1, active: "ada-lovelace", signingIn: false }, { login: "ada-lovelace", name: "Ada Lovelace" }, 401, { held: 0, active: "", signingIn: false }, []],
+    ))
+  }
+})
+
+const id = "ada-lovelace/engine"
+
+function engineRepo() {
+  const sim = simulation()
+  sim.repos.repos.clear()
+  sim.repos.origin = 0
+  const repo = simRepo(sim.repos, { id, workflows: ["lint"], checks: 120, legs: 3 })
+  const many = Array.from({ length: 150 }, (_, index) => `.a/${String(index).padStart(3, "0")}.ts`)
+  const failing = mint(sim.repos)
+  repo.pulls.push(
+    simPull(sim.repos, { number: 1, title: "Many files", files: [...many, ".github/workflows/ci.yml"] }, id),
+    simPull(sim.repos, { number: 2, title: "Rename the rules", files: ["notes.md"], renamed: { "notes.md": "AGENTS.md" } }, id),
+    simPull(sim.repos, { number: 3, title: "Nested rules", files: ["packages/mill/claude.md"] }, id),
+    simPull(sim.repos, { number: 4, title: "Plain change", pushes: [{ sha: failing, at: 0, fate: "fail" }] }, id),
+    simPull(sim.repos, { number: 5, title: "Locked fork", author: "charles-b", association: "CONTRIBUTOR", headRepo: "charles-b/engine", branch: "locked", canModify: false }, id),
+    simPull(sim.repos, { number: 6, title: "Open fork", author: "mary-s", association: "FIRST_TIME_CONTRIBUTOR", headRepo: "mary-s/engine", branch: "open", held: true }, id),
+  )
+  repo.branches.main?.push({ sha: mint(sim.repos), at: 10, fate: "fail" })
+  return { sim, failing, layer: fresh(sim) }
+}
+
+it.effect('GitHub is read whole and as it really answers: guarded changes past the first page, renames and nested rules, checks past the first page and awaiting approval, every workflow of a push, the failed job, edits by maintainers, refused reads and overwritten branches (spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose")', () => effect {
+  const { sim, failing, layer } = engineRepo()
+  provide layer {
+    try GitHub.takeFromThisMac("ada-lovelace")
+    const guarded = [try Repo.guardedChange("ada-lovelace", id, 1), try Repo.guardedChange("ada-lovelace", id, 2), try Repo.guardedChange("ada-lovelace", id, 3), try Repo.guardedChange("ada-lovelace", id, 4)]
+    try TestClock.adjust("80 seconds")
+    const checks = [try Repo.checksAt("ada-lovelace", id, failing), try Repo.checksAt("ada-lovelace", id, (try Repo.pullState("ada-lovelace", id, 6)).sha)]
+    const branch = try Repo.branchRun("ada-lovelace", id, "main")
+    const log = (try Repo.failedLog("ada-lovelace", id, branch.run)).split("\n").slice(0, 3)
+    const pushable = [(try Repo.pullState("ada-lovelace", id, 5)).pushable, (try Repo.pullState("ada-lovelace", id, 6)).pushable]
+    sim.repos.limited = true
+    const limited = Repo.fileAt("ada-lovelace", id, "main", "AGENTS.md") catch (error) => error._tag === "GitHubRefused" ? error.status : 0
+    sim.repos.limited = false
+    const dir = try Repo.fetched("ada-lovelace", "contributor", id)
+    const pushes: string[] = []
+    for (const overwrite of [false, false, true]) {
+      try Repo.checkOutBranch("ada-lovelace", dir, "main", "sloperator/issue-1")
+      const copy = sim.repos.copies.get(dir)
+      if (copy) copy.dirty = true
+      try Repo.commitAll("ada-lovelace", dir, "Fix issue 1")
+      pushes.push(Repo.push("ada-lovelace", dir, id, "sloperator/issue-1", overwrite) |> Effect.as(%, "pushed") catch (error) => error._tag)
+    }
+    try Effect.try(() => assert.deepStrictEqual(
+      [guarded, checks, [branch.ci, branch.run], log, pushable, limited, pushes],
+      [[true, true, true, false], ["Failing", "Pending"], ["Failing", 9001], ['Job "test (3)" ended in failure.', "test/columns.test.ts", "  x adds two columns with a carry"], [false, true], 403, ["pushed", "GitFailed", "pushed"]],
     ))
   }
 })

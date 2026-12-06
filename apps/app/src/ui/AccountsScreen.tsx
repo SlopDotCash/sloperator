@@ -1,5 +1,5 @@
 // spec/app/accounts/index.md, "Story: See what is left on each account"; spec/app/accounts/index.md, "Story: Stay signed in"; spec/app/accounts/roster.md, "Story: Switch the active account"; spec/app/accounts/roster.md, "Story: Keep working when an account runs out"
-import { Alert, Button, Checkbox, Dialog, DialogContent, DialogTitle, EmptyState, Label, Spinner } from "@repo/ui";
+import { Alert, Button, Checkbox, Dialog, DialogContent, DialogTitle, EmptyState, Input, Label, Spinner } from "@repo/ui";
 import { useState } from "react";
 import { useMachine as useAccount } from "../../gen/app__accounts.react.ts";
 import { type Account, full, hasSession, room } from "../../gen/app__accounts.ts";
@@ -7,16 +7,10 @@ import { useMachine as useRoster } from "../../gen/app__accounts__roster.react.t
 import { readyOthers } from "../../gen/app__accounts__roster.ts";
 import * as Accounts from "../accounts.vibe";
 import type { AccountEntry, Provider } from "../world.ts";
-import { Dot, Failed, Meter, Row, Screen, type Tone } from "./bits.tsx";
-import { type Acting, useAct, useDirectory, useSloperator } from "./here.ts";
+import { Dot, Failed, Meter, Out, Row, Screen, type Tone } from "./bits.tsx";
+import { type Acting, installs, useAct, useDirectory, useSloperator } from "./here.ts";
 
 const named: Record<Provider, string> = { Claude: "Claude", ChatGPT: "ChatGPT", Grok: "Grok Build", Gemini: "Gemini" };
-const installs: Record<Provider, string> = {
-  Claude: "npm install -g @anthropic-ai/claude-code",
-  ChatGPT: "npm install -g @openai/codex",
-  Grok: "curl -fsSL https://x.ai/cli/install.sh | bash",
-  Gemini: "npm install -g @google/gemini-cli",
-};
 
 function lasting(seconds: number): string {
   const minutes = Math.max(1, Math.ceil(seconds / 60));
@@ -43,6 +37,9 @@ interface Shared {
   provider: Provider;
   at: number;
   acting: Acting;
+  signingIn: boolean;
+  onAgain: (entry: AccountEntry) => void;
+  onRemove: (entry: AccountEntry) => void;
 }
 
 function Waiting({ id, at }: { id: string; at: number }) {
@@ -59,7 +56,7 @@ function Offer({ entry, provider, acting }: Shared & { entry: AccountEntry }) {
   return <Button size="sm" disabled={acting.busy} onClick={() => void acting.act(Accounts.choose(entry.id))}>Use {entry.label}</Button>;
 }
 
-function AccountRow({ entry, provider, at, acting }: Shared & { entry: AccountEntry }) {
+function AccountRow({ entry, provider, at, acting, signingIn, onAgain, onRemove }: Shared & { entry: AccountEntry }) {
   const { world } = useSloperator();
   const { state } = useAccount(world.account(entry.id));
   const roster = useRoster(world.roster(provider));
@@ -77,15 +74,16 @@ function AccountRow({ entry, provider, at, acting }: Shared & { entry: AccountEn
         <Meter label={longNamed(state.long < 0 ? Accounts.vendors[provider].longDays : state.longDays)} used={state.long}>{resetting(state.long, state.longReset, at)}</Meter>
       </div>
       <div className="flex shrink-0 gap-1">
-        {state.login === "Lapsed" && <Button size="sm" disabled={acting.busy} onClick={() => void acting.act(Accounts.signInAgain(entry.id))}>Sign in again</Button>}
+        {state.login === "Lapsed" && <Button size="sm" disabled={acting.busy || signingIn} onClick={() => onAgain(entry)}>Sign in again</Button>}
         {roster.can({ type: "choose", id: entry.id, spent: !room(state) }) && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Accounts.choose(entry.id))}>Make active</Button>}
-        <Button variant="ghost" size="sm" disabled={acting.busy} aria-label={`Remove ${entry.label}`} onClick={() => void acting.act(Accounts.remove(entry.id))}>Remove</Button>
+        <Button variant="ghost" size="sm" disabled={acting.busy} aria-label={`Remove ${entry.label}`} onClick={() => onRemove(entry)}>Remove</Button>
       </div>
     </Row>
   );
 }
 
-function Roster({ entries, provider, at, acting }: Shared & { entries: readonly AccountEntry[] }) {
+function Roster({ entries, ...shared }: Shared & { entries: readonly AccountEntry[] }) {
+  const { provider, at, acting } = shared;
   const { world } = useSloperator();
   const { state, can } = useRoster(world.roster(provider));
   if (!state) return null;
@@ -107,13 +105,38 @@ function Roster({ entries, provider, at, acting }: Shared & { entries: readonly 
           <span>{another ? "Another account is ready" : "Nothing left"}</span>
           <Waiting id={ran.id} at={at} />
           <span className="ml-auto flex gap-2">
-            {entries.map((entry) => <Offer key={entry.id} entry={entry} provider={provider} at={at} acting={acting} />)}
+            {entries.map((entry) => <Offer key={entry.id} entry={entry} {...shared} />)}
             {can({ type: "dismiss" }) && <Button variant="ghost" size="sm" disabled={acting.busy} onClick={() => void acting.act(Accounts.dismiss(provider))}>Wait</Button>}
           </span>
         </Alert>
       )}
-      <ul>{entries.map((entry) => <AccountRow key={entry.id} entry={entry} provider={provider} at={at} acting={acting} />)}</ul>
+      <ul>{entries.map((entry) => <AccountRow key={entry.id} entry={entry} {...shared} />)}</ul>
     </section>
+  );
+}
+
+function SignInWaiting({ provider, signing }: { provider: Provider; signing: Acting }) {
+  const asked = useDirectory((directory) => directory.pairing.vendor);
+  const answering = useAct();
+  const [code, setCode] = useState("");
+  const send = async () => {
+    await answering.act(Accounts.answer(code));
+    setCode("");
+  };
+  return (
+    <div className="flex flex-col gap-3 py-4 text-sm">
+      <div className="flex items-center gap-3">
+        <Spinner size="sm" label="Waiting for the sign-in" />
+        <span>Sign in to {named[provider]} in your browser</span>
+      </div>
+      {asked.url !== "" && <Out href={asked.url} className="text-primary">Open the sign-in page</Out>}
+      <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); void send(); }}>
+        <Input aria-label="Code from the sign-in page" placeholder={asked.code || "Code, if the page gives one"} value={code} onChange={(event) => setCode(event.target.value)} className="font-mono" />
+        <Button type="submit" variant="outline" disabled={answering.busy}>Send</Button>
+      </form>
+      <Failed tag={answering.failed} why={answering.why} />
+      <Button variant="ghost" className="self-start" onClick={signing.cancel}>Cancel</Button>
+    </div>
   );
 }
 
@@ -124,34 +147,56 @@ export function AccountsScreen() {
   const signing = useAct();
   const [adding, setAdding] = useState(false);
   const [tried, setTried] = useState<Provider>("Claude");
+  const [again, setAgain] = useState<AccountEntry | undefined>(undefined);
+  const [removing, setRemoving] = useState<AccountEntry | undefined>(undefined);
 
-  const add = async (provider: Provider) => {
+  const signIn = async (provider: Provider, entry: AccountEntry | undefined) => {
     setTried(provider);
-    if (await signing.act(Accounts.add(provider))) setAdding(false);
+    setAgain(entry);
+    setAdding(true);
+    const done = entry ? await signing.act(Accounts.signInAgain(entry.id)) : await signing.act(Accounts.add(provider));
+    if (done !== undefined) setAdding(false);
+  };
+  const close = (open: boolean) => {
+    if (open) return;
+    signing.cancel();
+    setAdding(false);
+    setAgain(undefined);
+  };
+  const remove = async (entry: AccountEntry) => {
+    setRemoving(undefined);
+    await acting.act(Accounts.remove(entry.id));
   };
 
   return (
-    <Screen title="Accounts" actions={<Button onClick={() => setAdding(true)}>Add account</Button>}>
+    <Screen title="Accounts" actions={<Button onClick={() => { setAgain(undefined); setAdding(true); }}>Add account</Button>}>
       {accounts.length === 0 ? <EmptyState title="Add your first account" /> : Accounts.providers.map((provider) => {
         const entries = accounts.filter((entry) => entry.provider === provider);
-        return entries.length === 0 ? null : <Roster key={provider} entries={entries} provider={provider} at={at} acting={acting} />;
+        return entries.length === 0 ? null : <Roster key={provider} entries={entries} provider={provider} at={at} acting={acting} signingIn={signing.busy} onAgain={(entry) => void signIn(entry.provider, entry)} onRemove={setRemoving} />;
       })}
-      <Failed tag={acting.failed} />
-      <Dialog open={adding} onOpenChange={setAdding}>
+      <Failed tag={acting.failed} why={acting.why} />
+      <Dialog open={adding} onOpenChange={close}>
         <DialogContent>
-          <DialogTitle>Add an account</DialogTitle>
-          {signing.busy ? (
-            <div className="flex items-center gap-3 py-6 text-sm">
-              <Spinner size="sm" label="Waiting for the sign-in" />
-              <span>Sign in to {named[tried]} in your browser</span>
-            </div>
+          <DialogTitle>{again ? `Sign in to ${again.label} again` : "Add an account"}</DialogTitle>
+          {signing.busy ? <SignInWaiting provider={tried} signing={signing} /> : again ? (
+            <Button className="my-2 self-start" onClick={() => void signIn(again.provider, again)}>Sign in again</Button>
           ) : (
             <div className="grid grid-cols-2 gap-2 py-2">
-              {Accounts.providers.map((provider) => <Button key={provider} variant="outline" onClick={() => void add(provider)}>{named[provider]}</Button>)}
+              {Accounts.providers.map((provider) => <Button key={provider} variant="outline" onClick={() => void signIn(provider, undefined)}>{named[provider]}</Button>)}
             </div>
           )}
-          <Failed tag={signing.failed} />
-          {signing.failed === "NotInstalled" && <code className="rounded-md bg-muted px-3 py-2 font-mono text-xs select-all">{installs[tried]}</code>}
+          <Failed tag={signing.failed} why={signing.why} />
+          {signing.failed === "NotInstalled" && <code className="rounded-md bg-muted px-3 py-2 font-mono text-xs select-all">{installs[Accounts.vendors[tried].program]}</code>}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={removing !== undefined} onOpenChange={(open) => { if (!open) setRemoving(undefined); }}>
+        <DialogContent>
+          <DialogTitle>Remove {removing?.label}?</DialogTitle>
+          <p className="text-sm text-muted-foreground">It is signed out on this Mac and its sign-in is deleted.</p>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setRemoving(undefined)}>Keep</Button>
+            <Button variant="destructive" onClick={() => { if (removing) void remove(removing); }}>Remove</Button>
+          </div>
         </DialogContent>
       </Dialog>
     </Screen>

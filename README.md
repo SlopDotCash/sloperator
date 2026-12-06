@@ -1,49 +1,44 @@
-# sloperator
+# Sloperator
 
-Built with [Vibestack](https://github.com/lalalune/vibestack) ([docs](https://vibestack.fun/docs)): stories, rules and Quint state machines in `spec/`, verified TypeScript and Effect adapters out, and a React interface on `@repo/ui` and `@repo/design-system`.
+A macOS menu-bar app that keeps AI coding work going on its own:
 
-## Getting started
+- **Accounts**: several Claude, ChatGPT, Grok and Gemini subscriptions, each with its 5-hour and weekly usage and reset times; switch by hand, or let it switch when one runs out and carry on the work.
+- **GitHub**: several GitHub accounts, signed in with a device code or taken from `gh`.
+- **Containers**: work runs in [boat.dev](https://boat.dev) boxes sized to the job, stopped when idle, with their cost.
+- **Maintainer**: follows repositories and reviews, fixes, finishes and merges their pull requests and repairs failing CI, with a per-project agent, model, prompt, switches, live status and log.
+- **Contributor**: works on funded [slop.cash](https://slop.cash) projects, highest pool first.
+- **Traces**: every agent run is kept cleaned on this Mac and, unless turned off, stored in slop.cash.
 
-Requires Node 26+ and pnpm 10+. `pnpm check` also runs Dafny 4.11, Quint's evaluator and Chromium: `pnpm exec vibestack doctor --install` checks them and installs what is missing.
+The rules live in `spec/` (stories, rules and Quint models, proved), `apps/app` is the React and VibeLang app built on the code generated from them, and `desktop/` is the Tauri host that gives it processes, HTTP, the Keychain, files, notifications and the menu bar. Built with [Vibestack](https://github.com/lalalune/vibestack).
+
+## Run it
+
+Requires Node 26 and pnpm 10; `pnpm check` also needs Dafny, Quint's evaluator and Chromium (`pnpm exec vibestack doctor --install` installs them).
 
 ```sh
 pnpm install
-pnpm exec vibestack doctor --install
 pnpm dev
 ```
 
-Where this project is its repository's root, `.github/workflows/check.yml` runs the same `pnpm exec vibestack doctor --install`, then `pnpm check --frozen`, on each push and pull request (GitHub reads workflows only at a repository's root, so inside another repository, that repository's CI must run them here): it records nothing, and fails where a check would change `spec/lock.json`, so commit the `spec/lock.json` your own `pnpm check` writes.
+`pnpm dev` serves the app on http://localhost:5173 and Studio (the spec) on http://localhost:4321. In a browser the app runs against a simulated world: made-up accounts, repositories and boxes, a banner says so, and nothing signs in or leaves the browser. That build is also the demonstration at app.slop.cash.
 
-`pnpm dev` serves Vibestack Studio on http://localhost:4321 and the app on http://localhost:5173 (or the next free ports), and opens Studio in the browser. Studio is where you read and edit the stories, rules and state machines in `spec/`; `pnpm check` verifies the spec, code and tests, and records or asks for your sign-off.
+`pnpm check` verifies spec, proofs, types, tests and the explored pages; `pnpm quick` runs types, tests and lint only.
 
-## Commands
+## The Mac app
 
-| Command | Does |
-| --- | --- |
-| `pnpm dev` | Writes `gen/`, runs the app and Vibestack Studio, and opens Studio in the browser; a saved spec change, or a saved `packages/design-system/tokens.json`, reaches the running app without a rebuild |
-| `pnpm start` | Runs the app alone; Studio's app preview runs it |
-| `pnpm cli device` | Serves the app on the local network with hot reload and prints a QR code: open it on a phone on the same Wi-Fi. Anyone on that network can read the project's files through it while it runs. `--ios` opens it at `localhost` in the iOS Simulator, and `--android` sends an Android emulator (or a phone over USB) a VIEW intent for it through `adb reverse`, booting one when none runs; run it again with either flag while it serves to open that device on the same server, and add `--host 127.0.0.1` to keep it off the network, which starts a server of its own when the running one serves the network. In a simulator and an emulator, which is where this was checked, a saved `.tsx` edit or design token changes the page in place and keeps what was typed. A saved `.vibe` edit changes it without a reload and keeps what was typed and where focus was too, while the greeter's count is the new layer's, which `stored` keeps in the browser. An Android phone attached over USB reaches it at `localhost` through `adb reverse` without a flag, a saved spec regenerates `gen/` while it serves, and `--https` serves it with a self-signed certificate, for what a phone's browser allows only on a secure page: Android Chrome opens it from its warning, and Safari in the iOS Simulator only once it trusts the certificate (`xcrun simctl keychain booted add-root-cert .cache/device-tls/cert.pem`); `--ios` and `--android` refuse it, since `localhost` is already secure |
-| `pnpm dev:cf` | Runs the app locally inside Cloudflare `workerd` via Alchemy (`alchemy dev`) |
-| `pnpm run deploy` / `pnpm deploy:plan` | Deploys or previews Cloudflare infrastructure via `pnpm cli deploy`; it needs `run`, since `deploy` is also a command of pnpm's own |
-| `pnpm test:deploy` | Verifies the built app inside offline local `workerd` |
-| `pnpm studio` | Runs Vibestack Studio alone |
-| `pnpm cli <command>` | Runs project CLI subcommands (`pnpm cli --help` lists commands; pass `--json` for structured output) |
-| `pnpm check` | Runs the full verification pipeline: model, simulation, proofs, types, tests, traces, explore, review |
-| `pnpm gen` | Generates TypeScript, Effect adapters, and React hooks from `spec/` |
-| `pnpm accept` | With `"signOff": true` in `vibestack.json`, records reviewed rules in `spec/lock.json`; otherwise `pnpm check` records them |
-| `pnpm new <name>` | Scaffolds a new spec area |
-| `pnpm quick` | Fast local check: typecheck, unit tests, and lint |
-| `pnpm verify` | Full build, typecheck, tests, browser tests, `check`, and lint |
-| `pnpm exec vibestack upgrade` | Upgrades Vibestack and refreshes managed agent skills |
-| `pnpm exec vibestack doctor` | Checks Node, pnpm, Dafny, Quint, Chromium, and skill links; `--install` installs what is missing |
+Needs Rust (stable) and Xcode's command-line tools. The real host runs the vendor CLIs it finds on your login-shell PATH (`claude`, `codex`, `grok`, `gemini`, `gh`, `git`, `boat`); Settings lists which are installed and how to install the rest.
 
-## Layout
+```sh
+pnpm desktop:dev     # the app against the dev server
+pnpm desktop:build   # desktop/target/universal-apple-darwin/release/bundle/{macos,dmg}
+```
 
-| Path | Role |
-| --- | --- |
-| `spec/` | Stories, rules, and Quint models (`spec/index.md` is the entry point) |
-| `alchemy.run.ts` | Alchemy v2 Cloudflare deployment stack and post-deploy verification |
-| `apps/app/` | Starter React + VibeLang application wired to `spec/app/` |
-| `packages/cli/` | Project CLI (`pnpm cli <command>`) for verification, inspection, and operational subcommands |
-| `packages/design-system/` | Design tokens (`tokens.json`) and generated CSS theme |
-| `packages/ui/` | Shared Radix + Tailwind component library with Storybook metadata |
+Data lives in `~/Library/Application Support/Sloperator`, secrets in the Keychain under `cash.slop.sloperator`.
+
+## Release
+
+Set `version` in `desktop/Cargo.toml`, commit, and push the tag `v<version>`. `.github/workflows/release.yml` builds the universal DMG, signs and notarizes it, and attaches it to the GitHub release. A tag build fails unless the repository has the `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` secrets; a manual run without them gives an unsigned DMG as a workflow artifact only.
+
+## Deploy the demonstration
+
+`.github/workflows/deploy.yml` builds the web app and deploys it to Cloudflare (`alchemy.run.ts`) at app.slop.cash on every push to `main`, when `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set. By hand: `pnpm exec turbo run build --filter=@repo/app`, then `pnpm run deploy` (`pnpm deploy:plan` previews it).

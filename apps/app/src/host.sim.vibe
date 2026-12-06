@@ -1,33 +1,84 @@
-import { Host, HostFailed } from "./host.vibe"
+import { type Ran, Host, HostFailed } from "./host.vibe"
 import type { Sim } from "./sim/index.ts"
+import type { Waits } from "./sim/part.ts"
 
 export function simulatedHost(sim: Sim, latency: number = 0) {
   const secrets = new Map<string, string>()
-  const opened: string[] = []
+  const talks = new Map<string, (text: string) => void!!>()
+  const { files } = sim.host
   const lag = effect () => { if (latency > 0) try sleep(Duration.millis(latency)) }
+  const support = "/Sloperator"
+  const filed = <A>(path: string, work: () => A) => effect {
+    try lag()
+    if ((path !== support && !path.startsWith(`${support}/`)) || path.split("/").includes("..")) throw new HostFailed({ what: path, why: `${path} is outside ${support}` })
+    return try sync(work)
+  }
   return Layer.succeed(Host, {
-    support: "/Sloperator",
+    support,
     simulated: true,
     run: effect (command, heard) => {
       try lag()
       const at = try Clock.currentTimeMillis
+      const hear = heard ?? (() => undefined)
+      const gone = new HostFailed({ what: command.program, why: `${command.program} is not installed`, reason: "Missing" })
+      if (sim.host.missing.has(command.program)) throw gone
+      const hangs: Waits = { waits: true, lines: [] }
+      let reply: Ran | Waits | undefined = sim.host.stuck.has(command.program) ? hangs : undefined
       for (const part of sim.parts) {
-        const found = try sync(() => part.run?.(command, at, heard ?? (() => undefined)))
-        if (found) return found
+        if (reply) break
+        reply = try sync(() => part.run?.(command, at, hear, files))
       }
-      throw new HostFailed({ what: command.program, why: "command not found" })
+      if (!reply) throw gone
+      if (!("waits" in reply)) return reply
+      const waiting = reply
+      try sync(() => { for (const line of waiting.lines) hear(line) })
+      const typed = try Deferred.make<Ran>()
+      const id = command.id ?? ""
+      if (id !== "") talks.set(id, effect (text) => {
+        const ended = try sync(() => waiting.said?.(text, hear))
+        if (ended) try Deferred.succeed(typed, ended)
+      })
+      const ends = waiting.ends
+      const exits = ends ? effect { try sleep(Duration.millis(ends.after)); return ends.ran } : Effect.never
+      const limit = command.timeout
+      const late = limit === undefined ? Effect.never : effect {
+        try sleep(Duration.seconds(limit))
+        try sync(() => { sim.host.stopped.push(command.program); waiting.stopped?.() })
+        throw new HostFailed({ what: command.program, why: `${command.program} did not finish in ${limit} s`, reason: "TimedOut" })
+      }
+      const running = onInterrupt(raceAllFirst([exits, Deferred.await(typed), late]), () => sync(() => { sim.host.stopped.push(command.program); waiting.stopped?.() }))
+      return try ensuring(running, sync(() => { talks.delete(id) }))
+    },
+    say: effect (id, text) => {
+      const told = talks.get(id)
+      if (!told) throw new HostFailed({ what: id, why: "that command is not running" })
+      try told(text)
+    },
+    found: effect (program) => {
+      try lag()
+      const at = try Clock.currentTimeMillis
+      if (sim.host.missing.has(program)) return ""
+      const known = try sync(() => sim.parts.some((part) => part.run?.({ program, args: ["--version"] }, at, () => undefined, files) !== undefined))
+      return known ? `/usr/local/bin/${program}` : ""
     },
     request: effect (ask) => {
       try lag()
+      if (sim.host.offline) throw new HostFailed({ what: ask.url, why: "the network is unreachable", reason: "Offline" })
       const at = try Clock.currentTimeMillis
       for (const part of sim.parts) {
-        const found = try sync(() => part.request?.(ask, at))
-        if (found) return found
+        const found = try sync(() => part.request?.(ask, at, files))
+        if (found) return { headers: {}, ...found }
       }
-      throw new HostFailed({ what: ask.url, why: "no such host" })
+      throw new HostFailed({ what: ask.url, why: "no such host", reason: "Offline" })
     },
     keep: effect (name, value) => { secrets.set(name, value) },
     recall: effect (name) => secrets.get(name) ?? "",
-    open: effect (url) => { opened.push(url) },
+    open: effect (url) => { sim.host.opened.push(url) },
+    write: (path, text) => filed(path, () => files.write(path, text)),
+    read: (path) => filed(path, () => files.read(path) ?? ""),
+    remove: (path) => path === support ? Effect.fail(new HostFailed({ what: path, why: "the support directory itself is kept" })) : filed(path, () => files.remove(path)),
+    list: (path) => filed(path, () => files.list(path)),
+    notify: effect (title, body) => { sim.host.notified.push({ title, body }) },
+    attention: effect (lines) => { sim.host.attention = lines },
   })
 }
