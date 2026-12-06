@@ -465,28 +465,61 @@ const tailBytes = 8 * 1024;
 
 const lengthOf = (line: string): number => encoder.encode(line).length;
 
-function shorten(line: string): string | null {
+function headSlice(buf: Uint8Array, limit: number): Uint8Array {
+  let end = Math.min(limit, buf.length);
+  while (end > 0 && ((buf[end] ?? 0) & 0xc0) === 0x80) end -= 1;
+  return buf.subarray(0, end);
+}
+
+function tailSlice(buf: Uint8Array, limit: number): Uint8Array {
+  let start = Math.max(0, buf.length - limit);
+  while (start < buf.length && ((buf[start] ?? 0) & 0xc0) === 0x80) start += 1;
+  return buf.subarray(start);
+}
+
+function clipText(text: string, head: number, tail: number): string | null {
+  const buf = encoder.encode(text);
+  if (buf.length <= head + tail) return null;
+  const front = headSlice(buf, head);
+  const back = tailSlice(buf, tail);
+  const omitted = buf.length - front.length - back.length;
+  if (omitted <= 0) return null;
+  return `${decoder.decode(front)}\n[TRUNCATED:${omitted}]\n${decoder.decode(back)}`;
+}
+
+function shorten(line: string, allKinds = false): string | null {
   const e = parsedJson(line)?.value;
-  if (!isRecord(e) || e.kind !== "tool_result" || typeof e.text !== "string") return null;
-  const buf = encoder.encode(e.text);
-  if (buf.length <= headBytes + tailBytes) return null;
-  const omitted = buf.length - headBytes - tailBytes;
-  return JSON.stringify({ ...e, text: `${decoder.decode(buf.subarray(0, headBytes))}\n[TRUNCATED:${omitted}]\n${decoder.decode(buf.subarray(buf.length - tailBytes))}` });
+  if (!isRecord(e)) return null;
+  if (typeof e.text === "string" && (allKinds || e.kind === "tool_result")) {
+    const clipped = clipText(e.text, headBytes, tailBytes);
+    if (clipped !== null) return JSON.stringify({ ...e, text: clipped });
+  }
+  if (allKinds && e.kind === "tool_call" && e.args !== undefined && lengthOf(JSON.stringify(e.args)) > headBytes + tailBytes) {
+    return JSON.stringify({ ...e, args: "[TRUNCATED]" });
+  }
+  return null;
 }
 
 function truncateToLimit(lines: readonly string[], limit: number): string[] | null {
   let total = lines.reduce((sum, line) => sum + lengthOf(line) + 1, 0);
   const out = [...lines];
   if (total <= limit) return out;
-  const order = out.map((line, index) => [lengthOf(line), index] as const).sort((a, b) => b[0] - a[0]);
-  for (const [, index] of order) {
-    const next = shorten(out[index] ?? "");
-    if (next === null) continue;
-    total += lengthOf(next) - lengthOf(out[index] ?? "");
-    out[index] = next;
-    if (total <= limit) return out;
+  for (const allKinds of [false, true]) {
+    const order = out.map((line, index) => [lengthOf(line), index] as const).sort((a, b) => b[0] - a[0]);
+    for (const [, index] of order) {
+      const next = shorten(out[index] ?? "", allKinds);
+      if (next === null) continue;
+      total += lengthOf(next) - lengthOf(out[index] ?? "");
+      out[index] = next;
+      if (total <= limit) return out;
+    }
   }
-  return null;
+  while (total > limit && out.length > 2) {
+    const mid = Math.floor(out.length / 2);
+    total -= lengthOf(out[mid] ?? "") + 1;
+    out.splice(mid, 1);
+  }
+  return total <= limit ? out : null;
 }
 
 const readTool = /^(?:read|notebookread|view|readfile|read_file|cat)$/i;
@@ -1427,7 +1460,7 @@ export function serialized(found: Exported): string {
 export function sessionIdIn(lines: readonly string[], key: string): string {
   for (const r of parseLines(lines)) {
     const found = r?.[key];
-    if (typeof found === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(found)) return found;
+    if (typeof found === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(found) && found !== "." && !found.includes("..")) return found;
   }
   return "";
 }

@@ -103,3 +103,22 @@ jobs:
           TURBO_API: ${{ vars.TURBO_API }}
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
           TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+
+  desktop:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy && rustup default stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/target
+          key: desktop-check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: desktop-check-${{ runner.os }}-${{ runner.arch }}-
+      - run: mkdir -p apps/app/dist
+      - run: cargo fmt --manifest-path desktop/Cargo.toml --check
+      - run: cargo clippy --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --manifest-path desktop/Cargo.toml

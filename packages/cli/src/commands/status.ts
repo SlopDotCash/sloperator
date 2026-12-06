@@ -23,12 +23,47 @@ function readScriptNames(manifest: Record<string, unknown>): readonly string[] {
   return Object.keys(scripts).sort();
 }
 
+function normalizeRelPath(raw: string): string {
+  return raw.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
+}
+
+function readSpecConfig(rootDir: string): { readonly dir: string; readonly exclude: readonly string[] } {
+  const config = readJsonRecord(path.join(rootDir, "vibestack.json"));
+  const spec = config?.spec;
+  if (typeof spec !== "object" || spec === null || Array.isArray(spec)) {
+    return { dir: "spec", exclude: [] };
+  }
+  const specRecord = spec as Record<string, unknown>;
+  const rawDir = typeof specRecord.dir === "string" ? normalizeRelPath(specRecord.dir) : "";
+  const dir = rawDir.length > 0 ? rawDir : "spec";
+  const exclude = Array.isArray(specRecord.exclude)
+    ? specRecord.exclude
+      .filter((entry): entry is string => typeof entry === "string")
+      .map(normalizeRelPath)
+      .filter((entry) => entry.length > 0)
+    : [];
+  return { dir, exclude };
+}
+
+function isExcludedSpec(relPosix: string, dir: string, exclude: readonly string[]): boolean {
+  const full = `${dir}/${relPosix}`;
+  return exclude.some((entry) => (
+    relPosix === entry
+    || relPosix.startsWith(`${entry}/`)
+    || full === entry
+    || full.startsWith(`${entry}/`)
+  ));
+}
+
 function listSpecs(rootDir: string): readonly string[] {
-  const specDir = path.join(rootDir, "spec");
+  const { dir, exclude } = readSpecConfig(rootDir);
+  const specDir = path.join(rootDir, dir);
   if (!fs.existsSync(specDir)) return [];
   return fs
     .globSync("**/*.md", { cwd: specDir })
-    .map((rel) => `spec/${rel.split(path.sep).join("/")}`)
+    .map((rel) => rel.split(path.sep).join("/"))
+    .filter((rel) => !isExcludedSpec(rel, dir, exclude))
+    .map((rel) => `${dir}/${rel}`)
     .sort();
 }
 

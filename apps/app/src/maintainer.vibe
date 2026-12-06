@@ -5,16 +5,17 @@ import { Machine as GitHubMachine } from "../gen/app__github.effect.vibe"
 import type { Event as ProjectEvent, Hold, Project } from "../gen/app__maintainer.effect.vibe"
 import { Machine as ProjectMachine, canBeat, watches } from "../gen/app__maintainer.effect.vibe"
 import type { Event as WatchEvent } from "../gen/app__maintainer__ci.effect.vibe"
-import { Machine as WatchMachine, canBeginFix, canGoGreen, canGoRed } from "../gen/app__maintainer__ci.effect.vibe"
+import { Machine as WatchMachine, canBeginFix, canGoGreen, canGoRed, canRetry as canRetryCi } from "../gen/app__maintainer__ci.effect.vibe"
 import type { Event as PrEvent, Pr, Verdict } from "../gen/app__maintainer__pr.effect.vibe"
-import { Machine as PrMachine, canLoseBox, canMerge, canReportCi, maxAttempts, mayRunCode, open as isOpen } from "../gen/app__maintainer__pr.effect.vibe"
+import { Machine as PrMachine, canLoseBox, canMerge, canReportChangesRequested, canReportCi, maxAttempts, mayRunCode, open as isOpen } from "../gen/app__maintainer__pr.effect.vibe"
 import * as Accounts from "./accounts.vibe"
-import { type Confinement, NoAccount, OutOfUsage, confines, runAgent } from "./agent.vibe"
+import { type Confinement, type Done, ModelUnavailable, NoAccount, OutOfUsage, confines, runAgent } from "./agent.vibe"
 import * as Boat from "./boat.vibe"
 import { clean } from "./clean.ts"
 import { World, edit, listed, note, seconds, within } from "./engine.vibe"
+import * as GitHub from "./github.vibe"
 import { GitHubRefused } from "./github.vibe"
-import { HostFailed, reasonOf } from "./host.vibe"
+import { Host, HostFailed, reasonOf } from "./host.vibe"
 import * as Repo from "./repo.vibe"
 import { capture } from "./traces.vibe"
 import type { World as WorldShape, ProjectEntry, Provider, PullEntry } from "./world.ts"
@@ -137,17 +138,26 @@ export effect function follow(repo: Repo.Repository) {
   return repo.id
 }
 
+effect function wipeWorkdirs(id: string) {
+  const host = try Host
+  const maintainerDir = Repo.workdir("maintainer", id) catch () => ""
+  const ciDir = Repo.workdir("ci", id) catch () => ""
+  if (maintainerDir !== "") try ignore(host.remove(maintainerDir))
+  if (ciDir !== "") try ignore(host.remove(ciDir))
+}
+
 export effect function unfollow(id: string) {
   const world = try World
   try project(id, { type: "unfollow" })
-  const running = flightOf(world).passes.get(id)
-  if (running) try Fiber.interrupt(running)
   try edit((directory) => {
     const { [id]: _gone, ...logs } = directory.logs
     return { ...directory, logs, projects: directory.projects.filter((entry) => entry.id !== id) }
   })
-  try promise(() => world.forget(`pull/${id}/`))
-  try promise(() => world.forget(`ci/${id}/`))
+  if (!flightOf(world).busy.has(id)) {
+    try promise(() => world.forget(`pull/${id}/`))
+    try promise(() => world.forget(`ci/${id}/`))
+    try wipeWorkdirs(id)
+  }
 }
 
 effect function aligned(id: string, branch: string) {
@@ -198,11 +208,6 @@ export effect function unwatchBranch(id: string, branch: string) {
   try aligned(id, branch)
 }
 
-export effect function setTraces(id: string, on: boolean) {
-  try project(id, { type: "setTraces", on })
-  try note(id, on ? "Traces may be offered to slop.cash. A maintainer's run is not taken there, so its trace stays on this Mac, cleaned" : "Traces stay on this Mac, cleaned")
-}
-
 export effect function start(id: string) {
   try project(id, { type: "start" })
   const at = try seconds()
@@ -220,6 +225,13 @@ export effect function stop(id: string) {
 export effect function retry(id: string, number: number) {
   try pr(id, number, { type: "retry" })
   try note(id, `#${number}: sent back for another round`)
+  try soon(id)
+}
+
+export effect function retryCi(id: string, branch: string) {
+  if (canRetryCi(try watchNow(id, branch))) try watch(id, branch, { type: "retry" })
+  try amend(id, (held) => ({ ...held, proposed: Object.fromEntries(Object.entries(held.proposed).filter(([name]) => name !== branch)) }))
+  try note(id, `${branch}: sent back for another CI fix`)
   try soon(id)
 }
 
@@ -269,7 +281,7 @@ function whyOf(error: { readonly _tag: string }) {
 
 effect function able(entry: ProjectEntry, now: Project) {
   const directory = try listed()
-  if (!directory.github.some((held) => held.handle === entry.handle)) throw new NoGitHub()
+  if (!directory.github.some((held) => held.handle === entry.handle) || !(try GitHub.usable(entry.handle))) throw new NoGitHub()
   const active = now.account === "" ? (try Accounts.rosterOf(now.provider)).active : now.account
   const account = directory.accounts.find((held) => held.id === active && held.provider === now.provider)
   if (!account) throw new NoAccount()
@@ -277,8 +289,8 @@ effect function able(entry: ProjectEntry, now: Project) {
   if (!usable) throw new OutOfUsage({ account: account.id })
 }
 
-effect function saved(id: string, now: Project, number: number, transcript: string) {
-  capture({ project: id, pull: number, transcript, share: now.traces, provider: now.provider, model: now.model }) catch effect (error) => {
+effect function saved(id: string, now: Project, number: number, done: Done) {
+  capture({ project: id, repo: id, pull: number, transcript: done.transcript, share: false, provider: now.provider, model: done.model || now.model, account: done.account, checkout: done.checkout, startCommit: done.before, endCommit: done.after }) catch effect (error) => {
     try note(id, `The trace of #${number} could not be kept: ${whyOf(error)}`, "Bad")
     return ""
   }
@@ -286,7 +298,7 @@ effect function saved(id: string, now: Project, number: number, transcript: stri
 
 effect function ran(id: string, now: Project, number: number, prompt: string, cwd: string, readOnly: boolean, confine?: Confinement) {
   const done = try runAgent({ log: id, account: now.account, provider: now.provider, model: now.model, prompt, cwd, readOnly, confine })
-  try saved(id, now, number, done.transcript)
+  try saved(id, now, number, done)
   return done
 }
 
@@ -397,6 +409,7 @@ effect function fixed(id: string, entry: ProjectEntry, now: Project, pull: Repo.
   const dir = try Repo.fetched(entry.handle, "maintainer", id)
   if ((try Repo.checkOutPull(entry.handle, dir, pull.number)) !== pull.sha) return ""
   const asked = (try entryOf(id)).pulls.find((held) => held.number === pull.number)?.said ?? ""
+  const ciLog = state.ci === "Failing" ? (Repo.failedRunForSha(entry.handle, id, pull.sha) catch () => "") : ""
   const rules = try Repo.instructions(entry.handle, id, entry.base)
   const place = try placed(id, entry, now, dir)
   if (state.outside && place._tag !== "Boxed" && !now.runsOutsideCode) {
@@ -408,7 +421,7 @@ effect function fixed(id: string, entry: ProjectEntry, now: Project, pull: Repo.
   const turn: Turn | string | undefined = effect {
     const done = try ensuring(ran(id, now, pull.number, composed([
       `Fix pull request #${pull.number} of ${id}.`,
-      `Its commits are checked out in the current directory. ${state.ci === "Failing" ? "Its CI is failing: find out why and repair it." : `The review asked for this: ${asked}`}`,
+      `Its commits are checked out in the current directory. ${state.ci === "Failing" ? (ciLog === "" ? "Its CI is failing: find out why and repair it." : `Its CI is failing:\n\n${ciLog}\n\nFind out why and repair it.`) : `The review asked for this: ${asked}`}`,
       `Make the smallest change that answers it. ${onlyEdits}`,
       material,
       placedWords(place),
@@ -473,9 +486,17 @@ effect function landed(id: string, entry: ProjectEntry, number: number, sha: str
   try handed(id, number, try pr(id, number, { type: "refuseMerge" }))
 }
 
+effect function requested(id: string, entry: ProjectEntry, number: number) {
+  const wants = try Repo.changesRequested(entry.handle, id, number)
+  if (!canReportChangesRequested(try pullNow(id, number), wants)) return
+  try pr(id, number, { type: "reportChangesRequested", requested: wants })
+  if (wants) try note(id, `#${number}: a human reviewer requested changes; holding merge`, "Bad")
+}
+
 effect function merged(id: string, entry: ProjectEntry, now: Project, number: number) {
   const sha = try reviewedSha(id, number)
   try told(id, entry, number, sha)
+  try requested(id, entry, number)
   const state = try pullNow(id, number)
   if (state.stage === "Approved" && state.ci === "Failing") return true
   if (!canMerge(state, now.waitForCi)) return false
@@ -491,7 +512,11 @@ effect function merged(id: string, entry: ProjectEntry, now: Project, number: nu
 effect function resumed(id: string, entry: ProjectEntry, pull: Repo.Pull) {
   const sha = try reviewedSha(id, pull.number)
   const live = try Repo.pullState(entry.handle, id, pull.number)
-  if (live.merged || !live.open || live.sha === sha) return try landed(id, entry, pull.number, sha)
+  if (!live.open && !live.merged) {
+    try pr(id, pull.number, { type: "close" })
+    return try note(id, `#${pull.number}: closed on GitHub`)
+  }
+  if (live.merged || live.sha === sha) return try landed(id, entry, pull.number, sha)
   try note(id, `#${pull.number}: new commits (${short(live.sha)}) arrived while it was merging. Nothing was merged; it is reviewed again`, "Bad")
   try pr(id, pull.number, { type: "refuseMerge" })
   try pr(id, pull.number, { type: "pushed", guarded: try guarded(entry, pull.number) })
@@ -550,6 +575,7 @@ effect function found(id: string, entry: ProjectEntry, pull: Repo.Pull) {
   }
   const after = try pullNow(id, pull.number)
   if (after.stage === "Approved" || (isOpen(after) && after.stage !== "NeedsPerson" && after.ci === "Pending")) try told(id, entry, pull.number, pull.sha)
+  if (after.stage === "Approved") try requested(id, entry, pull.number)
 }
 
 effect function gone(id: string, entry: ProjectEntry, known: PullEntry) {
@@ -572,10 +598,12 @@ effect function mended(id: string, entry: ProjectEntry, now: Project, branch: st
   try note(id, `${branch}: fixing CI, try ${state.attempts + 1} of ${maxAttempts}`)
   const dir = try Repo.fetched(entry.handle, "ci", id)
   const head = `sloperator/fix-ci-${branch}-${run.run}`
-  try Repo.checkOutBranch(entry.handle, dir, branch, head)
+  if (run.sha !== "") Repo.checkOutCommit(entry.handle, dir, run.sha, head) catch effect () => { try Repo.checkOutBranch(entry.handle, dir, branch, head) }
+  else try Repo.checkOutBranch(entry.handle, dir, branch, head)
   const log = try Repo.failedLog(entry.handle, id, run.run)
   const rules = try Repo.instructions(entry.handle, id, entry.base)
   const place = try placed(id, entry, now, dir)
+  const confine = place._tag === "Boxed" && confines[now.provider] ? { name: place.name, there: place.there } : undefined
   const prompt = composed([
     `Fix the failing CI of branch ${branch} of ${id}.`,
     `The branch is checked out in the current directory at ${short(run.sha)}. Its latest run failed:\n\n${log}`,
@@ -585,11 +613,11 @@ effect function mended(id: string, entry: ProjectEntry, now: Project, branch: st
     ...ruled(rules, now.prompt),
   ])
   const turn: Turn | undefined = effect {
-    const done = try ensuring(runAgent({ log: id, account: now.account, provider: now.provider, model: now.model, prompt, cwd: dir, readOnly: false }), ignore(Boat.releaseBox(id)))
-    try saved(id, now, 0, done.transcript)
+    const done = try ensuring(runAgent({ log: id, account: now.account, provider: now.provider, model: now.model, prompt, cwd: dir, readOnly: false, confine }), ignore(Boat.releaseBox(id)))
+    try saved(id, now, 0, done)
     return { text: done.text, sha: try Repo.commitAll(entry.handle, dir, `Fix CI on ${branch}`) }
   } catch effect (error) => {
-    if (error._tag !== "AgentFailed" && error._tag !== "GitFailed") throw error
+    if (error._tag !== "AgentFailed" && error._tag !== "GitFailed" && error._tag !== "CannotConfine") throw error
     try note(id, `${branch}: the CI fix stopped. ${whyOf(error)}`, "Bad")
     return undefined
   }
@@ -616,7 +644,7 @@ effect function still(id: string, branch: string) {
   return now.followed && now.phase !== "Stopped" && watches(now, branch) && (try watchNow(id, branch)).health === "Fixing"
 }
 
-effect function kept(id: string, entry: ProjectEntry, branch: string) {
+effect function kept(id: string, entry: ProjectEntry, branch: string, pulls: readonly Repo.Pull[]) {
   try aligned(id, branch)
   const now = try projectNow(id)
   if (!watches(now, branch) || now.phase === "Stopped" || now.phase === "Held") return
@@ -626,6 +654,10 @@ effect function kept(id: string, entry: ProjectEntry, branch: string) {
     try watch(id, branch, { type: "goGreen" })
     try amend(id, (held) => ({ ...held, proposed: Object.fromEntries(Object.entries(held.proposed).filter(([name]) => name !== branch)) }))
     try note(id, `${branch}: CI is green`, "Good")
+  }
+  const hasOpenFix = pulls.some((pull) => pull.base === branch && pull.branch.startsWith(`sloperator/fix-ci-${branch}-`))
+  if (before.health === "Proposed" && !hasOpenFix && (try entryOf(id)).proposed[branch] === run.sha) {
+    try amend(id, (held) => ({ ...held, proposed: Object.fromEntries(Object.entries(held.proposed).filter(([name]) => name !== branch)) }))
   }
   if (run.ci === "Failing" && canGoRed(before) && (try entryOf(id)).proposed[branch] !== run.sha) {
     const after = try watch(id, branch, { type: "goRed" })
@@ -639,7 +671,8 @@ effect function kept(id: string, entry: ProjectEntry, branch: string) {
 
 effect function resting(id: string) {
   for (const known of (try entryOf(id)).pulls) {
-    if ((try pullNow(id, known.number)).stage === "Approved") return `#${known.number} waits for CI`
+    const state = try pullNow(id, known.number)
+    if (state.stage === "Approved") return state.changesRequested ? `#${known.number} waits for changes requested` : `#${known.number} waits for CI`
   }
   return ""
 }
@@ -647,7 +680,7 @@ effect function resting(id: string) {
 function holds(error: { readonly _tag: string }) {
   if (error instanceof HostFailed) return true
   if (error instanceof GitHubRefused) return error.status === 401 || error.status === 429 || (error.status === 403 && /rate limit/i.test(error.body))
-  return error._tag === "NoAccount" || error._tag === "OutOfUsage" || error._tag === "NoGitHub"
+  return error._tag === "NoAccount" || error._tag === "OutOfUsage" || error._tag === "NoGitHub" || error instanceof ModelUnavailable
 }
 
 effect function spared<A, E extends { readonly _tag: string }, R>(id: string, what: string, work: A!E!R) {
@@ -670,7 +703,7 @@ effect function round(id: string) {
   for (const pull of pulls) try spared(id, `#${pull.number}`, found(id, entry, pull))
   for (const known of entry.pulls) if (!pulls.some((pull) => pull.number === known.number)) try spared(id, `#${known.number}`, gone(id, entry, known))
   for (const pull of pulls) try spared(id, `#${pull.number}`, effect { try driven(id, try entryOf(id), pull) })
-  for (const branch of now.branches) try spared(id, branch, effect { try kept(id, try entryOf(id), branch) })
+  for (const branch of now.branches) try spared(id, branch, effect { try kept(id, try entryOf(id), branch, pulls) })
   if ((try projectNow(id)).phase === "Working") try project(id, { type: "wrapUp" })
   if ((try projectNow(id)).phase === "Watching") try doing(id, try resting(id))
 }
@@ -690,6 +723,7 @@ effect function attempted(id: string, flight: Flight, at: number) {
     return "NotHeld" as Hold
   } catch effect (error) => {
     if (error instanceof HostFailed && reasonOf(error) === "Offline") return "Offline" as Hold
+    if (error instanceof ModelUnavailable) return "ModelUnavailable" as Hold
     if (error._tag === "NoAccount" || error._tag === "OutOfUsage" || error._tag === "NoGitHub") return error._tag
     if (error instanceof GitHubRefused && error.status === 401) return "NoGitHub" as Hold
     flight.next.set(id, at + backoff)
@@ -724,6 +758,7 @@ effect function pass(id: string, flight: Flight) {
     OutOfUsage: `every ${last.provider} account is out of usage`,
     NoGitHub: "its GitHub account is not signed in",
     Offline: "the network is unreachable",
+    ModelUnavailable: `model ${last.model} is not available`,
   }
   try doing(id, "")
   try note(id, `Held: ${words[cause]}`, "Bad")
@@ -741,9 +776,16 @@ export effect function tick() {
     flight.busy.add(entry.id)
     const running = fork flown(entry.id, flight)
     flight.passes.set(entry.id, running)
-    try ensuring(exit(Fiber.join(running)), sync(() => {
-      flight.busy.delete(entry.id)
-      flight.passes.delete(entry.id)
-    }))
+    try ensuring(exit(Fiber.join(running)), effect {
+      try sync(() => {
+        flight.busy.delete(entry.id)
+        flight.passes.delete(entry.id)
+      })
+      if (!(try projectNow(entry.id)).followed) {
+        try promise(() => world.forget(`pull/${entry.id}/`))
+        try promise(() => world.forget(`ci/${entry.id}/`))
+        try wipeWorkdirs(entry.id)
+      }
+    })
   }
 }

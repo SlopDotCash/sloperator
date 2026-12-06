@@ -40,6 +40,20 @@ function run(command: Command, heard?: (line: string) => void): Effect.Effect<Ra
   });
 }
 
+function install(program: string, heard?: (line: string) => void): Effect.Effect<Ran, HostFailed> {
+  return Effect.callback<Ran, HostFailed>((resume) => {
+    const id = crypto.randomUUID();
+    const what = `install ${program}`;
+    const channel = new Channel<Heard>((said) => {
+      if (said.kind === "line") heard?.(said.text);
+    });
+    invoke<Ran>("host_install", { program, id, onEvent: channel })
+      .then((ran) => { resume(Effect.succeed(ran)); })
+      .catch((cause: unknown) => { resume(Effect.fail(refused(what, cause))); });
+    return Effect.promise(() => invoke("host_stop", { id }).catch(() => undefined));
+  });
+}
+
 export const tauriHost: Layer.Layer<Host> = Layer.effect(
   Host,
   Effect.map(
@@ -49,6 +63,7 @@ export const tauriHost: Layer.Layer<Host> = Layer.effect(
         support,
         simulated: false,
         run,
+        install,
         say: (id: string, text: string) => call<undefined>(`say to ${id}`, "host_say", { id, text }),
         found: (program: string) => call<string>(`find ${program}`, "host_found", { program }),
         request: (ask: Ask) => call<Answer>(`${ask.method} ${ask.url}`, "host_request", { ask }),

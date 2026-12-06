@@ -1,5 +1,5 @@
-import { Host } from "./host.vibe"
-import type { Cell, Directory, LogLine, World as WorldShape } from "./world.ts"
+import { Host, type Ran } from "./host.vibe"
+import type { Cell, Directory, LogLine, Provider, World as WorldShape } from "./world.ts"
 import { appended } from "./world.ts"
 
 export service World: WorldShape {}
@@ -33,10 +33,13 @@ export function parsed(text: string): unknown {
 }
 
 export function lastObject(text: string): unknown {
-  const end = text.lastIndexOf("}")
-  for (let start = text.indexOf("{"); start >= 0 && start < end; start = text.indexOf("{", start + 1)) {
-    const found = parsed(text.slice(start, end + 1))
-    if (found !== undefined) return found
+  let tried = 0
+  for (let end = text.lastIndexOf("}"); end > 0 && tried < 24; end = text.lastIndexOf("}", end - 1)) {
+    tried += 1
+    for (let start = text.lastIndexOf("{", end); start >= 0; start = start === 0 ? -1 : text.lastIndexOf("{", start - 1)) {
+      const found = parsed(text.slice(start, end + 1))
+      if (typeof found === "object" && found !== null && !Array.isArray(found)) return found
+    }
   }
   return undefined
 }
@@ -48,7 +51,6 @@ export effect function stamp() {
 }
 
 export effect function told(title: string, body: string) {
-  if (!(try listed()).notify) return
   const host = try Host
   host.notify(title, body) catch () => undefined
 }
@@ -56,20 +58,65 @@ export effect function told(title: string, body: string) {
 export const clis = ["claude", "codex", "grok", "gemini", "gh", "git", "boat"] as const
 export type Cli = (typeof clis)[number]
 
+export const providerClis: Readonly<Record<Provider, readonly Cli[]>> = {
+  Claude: ["claude"],
+  ChatGPT: ["codex"],
+  Grok: ["grok"],
+  Gemini: ["gemini"],
+}
+export const githubClis: readonly Cli[] = ["gh", "git"]
+export const boatClis: readonly Cli[] = ["boat"]
+
 export interface Installed {
   readonly program: Cli
   readonly path: string
   readonly version: string
 }
 
-export effect function installed(): Installed[]!!Host {
+export interface InstallResult {
+  readonly ok: boolean
+  readonly cli: Installed
+  readonly output: string
+  readonly error: string
+}
+
+export effect function checkCli(program: Cli): Installed!!Host {
   const host = try Host
+  const path = host.found(program) catch () => ""
+  if (path === "") return { program, path: "", version: "" }
+  const ran = host.run({ program, args: ["--version"], timeout: 5 }) catch () => undefined
+  if (program === "git" && (ran === undefined || ran.code !== 0)) return { program, path: "", version: "" }
+  const version = ran !== undefined && ran.code === 0 ? (ran.out.split("\n")[0]?.trim() ?? "") : ""
+  return { program, path, version }
+}
+
+export effect function installCli(program: Cli, heard?: (line: string) => void): InstallResult!!Host {
+  const host = try Host
+  const outcome = host.install(program, heard)
+    |> Effect.map(%, (ran): { readonly ran: Ran | undefined; readonly why: string } => ({ ran, why: "" }))
+    catch (failure) => ({ ran: undefined, why: failure.why })
+  const cli = try checkCli(program)
+  if (outcome.ran === undefined) {
+    return { ok: false, cli, output: "", error: outcome.why || `Could not install ${program}` }
+  }
+  const combined = [outcome.ran.out.trim(), outcome.ran.err.trim()].filter((part) => part !== "").join("\n")
+  if (outcome.ran.code !== 0) {
+    const last = outcome.ran.err.trim().split("\n").at(-1) || outcome.ran.out.trim().split("\n").at(-1) || `install exited with ${outcome.ran.code}`
+    return { ok: false, cli, output: combined, error: last }
+  }
+  if (cli.path === "" && program === "git") {
+    return { ok: true, cli, output: combined || "Opened Apple's Command Line Tools installer. Finish the dialog, then check again.", error: "" }
+  }
+  if (cli.path === "") {
+    return { ok: false, cli, output: combined, error: `${program} finished installing but was not found on PATH` }
+  }
+  return { ok: true, cli, output: combined, error: "" }
+}
+
+export effect function installed(): Installed[]!!Host {
   const all: Installed[] = []
-  const versionOf = effect (program: Cli) => (try host.run({ program, args: ["--version"], timeout: 20 })).out
   for concurrent (const program of clis) {
-    const path = host.found(program) catch () => ""
-    const said = path === "" ? "" : versionOf(program) catch () => ""
-    all.push({ program, path, version: said.split("\n")[0]?.trim() ?? "" })
+    all.push(try checkCli(program))
   }
   return clis.flatMap((program) => all.filter((found) => found.program === program))
 }

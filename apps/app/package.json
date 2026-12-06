@@ -11,10 +11,13 @@
     "test:deploy": "ALCHEMY_FAST_DISTILLED=1 vitest run -c deploy/vitest.config.ts"
   },
   "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "catalog:",
+    "@fontsource/jetbrains-mono": "catalog:",
     "@repo/design-system": "workspace:*",
     "@repo/ui": "workspace:*",
     "@tauri-apps/api": "catalog:",
     "effect": "catalog:",
+    "lucide-react": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
     "vibelang-runtime": "catalog:"

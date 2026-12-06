@@ -1,8 +1,8 @@
 // spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "Story: Switch the active GitHub account"
 import type { Event } from "../gen/app__github.effect.vibe"
-import { Machine } from "../gen/app__github.effect.vibe"
-import { World, edit, listed, parsed, within } from "./engine.vibe"
-import { Host, reasonOf } from "./host.vibe"
+import { Machine, canLapse, usable as isUsable } from "../gen/app__github.effect.vibe"
+import { World, edit, listed, parsed, seconds, within } from "./engine.vibe"
+import { Host, HostFailed, reasonOf } from "./host.vibe"
 import type { Answer, Ask, Ran } from "./host.vibe"
 import { nothingPaired } from "./world.ts"
 
@@ -12,14 +12,16 @@ export error SignInFailed { why: string }
 
 schema SignedIn { login: string; state: string }
 schema Hosts { hosts: Record<string, SignedIn[]> }
-schema Paired { device_code: string; user_code: string; verification_uri: string; expires_in: number; interval: number }
-schema Granted { access_token?: string; error?: string }
-schema User { login: string; name: string | null }
+schema CallbackStarted { flowId: string; authorizationUrl: string; pollCapability: string; expiresAt: string; pollAfterSeconds: number }
+schema CallbackPolled { status: "pending" | "complete" | "error"; retryAfterSeconds?: number; accessToken?: string; login?: string; name?: string; error?: string }
+schema CallbackProblem { error?: string; message?: string }
 
-const scopes = "repo workflow read:org"
+export const githubCallbackOrigin = "https://app.slop.cash"
 const ghSeconds = 30
+const flowFallbackSeconds = 300
+const jsonHeaders = { accept: "application/json", "content-type": "application/json", "user-agent": "sloperator" }
 const tokenName = (handle: string) => `github/${handle}`
-const form = (fields: Record<string, string>) => new URLSearchParams(fields).toString()
+const instant = (iso: string) => Math.floor(Date.parse(iso) / 1000)
 
 interface Here { signing: Fiber.Fiber<unknown, unknown> | undefined }
 
@@ -50,12 +52,28 @@ effect function cliToken(handle: string) {
   return ran.code === 0 ? ran.out.trim() : ""
 }
 
+export effect function lapse(handle: string) {
+  const state = try machineNow()
+  if (canLapse(state, handle)) try send({ type: "lapse", handle })
+}
+
+export effect function usable(handle: string) {
+  return isUsable(try machineNow(), handle)
+}
+
 export effect function tokenOf(handle: string) {
   const host = try Host
   const entry = (try listed()).github.find((held) => held.handle === handle)
   if (!entry) throw new NoSuchAccount({ handle })
-  const token = entry.via === "Device" ? try host.recall(tokenName(handle)) : try cliToken(handle)
-  if (token === "") throw new GitHubRefused({ status: 401, body: `Sloperator holds no token for ${handle}` })
+  let token = try host.recall(tokenName(handle))
+  if (token === "" && entry.via === "Cli") {
+    token = try cliToken(handle)
+    if (token !== "") try ignore(host.keep(tokenName(handle), token))
+  }
+  if (token === "") {
+    try ignore(lapse(handle))
+    throw new GitHubRefused({ status: 401, body: `Sloperator holds no token for ${handle}` })
+  }
   return token
 }
 
@@ -72,53 +90,89 @@ effect function asked(token: string, ask: Pick<Ask, "method" | "body"> & { path:
 }
 
 export effect function github(handle: string, method: Ask["method"], path: string, body?: unknown) {
-  return try asked(try tokenOf(handle), { method, path, body: body === undefined ? undefined : JSON.stringify(body) })
+  return asked(try tokenOf(handle), { method, path, body: body === undefined ? undefined : JSON.stringify(body) }) catch effect (error) => {
+    if (error instanceof GitHubRefused && error.status === 401) try ignore(lapse(handle))
+    throw error
+  }
 }
 
-effect function hold(handle: string, name: string, via: "Device" | "Cli") {
+effect function hold(handle: string, name: string, via: "OAuth" | "Cli") {
   const known = (try listed()).github.some((held) => held.handle === handle)
   try send({ type: "finishSignIn", handle, known })
-  try edit((directory) => ({ ...directory, github: [...directory.github.filter((held) => held.handle !== handle), { handle, name, via }] }))
+  try edit((directory) => ({
+    ...directory,
+    github: known
+      ? directory.github.map((held) => (held.handle === handle ? { handle, name, via } : held))
+      : [...directory.github, { handle, name, via }],
+  }))
 }
 
-effect function pair(client: string) {
+const transientPoll = (error: unknown) => error instanceof HostFailed && (reasonOf(error) === "Offline" || reasonOf(error) === "TimedOut")
+
+function problemOf(body: string) {
+  return Option.getOrElse(Schema.decodeUnknownOption(CallbackProblem)(parsed(body)), (): CallbackProblem => ({}))
+}
+
+effect function signingIn() {
   const host = try Host
-  const begun = try host.request({ method: "POST", url: "https://github.com/login/device/code", headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" }, body: form({ client_id: client, scope: scopes }) })
-  const paired = Schema.decodeUnknownOption(Paired)(parsed(begun.body))
-  if (Option.isNone(paired)) throw new SignInFailed({ why: "GitHub gave no code" })
-  const { device_code, user_code, verification_uri, expires_in } = paired.value
-  try edit((directory) => ({ ...directory, pairing: { ...directory.pairing, github: { code: user_code, url: verification_uri } } }))
-  try host.open(verification_uri)
-  let wait = paired.value.interval
-  let left = expires_in
-  while (left > 0) {
-    try sleep(Duration.seconds(wait))
-    left -= wait
-    const polled = try host.request({ method: "POST", url: "https://github.com/login/oauth/access_token", headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" }, body: form({ client_id: client, device_code, grant_type: "urn:ietf:params:oauth:grant-type:device_code" }) })
-    const granted = Option.getOrElse(Schema.decodeUnknownOption(Granted)(parsed(polled.body)), (): Granted => ({ error: "unreadable" }))
-    if (granted.access_token) return granted.access_token
-    if (granted.error === "slow_down") wait += 5
-    else if (granted.error !== "authorization_pending") throw new SignInFailed({ why: granted.error ?? "refused" })
+  const begun = try host.request({
+    method: "POST",
+    url: `${githubCallbackOrigin}/api/github/start`,
+    headers: { accept: "application/json", "user-agent": "sloperator" },
+  })
+  if (begun.status === 503) {
+    const problem = problemOf(begun.body)
+    if (problem.error === "github_oauth_not_configured") {
+      throw new SignInFailed({ why: "Browser sign-in via app.slop.cash is not configured yet. Sign in with gh on this Mac instead." })
+    }
+    throw new SignInFailed({ why: problem.message || problem.error || "app.slop.cash is temporarily unavailable" })
   }
-  throw new SignInFailed({ why: "the code ran out" })
-}
-
-effect function signingIn(client: string) {
-  const host = try Host
-  const token = try pair(client)
-  const user = Schema.decodeUnknownOption(User)(try asked(token, { method: "GET", path: "/user" }))
-  if (Option.isNone(user)) throw new SignInFailed({ why: "GitHub did not say who signed in" })
-  try host.keep(tokenName(user.value.login), token)
-  try hold(user.value.login, user.value.name ?? user.value.login, "Device")
-  return user.value.login
+  if (begun.status >= 400) {
+    const problem = problemOf(begun.body)
+    throw new SignInFailed({ why: problem.message || problem.error || `app.slop.cash answered ${begun.status}` })
+  }
+  const started = Schema.decodeUnknownOption(CallbackStarted)(parsed(begun.body))
+  if (Option.isNone(started)) throw new SignInFailed({ why: "app.slop.cash gave no sign-in link" })
+  const { flowId, authorizationUrl, pollCapability, expiresAt } = started.value
+  try edit((directory) => ({ ...directory, pairing: { ...directory.pairing, github: { code: "", url: authorizationUrl } } }))
+  try host.open(authorizationUrl)
+  const ends = instant(expiresAt)
+  const until = Number.isFinite(ends) ? ends : (try seconds()) + flowFallbackSeconds
+  let wait = Math.max(1, started.value.pollAfterSeconds)
+  while (true) {
+    try sleep(Duration.seconds(Math.max(1, wait)))
+    if ((try seconds()) >= until) throw new SignInFailed({ why: "the sign-in link ran out" })
+    const polled = host.request({
+      method: "POST",
+      url: `${githubCallbackOrigin}/api/github/poll`,
+      headers: jsonHeaders,
+      body: JSON.stringify({ flowId, pollCapability }),
+    }) catch effect (error) => {
+      if (!transientPoll(error)) throw error
+      return { status: 503, body: "" } satisfies Answer
+    }
+    if (polled.status === 429 || polled.status >= 500) continue
+    if (polled.status === 410) throw new SignInFailed({ why: "the sign-in link ran out" })
+    if (polled.status >= 400) {
+      const problem = problemOf(polled.body)
+      throw new SignInFailed({ why: problem.message || problem.error || `app.slop.cash answered ${polled.status}` })
+    }
+    const answer = Option.getOrElse(Schema.decodeUnknownOption(CallbackPolled)(parsed(polled.body)), (): CallbackPolled => ({ status: "pending" }))
+    if (answer.status === "complete" && answer.accessToken && answer.login) {
+      const display = answer.name && answer.name !== "" ? answer.name : answer.login
+      try host.keep(tokenName(answer.login), answer.accessToken)
+      try hold(answer.login, display, "OAuth")
+      return answer.login
+    }
+    if (answer.status === "error") throw new SignInFailed({ why: answer.error ?? "refused" })
+    wait = Math.max(1, answer.retryAfterSeconds ?? wait)
+  }
 }
 
 export effect function signIn() {
   const memo = try here()
-  const client = (try listed()).githubClient
-  if (client === "") throw new SignInFailed({ why: "no client id" })
   try send({ type: "startSignIn" })
-  const work = fork onExit(signingIn(client), (exit) => effect {
+  const work = fork onExit(signingIn(), (exit) => effect {
     try edit((directory) => ({ ...directory, pairing: { ...directory.pairing, github: nothingPaired } }))
     if (Exit.isFailure(exit)) try ignore(send({ type: "abandonSignIn" }))
   })
@@ -147,8 +201,14 @@ export effect function onThisMac() {
 }
 
 export effect function takeFromThisMac(handle: string) {
+  const host = try Host
+  const token = try cliToken(handle)
+  if (token === "") throw new SignInFailed({ why: `gh holds no token for ${handle}` })
   try send({ type: "startSignIn" })
-  try onExit(hold(handle, handle, "Cli"), (exit) => effect {
+  try onExit(effect {
+    try host.keep(tokenName(handle), token)
+    try hold(handle, handle, "Cli")
+  }, (exit) => effect {
     if (Exit.isFailure(exit)) try ignore(send({ type: "abandonSignIn" }))
   })
 }
@@ -165,6 +225,6 @@ export effect function remove(handle: string) {
   if (!entry) throw new NoSuchAccount({ handle })
   if (state.active === handle) try send({ type: "removeActive", heir: entries.find((held) => held.handle !== handle)?.handle ?? "" })
   else try send({ type: "removeOther", handle })
-  if (entry.via === "Device") try host.keep(tokenName(handle), "")
+  try host.keep(tokenName(handle), "")
   try edit((directory) => ({ ...directory, github: directory.github.filter((held) => held.handle !== handle) }))
 }

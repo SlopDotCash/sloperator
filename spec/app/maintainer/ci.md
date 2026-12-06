@@ -66,6 +66,18 @@ pure def canGoGreen(w: Watch): bool = w.health != Green
 pure def goGreen(w: Watch): Watch = { ...w, health: Green, attempts: 0 }
 ```
 
+### The person can send a given-up branch back for another round
+
+Sent back, the branch returns to red with three fresh tries.
+
+```quint
+pure def canRetry(w: Watch): bool = w.health == GaveUp
+pure def retry(w: Watch): Watch = { ...w, health: Red, attempts: 0 }
+pure def sometimesRetriedAfterGivingUp(w: Watch): bool = w.health == Red and w.attempts == 0 and w.watching
+pure val eval_witness_canRetry =
+  (("setWatching", true), "goRed", "beginFix", "abandon", "beginFix", "abandon", "beginFix", "abandon", "retry")
+```
+
 ### A red branch can be fixed, and a fix can be given up
 
 ```quint

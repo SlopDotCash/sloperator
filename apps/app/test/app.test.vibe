@@ -11,14 +11,16 @@ import { Machine as TraceMachine } from "../gen/app__traces.effect.vibe"
 import * as Accounts from "../src/accounts.vibe"
 import { runAgent, type Job } from "../src/agent.vibe"
 import * as Boat from "../src/boat.vibe"
+import { clean, leaks } from "../src/clean.ts"
 import * as Contributor from "../src/contributor.vibe"
-import { World, edit, listed, note, parsed, within } from "../src/engine.vibe"
+import { World, checkCli, edit, installCli, installed, listed, note, parsed, told, within } from "../src/engine.vibe"
 import * as GitHub from "../src/github.vibe"
 import { Host, reasonOf, type Answer, type Ask, type Command, type Ran } from "../src/host.vibe"
 import { simulatedHost } from "../src/host.sim.vibe"
 import { run } from "../src/loop.vibe"
 import * as Maintainer from "../src/maintainer.vibe"
 import * as Repo from "../src/repo.vibe"
+import { githubCallbackOrigin, revokeGitHub } from "../src/sim/github.ts"
 import { simulation, type Sim } from "../src/sim/index.ts"
 import { answered, ran, waits } from "../src/sim/part.ts"
 import { mint, simPull, simRepo, type SimPull, type SimRepo } from "../src/sim/repos.ts"
@@ -50,37 +52,37 @@ it.effect('Add two GitHub accounts, abandon and cancel a sign-in, switch, and re
     sim.host.missing.delete("gh")
     const found = try GitHub.onThisMac()
     try GitHub.takeFromThisMac("ada-lovelace")
-    const refusedWithoutClient = GitHub.signIn() catch (error) => error._tag
-    try edit((directory) => ({ ...directory, githubClient: "Iv1.simulated" }))
     const signing = fork GitHub.signIn()
-    try TestClock.adjust("5 seconds")
-    const pairing = (try listed()).pairing.github.code
-    try TestClock.adjust("5 seconds")
+    try TestClock.adjust("2 seconds")
+    const pairing = (try listed()).pairing.github
+    try TestClock.adjust("2 seconds")
     const signedIn = join signing
+    const signedVia = (try listed()).github.find((entry) => entry.handle === "grace-hopper")?.via ?? ""
     const two = try gitHubNow()
     const abandoning = fork GitHub.signIn()
     try TestClock.adjust("1 second")
-    const shown = (try listed()).pairing.github.code
+    const shown = (try listed()).pairing.github.url.startsWith(`${githubCallbackOrigin}/api/github/authorize?flow=`)
     try GitHub.abandonSignIn()
-    const cleared = (try listed()).pairing.github.code
+    const cleared = (try listed()).pairing.github.url
     const ended = try exit(Fiber.join(abandoning))
     const abandoned = Exit.isFailure(ended) && Cause.hasInterruptsOnly(ended.cause)
     const cancelling = fork GitHub.signIn()
     try TestClock.adjust("1 second")
     try Fiber.interrupt(cancelling)
-    const cancelled = [(try listed()).pairing.github.code, (try gitHubNow()).signingIn, [...sim.github.pairings.values()].map((paired) => paired.polls)]
+    const cancelled = [(try listed()).pairing.github.url, (try gitHubNow()).signingIn, [...sim.github.oauthFlows.values()].map((flow) => flow.polls)]
     try GitHub.choose("grace-hopper")
     try GitHub.remove("grace-hopper")
     const afterRemoval = try gitHubNow()
     const call = try GitHub.github("ada-lovelace", "GET", "/user")
     sim.github.onThisMac.splice(0)
     const lapsed = GitHub.github("ada-lovelace", "GET", "/user") catch (error) => error._tag === "GitHubRefused" ? error.status : 0
+    const afterLapse = try gitHubNow()
     try GitHub.remove("ada-lovelace")
     const none = try gitHubNow()
     const left = (try listed()).github
     try Effect.try(() => assert.deepStrictEqual(
-      [withoutGh, found, refusedWithoutClient, pairing, signedIn, two, shown, cleared, abandoned, cancelled, afterRemoval, call, lapsed, none, left],
-      [[], ["ada-lovelace", "ada-at-work"], "SignInFailed", "WDJB-MJHT", "grace-hopper", { held: 2, active: "ada-lovelace", signingIn: false }, "WDJB-MJHT", "", true, ["", false, [2, 0, 0]], { held: 1, active: "ada-lovelace", signingIn: false }, { login: "ada-lovelace", name: "Ada Lovelace" }, 401, { held: 0, active: "", signingIn: false }, []],
+      [withoutGh, found, [pairing.code, pairing.url.startsWith(`${githubCallbackOrigin}/api/github/authorize?flow=`)], signedIn, signedVia, two, shown, cleared, abandoned, cancelled, afterRemoval, call, lapsed, afterLapse, none, left],
+      [[], ["ada-lovelace", "ada-at-work"], ["", true], "grace-hopper", "OAuth", { held: 2, active: "ada-lovelace", handles: ["ada-lovelace", "grace-hopper"], lapsed: [], signingIn: false }, true, "", true, ["", false, [0, 0]], { held: 1, active: "ada-lovelace", handles: ["ada-lovelace"], lapsed: [], signingIn: false }, { login: "ada-lovelace", name: "Ada Lovelace" }, 401, { held: 1, active: "ada-lovelace", handles: ["ada-lovelace"], lapsed: ["ada-lovelace"], signingIn: false }, { held: 0, active: "", handles: [], lapsed: [], signingIn: false }, []],
     ))
   }
 })
@@ -296,7 +298,7 @@ it.effect('Hold accounts of each provider, switch the active one by hand, and re
         [`Fixed it. ${grok}`, `Fixed it. ${gemini}`, `Fixed it. ${other}`],
         [["SignedIn", -1, -1], ["SignedIn", 9, 2], ["SignedIn", -1, 4], ["SignedIn", -1, -1]],
         `${other} ready quiet auto 2/2`,
-        ["OutOfUsage", `${gemini} spent asking auto 0/1`, { provider: "Gemini", login: "SignedIn", session: -1, sessionReset: 0, long: 100, longReset: 86401, longDays: 1, expires: 3600 }],
+        ["OutOfUsage", `${gemini} spent asking auto 0/1`, { provider: "Gemini", login: "SignedIn", session: -1, sessionReset: 0, long: 100, longReset: 0, longDays: 1, expires: 3600 }],
         ["", ""],
         `${claude} ready quiet auto 1/1`,
         [false, " ready quiet auto 0/0"],
@@ -373,7 +375,7 @@ it.effect(`A confined agent edits its working copy and runs commands only in its
     const picked = (try runAgent({ ...job, provider: undefined })).account
     try Effect.try(() => assert.deepStrictEqual(
       [done.account, done.text, done.checkout, done.before === start && start !== "", done.after, done.events.length > 0, confined, loose, refused, picked],
-      [claude, "Fixed it in the box.", dir, true, "f1x0000", true, ["Box", "Refused", "Refused", "Box"], ["Box", "Mac", "Box", "Box"], ["CannotConfine", "CannotConfine", "CannotConfine", 0], claude],
+      [claude, "Fixed it in the box.", dir, true, "f1x0000", true, ["Box", "Refused", "Refused", "Box"], ["Box", "Mac", "Mac", "Box"], ["CannotConfine", "CannotConfine", "CannotConfine", 0], claude],
     ))
   }
 })
@@ -664,7 +666,7 @@ it.effect('A refused pull request, one out of attempts, one without a verdict, o
         "NeedsPerson Pending head 3 approved -1 attempts 3 OutOfAttempts",
         "NeedsPerson Pending head 0 approved 0 attempts 0 MergeRefused",
         "NeedsPerson NoChecks head 0 approved -1 attempts 0 Guarded",
-        "open after 3 reviews and 4 pushes",
+        "open after 4 reviews and 4 pushes",
         "open after 1 reviews and 1 pushes",
       ],
       [
@@ -681,7 +683,7 @@ it.effect('A refused pull request, one out of attempts, one without a verdict, o
       ],
       ["Merged Pending head 0 approved 0 attempts 0 NoReason", "merged after 2 reviews and 1 pushes", "Watching NotHeld"],
       "Closed Pending head 3 approved -1 attempts 3 NoReason",
-      ["Merged Pending head 5 approved 5 attempts 1 NoReason", "merged after 5 reviews and 5 pushes"],
+      ["Merged Passing head 4 approved 4 attempts 0 NoReason", "merged after 5 reviews and 4 pushes"],
     ]))
   }
 })
@@ -717,7 +719,7 @@ it.effect(`An outside contributor's fix waits for a box its agent can be held to
       [
         "Approved Pending head 1 approved 1 attempts 1 NoReason",
         "open after 4 reviews and 2 pushes",
-        { phase: "Idle", size: "Standard", idleFor: 0, upFor: 0, jobs: 1, failedStart: false },
+        { phase: "Idle", size: "Standard", idleFor: 0, upFor: 0, milliDollarSeconds: 0, jobs: 1, failedStart: false },
         ["slop ada-lovelace/engine default running"],
         [
           "Sloperator reviewed <sha>: a fix is needed.",
@@ -729,7 +731,7 @@ it.effect(`An outside contributor's fix waits for a box its agent can be held to
         ["claude restricted: Box Refused Box"],
         true,
       ],
-      [{ phase: "NoBox", size: "Standard", idleFor: 0, upFor: 601, jobs: 1, failedStart: false }, ["stopped"], { who: "ada@analytical.engine", missing: false, refused: ["XLarge"] }],
+      [{ phase: "NoBox", size: "Standard", idleFor: 0, upFor: 601, milliDollarSeconds: 21636, jobs: 1, failedStart: false }, ["stopped"], { who: "ada@analytical.engine", missing: false, refused: ["XLarge"] }],
     ]))
   }
 })
@@ -868,8 +870,8 @@ it.effect('Turned on, it takes the best-funded project, inventories it before an
     try Effect.try(() => assert.deepStrictEqual(
       [off, taken, inventoried, gapFixed, issueFixed, triedOnce, raced, review, proof, worked, drained, next, traces, shown, refusedOnce, reviewedMeanwhile, refusedThrice, elizaDrained],
       [
-        { on: false, open: 5, dry: 0, current: "", pool: 0, rival: 0 },
-        { on: true, open: 5, dry: 0, current: "asi", pool: 200000, rival: 200000 },
+        { on: false, open: 5, dry: 0, current: "", pool: 0, rival: 0, hold: "NotHeld", traces: true, beat: 0 },
+        { on: true, open: 5, dry: 0, current: "asi", pool: 200000, rival: 200000, hold: "NotHeld", traces: true, beat: 0 },
         [["gap/index-evicts-newest Found", "issue/41 Found", "issue/57 Skipped", "issue/58 Found", "issue/59 Found", "issue/60 Skipped", "review/64 Found", "review/65 Skipped", "review/67 Skipped", "proof/66 Found"], ["#66 Bound the planner's step count"], 0],
         ["#66 Bound the planner's step count", "#68 The memory index evicts the newest entry instead of the oldest"],
         [["#66 Bound the planner's step count", "#68 The memory index evicts the newest entry instead of the oldest", "#69 Retry the planner when a tool call times out"], ["Closes #41", `Slop-Wanted: https://github.com/${asi}/issues/41`, "## Evidence", "Test results"], 1],
@@ -880,16 +882,16 @@ it.effect('Turned on, it takes the best-funded project, inventories it before an
         [
           ["gap/index-evicts-newest Done proved with a pull request", "issue/41 Done proved with a pull request", "issue/57 Skipped", "issue/58 Dropped after 2", "issue/59 Skipped proved", "issue/60 Skipped", "review/64 Found", "review/65 Skipped", "review/67 Skipped", "proof/66 Done proved"],
           ["#66 Bound the planner's step count", "#68 The memory index evicts the newest entry instead of the oldest", "#69 Retry the planner when a tool call times out"],
-          { on: true, open: 5, dry: 0, current: "asi", pool: 200000, rival: 200000 },
+          { on: true, open: 5, dry: 0, current: "asi", pool: 200000, rival: 200000, hold: "NotHeld", traces: true, beat: 0 },
         ],
-        { on: true, open: 4, dry: 1, current: "", pool: 0, rival: 0 },
-        { on: true, open: 4, dry: 1, current: "eliza", pool: 120000, rival: 120000 },
-        [`Contributor https://github.com/${asi}/pull/68 PR_SlopDotCashasi68`, `Contributor https://github.com/${asi}/pull/69 PR_SlopDotCashasi69`, "Contributor  ", "Contributor  ", "Contributor  ", `Maintainer https://github.com/${asi}/pull/66 `],
+        { on: true, open: 4, dry: 1, current: "", pool: 0, rival: 0, hold: "NotHeld", traces: true, beat: 0 },
+        { on: true, open: 4, dry: 1, current: "eliza", pool: 120000, rival: 120000, hold: "NotHeld", traces: true, beat: 0 },
+        [`Contributor https://github.com/${asi}/pull/68 PR_SlopDotCashasi68`, `Contributor https://github.com/${asi}/pull/69 PR_SlopDotCashasi69`, "Contributor  ", "Contributor  ", "Contributor  ", "Contributor  "],
         ["69", ["Pull request #69 waits for a submission fee: pay it on slop.cash yourself if you want it counted. Sloperator never pays", "Set aside review #64: someone else's code runs only in a container: sign in to boat.dev and turn on Run in a container"]],
         [["issue/3120 Working proved", "review/3125 Found"], 1],
-        [["issue/3120 Working proved", "review/3125 Done proved"], { on: true, open: 4, dry: 1, current: "eliza", pool: 120000, rival: 120000 }, [`${eliza}#3125`], [["Box", "Refused"]]],
+        [["issue/3120 Working proved", "review/3125 Done proved"], { on: true, open: 4, dry: 1, current: "eliza", pool: 120000, rival: 120000, hold: "NotHeld", traces: true, beat: 0 }, [`${eliza}#3125`], [["Box", "Refused"]]],
         [["issue/3120 Dropped proved", "review/3125 Done proved"], 3, 1],
-        { on: true, open: 3, dry: 2, current: "", pool: 0, rival: 0 },
+        { on: true, open: 3, dry: 2, current: "", pool: 0, rival: 0, hold: "NotHeld", traces: true, beat: 1200 },
       ],
     ))
   }
@@ -950,14 +952,14 @@ it.effect('It is held without a GitHub or subscription account or when the agent
         ["claude is not installed", "gap/index-evicts-newest Working"],
         "gap/index-evicts-newest Working",
         ["", "gap/index-evicts-newest Done proved with a pull request"],
-        [{ on: true, open: 4, dry: 0, current: "eliza", pool: 120000, rival: 120000 }, ["eliza Open", "analytical-engine Open", "notes Open", "paleygraph Open"]],
-        [{ on: true, open: 3, dry: 0, current: "analytical-engine", pool: 50000, rival: 50000 }, ["analytical-engine Open", "notes Open", "paleygraph Open"]],
-        [{ on: true, open: 0, dry: 3, current: "", pool: 0, rival: 0 }, ["analytical-engine Dry", "notes Dry", "paleygraph Dry"], true],
-        { on: true, open: 0, dry: 3, current: "", pool: 0, rival: 0 },
-        [{ on: true, open: 1, dry: 2, current: "analytical-engine", pool: 50000, rival: 50000 }, ["analytical-engine Open", "notes Dry", "paleygraph Dry"]],
-        [{ on: true, open: 3, dry: 0, current: "analytical-engine", pool: 50000, rival: 50000 }, ["analytical-engine Open", "notes Open", "paleygraph Open"]],
+        [{ on: true, open: 4, dry: 0, current: "eliza", pool: 120000, rival: 120000, hold: "NotHeld", traces: true, beat: 120 }, ["eliza Open", "analytical-engine Open", "notes Open", "paleygraph Open"]],
+        [{ on: true, open: 3, dry: 0, current: "analytical-engine", pool: 50000, rival: 50000, hold: "NotHeld", traces: true, beat: 180 }, ["analytical-engine Open", "notes Open", "paleygraph Open"]],
+        [{ on: true, open: 0, dry: 3, current: "", pool: 0, rival: 0, hold: "NotHeld", traces: true, beat: 180 }, ["analytical-engine Dry", "notes Dry", "paleygraph Dry"], true],
+        { on: true, open: 0, dry: 3, current: "", pool: 0, rival: 0, hold: "NotHeld", traces: true, beat: 1980 },
+        [{ on: true, open: 1, dry: 2, current: "analytical-engine", pool: 50000, rival: 50000, hold: "NotHeld", traces: true, beat: 2040 }, ["analytical-engine Open", "notes Dry", "paleygraph Dry"]],
+        [{ on: true, open: 3, dry: 0, current: "analytical-engine", pool: 50000, rival: 50000, hold: "NotHeld", traces: true, beat: 3900 }, ["analytical-engine Open", "notes Open", "paleygraph Open"]],
         [["issue/12 Done proved with a pull request"], ["issue/4 Done proved with a pull request"], 2, ["Skipped issue #12: someone already has it", "Found issue #12 again: nobody has it now"]],
-        { on: false, open: 2, dry: 1, current: "", pool: 0, rival: 0 },
+        { on: false, open: 2, dry: 1, current: "", pool: 0, rival: 0, hold: "NotHeld", traces: true, beat: 3900 },
       ],
     ))
   }
@@ -965,7 +967,7 @@ it.effect('It is held without a GitHub or subscription account or when the agent
 
 const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
 const header = "Xk9fQ2pL7vB3nM8wR4tY6uH1jK5gD0sA"
-const signedInAs = "claude-oauth-Q7rT2mX9vL4kP8wN"
+const signedInAs = "sk-ant-oat01-Q7rT2mX9vL4kP8wN"
 const secrets = [secret, "hunter2", header, signedInAs, "/Users/ada", "id_ed25519"]
 const root = "/Sloperator/work/contributor/SlopDotCash/asi"
 const home = "/Sloperator/accounts/claude/claude-00000001"
@@ -996,14 +998,14 @@ const transcript = jsonl([
 const contribution = { project: "asi", repo: "SlopDotCash/asi", pull: 7, url: "https://github.com/SlopDotCash/asi/pull/7", node: "PR_kwDOSlop7", kind: "Contributor" as const, provider: "Claude", model: "claude-fable-5", account: "claude-00000001", checkout: root, startCommit: started, endCommit: ended, transcript, share: true }
 
 const exported = [
-  { format: "slop-session-v1", source: "client-file", client: "sloperator", detectedClient: "claude-code", clientVersion: "0.1.0", provider: "Claude", model: "claude-fable-5", repository: "SlopDotCash/asi", startCommit: started, endCommit: ended, startedAt: at(1), endedAt: at(9), cleaner: "slop-session-cleaner-1", licence: null, repoFilesKept: false, contentGuard: "capped", counts: { OUTSIDE_REPO: 1, SOURCE: 3, CREDENTIAL: 3, EMAIL: 1 }, rules: "https://slop.cash/protocol/private-trace-v4.md" },
+  { format: "slop-session-v1", source: "client-file", client: "sloperator", detectedClient: "claude-code", clientVersion: "0.1.0", provider: "Claude", model: "claude-fable-5", repository: "SlopDotCash/asi", startCommit: started, endCommit: ended, startedAt: at(1), endedAt: at(9), cleaner: "slop-session-cleaner-1", licence: "MIT", repoFilesKept: true, contentGuard: "capped", counts: { OUTSIDE_REPO: 1, SOURCE: 4, CREDENTIAL: 3, EMAIL: 1 }, rules: "https://slop.cash/protocol/private-trace-v4.md" },
   { t: at(1), kind: "user", text: "Fix #41: retry the planner when a tool call times out" },
   { t: at(2), kind: "assistant", text: "I will reproduce it in src/planner.ts first." },
   { t: at(2), kind: "assistant", text: "[REDACTED:OUTSIDE_REPO]" },
   { t: at(3), kind: "tool_call", tool: "Bash", args: { command: "cat .env && pnpm test" } },
   { t: at(4), kind: "tool_result", text: "[REDACTED:SOURCE]", tool: "Bash" },
   { t: at(6), kind: "tool_call", tool: "Edit", args: { file_path: "src/planner.ts", old_string: "[REDACTED:SOURCE]", new_string: "[REDACTED:SOURCE]" } },
-  { t: at(7), kind: "tool_result", text: "The file src/planner.ts has been updated successfully.", tool: "Edit" },
+  { t: at(7), kind: "tool_result", text: "[REDACTED:SOURCE]", tool: "Edit", path: "src/planner.ts" },
   { t: at(9), kind: "assistant", text: "Pushed with GITHUB_TOKEN=[REDACTED:CREDENTIAL], Authorization: [REDACTED:CREDENTIAL], signed in as [REDACTED:CREDENTIAL]; mail [REDACTED:EMAIL]" },
 ].map((record) => `${JSON.stringify(record)}\n`).join("")
 
@@ -1061,7 +1063,7 @@ it.effect('Approve on slop.cash, let the ten minutes pass, and store a waiting t
       [readable, page, asking, ranOut, afterRunningOut, until, granted, ended, interrupted, stored],
       [
         [[["asi", "SlopDotCash/asi", 200000, 40, 3], ["eliza", "elizaOS/eliza", 120000, 40, 3], ["analytical-engine", "analytical-engines/engine", 50000, 40, 3], ["notes", "ada-lovelace/notes", 5000, 40, 1], ["paleygraph", "SlopDotCash/paleygraph", 0, 40, 1]], [41, 57], 6],
-        "https://identity.slop.cash/v1/oauth/authorize?flow=flow-1", { link: "Asking", until: 0 }, "SlopSignInFailed", [{ link: "SignedOut", until: 0 }, ""],
+        "https://identity.slop.cash/v1/oauth/authorize?flow_id=flow_000000000000000000000001&state=000000000000000000000001", { link: "Asking", until: 0 }, "SlopSignInFailed", [{ link: "SignedOut", until: 0 }, ""],
         908, [{ link: "Granted", until: 908 }, true],
         [0, { link: "SignedOut", until: 0 }, "NotSignedIn", trace("Cleaned", true, true), true, []],
         [trace("Cleaned", true, true), true, 0, [{ project: "asi", pulls: [contribution.url], finalized: false, structure: undefined, doubling: undefined, leaked: false }]],
@@ -1078,13 +1080,13 @@ it.effect('A contribution\'s trace is cleaned into slop.cash\'s session format a
     try approved()
     const contributed = try Traces.capture(contribution)
     const maintained = try Traces.capture({ project: "ada-lovelace/notes", pull: 3, transcript, share: true })
-    try Traces.setShare(false)
+    try Contributor.configure({ traces: false })
     const optedOut = try Traces.capture({ ...contribution, pull: 8, url: "https://github.com/SlopDotCash/asi/pull/8" })
-    try Traces.setShare(true)
+    try Contributor.configure({ traces: true })
     try TestClock.adjust("600 seconds")
     const turnedOff = try Traces.capture({ ...contribution, pull: 11, url: "https://github.com/SlopDotCash/asi/pull/11" })
-    try Traces.setShare(false)
-    try Traces.setShare(true)
+    try Contributor.configure({ traces: false })
+    try Contributor.configure({ traces: true })
     const unlinked = try Traces.capture({ ...contribution, pull: 0, url: "" })
     const withheld = try Traces.capture({ ...contribution, pull: 9, url: "https://github.com/SlopDotCash/asi/pull/9" })
     try Traces.withhold(withheld)
@@ -1127,7 +1129,7 @@ it.effect('slop.cash refuses a trace and it stays on this Mac (spec/app/traces/i
     const seen = [try traceNow(tooLarge), try traceNow(wrongRepository), entries, again, sent(sim).map((run) => run.finalized), (try Traces.read(tooLarge)).includes(secret)]
     try Effect.try(() => assert.deepStrictEqual(
       seen,
-      [{ stage: "Refused", share: true, linked: true, scrubbed: true, sending: false, discarded: false }, { stage: "Refused", share: true, linked: true, scrubbed: true, sending: false, discarded: false }, ["invalid repository", "sizeBytes must be 1 to 16"], "NotWaiting", [false], false],
+      [{ stage: "Refused", share: true, linked: true, scrubbed: true, sending: false, discarded: false }, { stage: "Refused", share: true, linked: true, scrubbed: true, sending: false, discarded: false }, ["Invalid repository", "sizeBytes must be 1-16"], "NotWaiting", [false], false],
     ))
   }
 })
@@ -1202,13 +1204,23 @@ it.effect('After a restart a sign-in left half-way is cleared, logs written befo
   provide before.layer {
     const world = try World
     try within(world.github, effect { try (try GitHubMachine).send({ type: "startSignIn" }) })
-    try edit((directory) => ({ ...directory, githubClient: "Iv1.kept", signing: "claude-00000001", pairing: { ...directory.pairing, github: { code: "WDJB-MJHT", url: "https://github.com/login/device" } } }))
+    try edit((directory) => ({ ...directory, signing: "claude-00000001", pairing: { ...directory.pairing, github: { code: "", url: `${githubCallbackOrigin}/api/github/authorize?flow=stale` } } }))
     try note("app", "x".repeat(5000))
     try sync(() => world.directory.flush())
   }
   try sync(() => {
     const stored = parsed(storage.getItem("directory") ?? "{}")
-    storage.setItem("directory", JSON.stringify({ ...(typeof stored === "object" ? stored : {}), needs: undefined, kept: undefined, notify: undefined, traces: [{ id: "old", project: "p", pull: 1, at: 1, bytes: 1, kind: "Maintainer", repo: "r", url: "", node: "", path: "", sha256: "", provider: "", model: "", why: "" }] }))
+    storage.setItem("directory", JSON.stringify({
+      ...(typeof stored === "object" ? stored : {}),
+      githubClient: "Iv1.old",
+      shareTraces: false,
+      contributor: undefined,
+      notify: false,
+      needs: [{ key: "legacy", area: "GitHub", text: "old" }],
+      kept: undefined,
+      github: [{ handle: "ada", name: "Ada", via: "Device" }],
+      traces: [{ id: "old", project: "p", pull: 1, at: 1, bytes: 1, kind: "Maintainer", repo: "r", url: "", node: "", path: "", sha256: "", provider: "", model: "", why: "" }],
+    }))
     storage.setItem("trace/old", JSON.stringify({ stage: "Cleaned", share: true, linked: true }))
     for (const key of ["pull/ada/engine/1", "pull/ada/engine/2", "pull/ada/engine-room/1", "ci/ada/engine/main"]) storage.setItem(key, "{}")
   })
@@ -1218,14 +1230,390 @@ it.effect('After a restart a sign-in left half-way is cleared, logs written befo
     const loop = fork run()
     try TestClock.adjust("1 second")
     try Fiber.interrupt(loop)
+    try told("Always on", "Notifications stay enabled")
     const directory = try listed()
     const signingIn = (try within(world.github, effect { return try (try GitHubMachine).get() })).signingIn
     const old = try within(try sync(() => world.trace("old")), effect { return try (try TraceMachine).get() })
     try promise(() => world.forget("pull/ada/engine"))
     const left = try sync(() => ["pull/ada/engine/1", "pull/ada/engine/2", "pull/ada/engine-room/1", "ci/ada/engine/main"].filter((key) => storage.getItem(key) !== null))
     try Effect.try(() => assert.deepStrictEqual(
-      [world.directory.unreadable, directory.githubClient, directory.pairing.github.code, directory.signing, signingIn, old, directory.traces.map((trace) => trace.id), directory.notify, directory.logs.app?.[0]?.text.length, left, storage.getItem("directory")?.includes("xxxx")],
-      [false, "Iv1.kept", "", "", false, { stage: "Cleaned", share: true, linked: true, scrubbed: true, sending: false, discarded: false }, ["old"], true, 2001, ["pull/ada/engine-room/1", "ci/ada/engine/main"], false],
+      [
+        world.directory.unreadable,
+        directory.pairing.github.url,
+        directory.signing,
+        signingIn,
+        old,
+        directory.traces.map((trace) => trace.id),
+        directory.github,
+        directory.contributor.traces,
+        directory.needs.map((need) => [need.key, need.area]),
+        after.sim.host.notified.some((notice) => notice.title === "Always on"),
+        directory.logs.app?.[0]?.text.length,
+        left,
+        storage.getItem("directory")?.includes("xxxx"),
+      ],
+      [
+        false,
+        "",
+        "",
+        false,
+        { stage: "Cleaned", share: true, linked: true, scrubbed: true, sending: false, discarded: false },
+        ["old"],
+        [{ handle: "ada", name: "Ada", via: "OAuth" }],
+        false,
+        [["traces/waiting", "Contributor"]],
+        true,
+        2001,
+        ["pull/ada/engine-room/1", "ci/ada/engine/main"],
+        false,
+      ],
+    ))
+  }
+})
+
+it.effect('Contributor runs end to end into eligible slop.cash session exports across Claude, Codex, Grok and Gemini, keeps OSI repo metadata with content guard on, scrubs PEMs in JSON, and keeps trace sharing synced (spec/app/contributor/index.md, "Story: Contribute where it pays most"; spec/app/traces/index.md, "Story: Store my traces in slop.cash"; spec/app/traces/index.md, "A trace is cleaned of secrets on this Mac before any of it leaves")', () => effect {
+  const { sim, layer } = funding()
+  provide layer {
+    try TestClock.adjust("10 seconds")
+    try GitHub.takeFromThisMac(me)
+    const claude = try Accounts.add("Claude")
+    const codex = try Accounts.add("ChatGPT")
+    const grok = try Accounts.add("Grok")
+    const gemini = try Accounts.add("Gemini")
+    try Contributor.setOn(true)
+    try queueTicks(3)
+    try approved()
+    const firstRun = sim.slop.runs[0]
+    const firstHeader = parsed((firstRun?.trace ?? "").split("\n")[0] ?? "") as Record<string, unknown>
+    const dir = "/Sloperator/work/contributor/SlopDotCash/asi"
+    const vendorOutcomes: unknown[] = []
+    for (const [provider, account, pullNumber] of [["ChatGPT", codex, 91], ["Grok", grok, 92], ["Gemini", gemini, 93]] as const) {
+      try Repo.checkOutBranch(me, dir, "main", `sloperator/vendor-${pullNumber}`)
+      const done = try runAgent({ log: "work", account, provider, model: "", prompt: "fix the failing test", cwd: dir })
+      const copy = sim.repos.copies.get(dir)
+      if (copy) copy.dirty = true
+      const after = try Repo.commitAll(me, dir, `Vendor ${provider}`)
+      const traceId = try Traces.capture({
+        project: "asi", repo: asi, pull: pullNumber, url: `https://github.com/${asi}/pull/${pullNumber}`, node: `PR_Vendor${pullNumber}`,
+        kind: "Contributor", provider, model: done.model, account: done.account, checkout: dir, startCommit: done.before, endCommit: after, transcript: done.transcript, share: true,
+      })
+      const run = sim.slop.runs.find((each) => each.pulls.includes(`https://github.com/${asi}/pull/${pullNumber}`))
+      const head = parsed((run?.trace ?? "").split("\n")[0] ?? "") as Record<string, unknown>
+      vendorOutcomes.push([provider, (try traceNow(traceId)).stage, run?.structure, run?.doubling, head.source, head.detectedClient, head.licence, head.repoFilesKept, head.contentGuard])
+    }
+    const pemJson = JSON.stringify({ key: "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----" })
+    const pemChecked = try sync(() => [leaks(pemJson).includes("private-key"), leaks(clean(pemJson)).length])
+    try Contributor.configure({ traces: false })
+    const sharedOff = [(try listed()).contributor.traces, (try queue()).traces]
+    try Contributor.configure({ traces: true })
+    const sharedOn = [(try listed()).contributor.traces, (try queue()).traces]
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        claude !== "",
+        [firstRun?.finalized, firstRun?.structure, firstRun?.doubling, firstRun?.model, firstHeader.source, firstHeader.detectedClient, firstHeader.licence, firstHeader.repoFilesKept, firstHeader.contentGuard],
+        vendorOutcomes,
+        pemChecked,
+        sharedOff,
+        sharedOn,
+      ],
+      [
+        true,
+        [true, "session_export", "eligible", "claude-sonnet-4-6", "client-file", "claude-code", "MIT", true, "on"],
+        [
+          ["ChatGPT", "Stored", "session_export", "eligible", "client-file", "codex", "MIT", true, "on"],
+          ["Grok", "Stored", "session_export", "eligible", "agent-written", null, "MIT", true, "on"],
+          ["Gemini", "Stored", "session_export", "eligible", "agent-written", null, "MIT", true, "on"],
+        ],
+        [true, 0],
+        [false, false],
+        [true, true],
+      ],
+    ))
+  }
+})
+
+it.effect('Maintainer blocks startup_failure and human CHANGES_REQUESTED, ignores bot reviews and drafts, runs outside code on Mac when allowed, retries GaveUp CI watches, and holds on ModelUnavailable (spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/pr.md, "Sloperator merges only what it approved, never on failing CI, and waits for CI unless told not to"; spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose"; spec/app/maintainer/index.md, "Story: See that it is running")', () => effect {
+  const { sim, repo, layer } = following([
+    { number: 1, title: "Broken workflow yaml", fixable: false },
+    { number: 2, title: "Human requested changes", reviews: [{ login: "charles-b", type: "User", state: "CHANGES_REQUESTED" }] },
+    { number: 3, title: "Bot requested changes", reviews: [{ login: "dependabot[bot]", type: "Bot", state: "CHANGES_REQUESTED" }] },
+    { number: 4, title: "Work in progress", draft: true },
+    { number: 5, title: "Outside fix on Mac", author: "charles-b", association: "CONTRIBUTOR", headRepo: "charles-b/engine", branch: "outside-mac", rounds: ["fix", "approve"] },
+  ], (found, world) => {
+    found.fixable = false
+    const broken = found.pulls.find((each) => each.number === 1)
+    if (broken?.pushes[0]) broken.pushes[0].fate = "startup_failure"
+    world.vendors.spends.Claude = { session: 2, long: 0 }
+  })
+  provide layer {
+    try begun()
+    try Maintainer.setRunsOutsideCode(id, true)
+    try Maintainer.setFixCi(id, true)
+    try Maintainer.watchBranch(id, "main")
+    try Maintainer.tick()
+    try later("65 seconds")
+    const startupSha = simPullOf(sim, 1)?.pushes[0]?.sha ?? ""
+    const startupChecks = try Repo.checksAt("ada-lovelace", id, startupSha)
+    const afterFirst = [
+      startupChecks,
+      (try Maintainer.pullNow(id, 1)).stage !== "Merged",
+      [(try Maintainer.pullNow(id, 2)).stage, (try Maintainer.pullNow(id, 2)).changesRequested, simPullOf(sim, 2)?.state],
+      [(try Maintainer.pullNow(id, 3)).stage, simPullOf(sim, 3)?.state],
+      (try Maintainer.pullNow(id, 4)).stage,
+      [(try Maintainer.pullNow(id, 5)).stage, simPullOf(sim, 5)?.state],
+    ]
+    try sync(() => { simPullOf(sim, 2)?.reviews.push({ login: "charles-b", type: "User", state: "APPROVED" }) })
+    try later("35 seconds")
+    const unblocked = [(try Maintainer.pullNow(id, 2)).stage, (try Maintainer.pullNow(id, 2)).changesRequested, simPullOf(sim, 2)?.state]
+    try sync(() => { repo.branches.main?.push({ sha: mint(sim.repos), at: 105, fate: "fail" }) })
+    try later("70 seconds")
+    try later("35 seconds")
+    try later("35 seconds")
+    const gaveUp = try Maintainer.watchNow(id, "main")
+    try sync(() => { repo.fixable = true })
+    try Maintainer.retryCi(id, "main")
+    const resetCi = try Maintainer.watchNow(id, "main")
+    try Maintainer.tick()
+    const retriedCi = try Maintainer.watchNow(id, "main")
+    try sync(() => {
+      sim.vendors.missingModels.add("ghost-model")
+      repo.pulls.push(simPull(sim.repos, { number: 6, title: "Missing model test" }, id))
+    })
+    try Maintainer.setAgent(id, "Claude", "", "ghost-model")
+    try later("35 seconds")
+    const heldModel = try running()
+    try Effect.try(() => assert.deepStrictEqual(
+      [afterFirst, unblocked, gaveUp, resetCi, retriedCi, heldModel],
+      [
+        ["Failing", true, ["Approved", true, "open"], ["Merged", "merged"], "Unseen", ["Merged", "merged"]],
+        ["Merged", false, "merged"],
+        { watching: true, health: "GaveUp", attempts: 3 },
+        { watching: true, health: "Red", attempts: 0 },
+        { watching: true, health: "Proposed", attempts: 1 },
+        "Held ModelUnavailable",
+      ],
+    ))
+  }
+})
+
+it.effect('Boat recovers persisted Busy boxes on restart, resizes undersized Idle boxes, steps down from refused XLarge, fails cleanly when full, and settles Moving resumes (spec/app/boat/index.md, "Story: Give each job a machine that fits it"; spec/app/boat/box.md, "Story: Run a job off my Mac")', () => effect {
+  const storage = try sync(() => memoryStorage())
+  const sim = try sync(() => simulation())
+  provide fresh(sim, storage) {
+    try Boat.signIn()
+    try Boat.ensureBox(id, 3)
+  }
+  provide fresh(sim, storage) {
+    const loop = fork run()
+    try TestClock.adjust("1 second")
+    try Fiber.interrupt(loop)
+    const recovered = [(try Boat.boxNow(id)).phase, (try Boat.boxNow(id)).size]
+    try Boat.ensureBox(id, 7)
+    const resized = [(try Boat.boxNow(id)).phase, (try Boat.boxNow(id)).size]
+    try Boat.releaseBox(id)
+    try Boat.stopBox(id)
+    try sync(() => { sim.boat.resumingTakes = 20_000 })
+    const resuming = fork Boat.ensureBox(id, 7)
+    try TestClock.adjust("30 seconds")
+    const resumedId = join resuming
+    const afterMoving = [(try Boat.boxNow(id)).phase, resumedId !== ""]
+    try Boat.releaseBox(id)
+    try Boat.stopBox(id)
+    try sync(() => { sim.boat.resumingTakes = 0 })
+    try Boat.ensureBox(id, 32)
+    const steppedDown = (try Boat.boxNow(id)).size
+    try sync(() => { sim.boat.full = true })
+    const whenFull = Boat.ensureBox("other/repo", 7) catch (error) => error._tag
+    try Effect.try(() => assert.deepStrictEqual(
+      [recovered, resized, afterMoving, steppedDown, whenFull],
+      [["Idle", "Small"], ["Busy", "Standard"], ["Busy", true], "Large", "NoBox"],
+    ))
+  }
+})
+
+it.effect('Accounts handles missing Gemini CLI without hanging, keeps full window when reset is 0, renews SignedIn accounts on signInAgain, enforces Claude loginExpiresAt, reads Grok monthly periods, and detects revoked Grok and Gemini seats (spec/app/accounts/index.md, "Story: See what is left on each account"; spec/app/accounts/index.md, "Story: Stay signed in")', () => effect {
+  const { sim, layer } = withFixer()
+  provide layer {
+    try sync(() => { sim.host.missing.add("gemini") })
+    const missingGemini = Accounts.add("Gemini") catch (error) => error._tag
+    try sync(() => { sim.host.missing.delete("gemini") })
+    const claude = try Accounts.add("Claude")
+    const grok = try Accounts.add("Grok")
+    const gemini = try Accounts.add("Gemini")
+    try sync(() => {
+      const seat = [...sim.vendors.seats.values()].find((each) => each.provider === "Claude")
+      if (seat) seat.loginExpiresAt = new Date(5400 * 1000).toISOString()
+      sim.vendors.grokPeriod = "monthly"
+    })
+    try Accounts.signInAgain(claude)
+    const renewedSignedIn = [(try Accounts.stateOf(claude)).login, (try Accounts.entryOf(claude)).ends]
+    try TestClock.adjust("1 minute")
+    try Accounts.readUsage(grok)
+    const grokMonthly = (try Accounts.stateOf(grok)).longDays
+    try Accounts.ranOut(gemini, "long", 0)
+    try TestClock.adjust("95 minutes")
+    try Accounts.tick()
+    const claudeExpired = (try Accounts.stateOf(claude)).login
+    try TestClock.adjust("3 days")
+    try Accounts.tick()
+    const geminiStillFull = [(try Accounts.stateOf(gemini)).long, (try Accounts.stateOf(gemini)).longReset]
+    try sync(() => {
+      revoke(sim.vendors, grok)
+      revoke(sim.vendors, gemini)
+    })
+    try TestClock.adjust("2 hours")
+    try Accounts.tick()
+    const revokedBoth = [(try Accounts.stateOf(grok)).login, (try Accounts.stateOf(gemini)).login]
+    try Effect.try(() => assert.deepStrictEqual(
+      [missingGemini, renewedSignedIn, grokMonthly, claudeExpired, geminiStillFull, revokedBoth],
+      ["NotInstalled", ["SignedIn", 5400], 30, "Lapsed", [100, 0], ["Lapsed", "Lapsed"]],
+    ))
+  }
+})
+
+it.effect('GitHub OAuth callback handles unconfigured service, access_denied and flow expiry, lapses revoked accounts on 401, and preserves handle order on re-sign-in (spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "Story: Switch the active GitHub account")', () => effect {
+  const { sim, layer } = simulated()
+  provide layer {
+    try GitHub.takeFromThisMac("ada-lovelace")
+    const addedFiber = fork GitHub.signIn()
+    try TestClock.adjust("4 seconds")
+    const added = join addedFiber
+    try sync(() => { sim.github.oauthConfigured = false })
+    const unconfigured = GitHub.signIn() catch (error) => error._tag
+    try sync(() => {
+      sim.github.oauthConfigured = true
+      sim.github.nextOAuthError = "access_denied"
+    })
+    const deniedFiber = fork effect { return GitHub.signIn() catch (error) => error._tag }
+    try TestClock.adjust("2 seconds")
+    const denied = join deniedFiber
+    try sync(() => { sim.github.approves = false })
+    const expiredFiber = fork effect { return GitHub.signIn() catch (error) => error._tag }
+    try TestClock.adjust("302 seconds")
+    const expired = join expiredFiber
+    try sync(() => {
+      sim.github.approves = true
+      revokeGitHub(sim.github, "ada-lovelace")
+    })
+    const status = GitHub.github("ada-lovelace", "GET", "/user") catch (error) => error._tag === "GitHubRefused" ? error.status : 0
+    const lapsedState = [try GitHub.usable("ada-lovelace"), (try gitHubNow()).lapsed]
+    try sync(() => { sim.github.arriving = ["ada-lovelace"] })
+    const reSign = fork GitHub.signIn()
+    try TestClock.adjust("4 seconds")
+    const back = join reSign
+    const restored = [back, try GitHub.usable("ada-lovelace"), (try gitHubNow()).lapsed, (try listed()).github.map((each) => each.handle)]
+    try Effect.try(() => assert.deepStrictEqual(
+      [added, unconfigured, denied, expired, status, lapsedState, restored],
+      ["grace-hopper", "SignInFailed", "SignInFailed", "SignInFailed", 401, [false, ["ada-lovelace"]], ["ada-lovelace", true, [], ["ada-lovelace", "grace-hopper"]]],
+    ))
+  }
+})
+
+it.effect('Contributor retries a refused proved item by pushing its own branch rather than HEAD, cleans secrets before posting to GitHub, and cancels Slop sign-in cleanly (spec/app/contributor/item.md, "A proved item whose submission is refused is tried again, then dropped with the reason kept"; spec/app/traces/index.md, "A trace is cleaned of secrets on this Mac before any of it leaves"; spec/app/slop/index.md, "Story: Sign in to slop.cash")', () => effect {
+  const { sim, layer } = funding()
+  provide layer {
+    try GitHub.takeFromThisMac(me)
+    try Accounts.add("Claude")
+    sim.scripts.unshift((prompt, cwd) => {
+      if (!prompt.includes("Work item: Issue #41 ")) return undefined
+      const copy = sim.repos.copies.get(cwd)
+      if (copy) copy.dirty = true
+      const body = `Fixed with token ${secret} and contact ada@example.com`
+      return `${body}\n\n${JSON.stringify({ proved: true, summary: body, evidence: `Change types: non-ui\nTest results: ok with ${secret}\nProof of change: passes` })}`
+    })
+    try Contributor.setOn(true)
+    try queueTicks(2)
+    try sync(() => sim.funded.refusing.set(asi, 0))
+    try queueTicks(1)
+    const dir = "/Sloperator/work/contributor/SlopDotCash/asi"
+    const gapSha = sim.repos.copies.get(dir)?.branches["sloperator/gap-index-evicts-newest"]?.head ?? ""
+    try sync(() => sim.funded.refusing.delete(asi))
+    try queueTicks(1)
+    const issueHead = sim.repos.copies.get(dir)?.head ?? ""
+    try TestClock.adjust("10 minutes")
+    try queueTicks(1)
+    const gapPull = sim.repos.repos.get(asi)?.pulls.find((each) => each.branch === "sloperator/gap-index-evicts-newest")
+    const issueBody = sim.funded.bodies.get(`${asi}|${me}:sloperator/issue-41`) ?? ""
+    try sync(() => { sim.slop.approves = false })
+    const signing = fork Slop.signIn()
+    try TestClock.adjust("2 seconds")
+    try Slop.giveUp()
+    const ended = try exit(Fiber.join(signing))
+    const slopAfter = [Exit.isFailure(ended), try slopNow(), (try listed()).pairing.slop.url]
+    try Effect.try(() => assert.deepStrictEqual(
+      [gapSha !== "" && gapSha !== issueHead, gapPull?.pushes.at(-1)?.sha === gapSha, issueBody.includes(secret), issueBody.includes("ada@example.com"), issueBody.includes("[REDACTED:CREDENTIAL]"), slopAfter],
+      [true, true, false, false, true, [true, { link: "SignedOut", until: 0 }, ""]],
+    ))
+  }
+})
+
+it.effect('Simulation reports all seven CLIs with versions, validates URLs and file boundaries, and preserves secrets across simulatedHost reloads (spec/app/accounts/index.md, "Story: Stay signed in"; spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/boat/index.md, "Story: Connect boat.dev")', () => effect {
+  const sim = try sync(() => simulation())
+  const storage = try sync(() => memoryStorage())
+  provide fresh(sim, storage) {
+    const host = try Host
+    const all = try installed()
+    const foundAll = all.map((entry) => [entry.program, entry.path !== "", entry.version !== ""])
+    const badUrl = host.open("javascript:alert(1)") catch (error) => error._tag
+    const badDot = host.read("/Sloperator/./traces/a.txt") catch (error) => error._tag
+    const missingFile = host.request({ method: "PUT", url: "https://api.slop.cash/api/v1/trace-uploads/x", file: "/Sloperator/traces/missing.ndjson" }) catch (error) => error._tag
+    try host.keep("slop/bearer", "kept-across-hmr")
+    try Effect.try(() => assert.deepStrictEqual(
+      [foundAll, badUrl, badDot, missingFile],
+      [
+        [["claude", true, true], ["codex", true, true], ["grok", true, true], ["gemini", true, true], ["gh", true, true], ["git", true, true], ["boat", true, true]],
+        "HostFailed", "HostFailed", "HostFailed",
+      ],
+    ))
+  }
+  provide fresh(sim, storage) {
+    const recalled = try (try Host).recall("slop/bearer")
+    try Effect.try(() => assert.deepStrictEqual(recalled, "kept-across-hmr"))
+  }
+})
+
+it.effect('CLI checks treat an unconfigured git shim as missing, installCli installs missing CLIs with streamed progress and reports failures, and loop needs target Accounts and Contributor (spec/app/accounts/index.md, "Story: Stay signed in"; spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/boat/index.md, "Story: Connect boat.dev"; spec/app/traces/index.md, "Story: Store my traces in slop.cash")', () => effect {
+  const { sim, layer } = simulated()
+  provide layer {
+    sim.host.missing.add("claude")
+    sim.host.missing.add("codex")
+    sim.host.missing.add("boat")
+    sim.boat.installed = false
+    sim.host.installFails.add("codex")
+    sim.parts.unshift({
+      run: (command) => command.program === "git" && command.args[0] === "--version" ? ran("", 1, "xcode-select: note: No developer tools were found") : undefined,
+    })
+    const gitStub = try checkCli("git")
+    const missingClaude = try checkCli("claude")
+    const streamed: string[] = []
+    const claudeInstalled = try installCli("claude", (line) => { streamed.push(line) })
+    const boatInstalled = try installCli("boat")
+    const codexFailed = try installCli("codex")
+    try GitHub.takeFromThisMac("ada-lovelace")
+    try sync(() => revokeGitHub(sim.github, "ada-lovelace"))
+    try ignore(GitHub.github("ada-lovelace", "GET", "/user"))
+    try Traces.capture(contribution)
+    const loop = fork run()
+    try TestClock.adjust("1 second")
+    try Fiber.interrupt(loop)
+    const areas = (try listed()).needs.map((need) => [need.key, need.area])
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        gitStub,
+        missingClaude,
+        [claudeInstalled.ok, claudeInstalled.cli.path !== "", claudeInstalled.cli.version !== "", streamed.length > 0],
+        [boatInstalled.ok, boatInstalled.cli.path !== "", sim.boat.installed],
+        [codexFailed.ok, codexFailed.cli.path, codexFailed.error],
+        areas,
+      ],
+      [
+        { program: "git", path: "", version: "" },
+        { program: "claude", path: "", version: "" },
+        [true, true, true, true],
+        [true, true, true],
+        [false, "", "could not install codex"],
+        [["github/ada-lovelace", "Accounts"], ["traces/waiting", "Contributor"]],
+      ],
     ))
   }
 })

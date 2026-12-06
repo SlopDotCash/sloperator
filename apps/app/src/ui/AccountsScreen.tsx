@@ -1,26 +1,44 @@
-// spec/app/accounts/index.md, "Story: See what is left on each account"; spec/app/accounts/index.md, "Story: Stay signed in"; spec/app/accounts/roster.md, "Story: Switch the active account"; spec/app/accounts/roster.md, "Story: Keep working when an account runs out"
-import { Alert, Button, Checkbox, Dialog, DialogContent, DialogTitle, EmptyState, Input, Label, Spinner } from "@repo/ui";
+// spec/app/accounts/index.md, "Story: See what is left on each account"; spec/app/accounts/index.md, "Story: Stay signed in"; spec/app/accounts/roster.md, "Story: Switch the active account"; spec/app/accounts/roster.md, "Story: Keep working when an account runs out"; spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "Story: Switch the active GitHub account"; spec/app/boat/index.md, "Story: Connect boat.dev"; spec/app/boat/index.md, "Story: Give each job a machine that fits it"; spec/app/boat/box.md, "Story: Run a job off my Mac"
+import { Alert, Button, Checkbox, Dialog, DialogContent, DialogTitle, Input, Label, Spinner, cn } from "@repo/ui";
+import { Box, GitBranch, KeyRound } from "lucide-react";
 import { useState } from "react";
 import { useMachine as useAccount } from "../../gen/app__accounts.react.ts";
 import { type Account, full, hasSession, room } from "../../gen/app__accounts.ts";
 import { useMachine as useRoster } from "../../gen/app__accounts__roster.react.ts";
 import { readyOthers } from "../../gen/app__accounts__roster.ts";
+import { useMachine as useBoatLink } from "../../gen/app__boat.react.ts";
+import { type Size, memoryOf, milliDollarsPerHourOf } from "../../gen/app__boat.ts";
+import { useMachine as useBox } from "../../gen/app__boat__box.react.ts";
+import { type Phase, costCents, idleLimit } from "../../gen/app__boat__box.ts";
+import { useMachine as useGitHub } from "../../gen/app__github.react.ts";
 import * as Accounts from "../accounts.vibe";
-import type { AccountEntry, Provider } from "../world.ts";
+import * as Boat from "../boat.vibe";
+import { type Cli, type InstallResult, githubClis, opened } from "../engine.vibe";
+import * as GitHub from "../github.vibe";
+import type { AccountEntry, BoxEntry, Provider } from "../world.ts";
 import { Dot, Failed, Meter, Out, Row, Screen, type Tone } from "./bits.tsx";
-import { type Acting, installs, useAct, useDirectory, useSloperator } from "./here.ts";
+import { type Acting, type CliTools, dollars, lasting, longNamed, providerNames, resetting, useAct, useCliTools, useDirectory, useLocalGitHub, useSloperator } from "./here.ts";
 
-const named: Record<Provider, string> = { Claude: "Claude", ChatGPT: "ChatGPT", Grok: "Grok Build", Gemini: "Gemini" };
-
-function lasting(seconds: number): string {
-  const minutes = Math.max(1, Math.ceil(seconds / 60));
-  if (minutes >= 1440) return `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h`;
-  return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
-}
-
-const resetting = (used: number, reset: number, at: number) => (used > 0 && reset > at ? `resets in ${lasting(reset - at)}` : "");
-const longNamed = (days: number) => (days === 1 ? "Daily" : days === 7 ? "Weekly" : days >= 28 ? "Monthly" : `${days}-day`);
 const dayOf = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+const sizes: readonly Size[] = ["Small", "Standard", "Large", "XLarge"];
+const hourly = (size: Size) => `$${(milliDollarsPerHourOf(size) / 1000).toFixed(3)}/h`;
+
+const badgeTone: Record<Tone, string> = {
+  Ok: "border-ok/35 bg-ok/10 text-ok",
+  Warn: "border-warn/35 bg-warn/10 text-warn",
+  Bad: "border-destructive/35 bg-destructive/10 text-destructive",
+  Live: "border-info/35 bg-info/10 text-info",
+  Info: "border-info/35 bg-info/10 text-info",
+  Idle: "border-border-strong bg-surface-raised text-muted-foreground",
+};
+
+const boxPhases: Record<Phase, { tone: Tone; label: string }> = {
+  NoBox: { tone: "Idle", label: "Stopped" },
+  Starting: { tone: "Live", label: "Starting" },
+  Idle: { tone: "Ok", label: "Idle" },
+  Busy: { tone: "Live", label: "Busy" },
+  Stopping: { tone: "Warn", label: "Stopping" },
+};
 
 function standing(state: Account, active: boolean): { tone: Tone; label: string } {
   if (state.login === "Lapsed") return { tone: "Bad", label: "Sign-in lapsed" };
@@ -29,11 +47,242 @@ function standing(state: Account, active: boolean): { tone: Tone; label: string 
 }
 
 function nextReset(state: Account, at: number): string {
-  if (state.session >= full) return resetting(state.session, state.sessionReset, at);
-  return state.long >= full ? resetting(state.long, state.longReset, at) : "";
+  const resets: number[] = [];
+  if (state.session >= full && state.sessionReset > at) resets.push(state.sessionReset);
+  if (state.long >= full && state.longReset > at) resets.push(state.longReset);
+  if (resets.length === 0) return "";
+  return resetting(full, Math.max(...resets), at);
 }
 
-interface Shared {
+function CliStrip({
+  program,
+  tools,
+  emphasized = false,
+  onInstalled,
+}: {
+  program: Cli;
+  tools: CliTools;
+  emphasized?: boolean;
+  onInstalled?: (result: InstallResult) => void;
+}) {
+  const entry = tools.state[program];
+  const installed = entry.cli.path !== "";
+  const runInstall = async () => {
+    const result = await tools.install(program);
+    if (result.ok) onInstalled?.(result);
+  };
+
+  if (entry.phase === "installing") {
+    return (
+      <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-info/35 bg-info/10 px-3 py-2 text-xs">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <Spinner size="sm" label={`Installing ${program}`} />
+          <span className="shrink-0 font-mono font-semibold text-foreground">Installing {program}…</span>
+          {entry.line !== "" && <span className="min-w-0 truncate font-mono text-muted-foreground">{entry.line}</span>}
+        </div>
+        <Button variant="ghost" size="sm" onClick={() => tools.cancel(program)}>Cancel</Button>
+      </div>
+    );
+  }
+
+  if (!entry.checked || entry.phase === "checking") {
+    return (
+      <div className="flex items-center gap-2 rounded-md border border-border bg-surface-well/60 px-3 py-1.5 text-xs text-muted-foreground">
+        <Spinner size="sm" label={`Checking ${program}`} />
+        <span className="font-mono">{program}</span>
+        <span>Checking…</span>
+      </div>
+    );
+  }
+
+  if (installed) {
+    const detail = entry.cli.version !== "" ? `${entry.cli.version} · ${entry.cli.path}` : entry.cli.path;
+    return (
+      <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface-well/60 px-3 py-1.5 text-xs">
+        <Dot tone="Ok" label={`${program} installed`} />
+        <span className="shrink-0 font-mono font-semibold text-foreground">{program}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground select-all">{detail}</span>
+        {entry.output !== "" && <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 text-xs font-semibold", badgeTone.Ok)}>Installed</span>}
+      </div>
+    );
+  }
+
+  const waitingForAppleDialog = entry.phase === "installed" && entry.output !== "";
+  return (
+    <div
+      role={entry.phase === "failed" ? "alert" : "status"}
+      className={cn(
+        "flex flex-col gap-1.5 rounded-md border px-3 py-2 text-xs",
+        entry.phase === "failed"
+          ? "border-destructive/45 bg-destructive/10"
+          : emphasized
+            ? "border-warn/60 bg-warn/10"
+            : "border-border bg-surface-well/60",
+      )}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Dot tone={entry.phase === "failed" ? "Bad" : "Warn"} label={`${program} not installed`} />
+          <span className="font-mono font-semibold text-foreground">{program}</span>
+          <span className="text-muted-foreground">{waitingForAppleDialog ? "Installer opened" : "Not installed"}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {waitingForAppleDialog && (
+            <Button variant="outline" size="sm" onClick={() => void tools.check(program)}>Check again</Button>
+          )}
+          <Button variant={emphasized || entry.phase === "failed" ? "primary" : "outline"} size="sm" onClick={() => void runInstall()}>
+            {entry.phase === "failed" ? `Retry install ${program}` : `Install ${program}`}
+          </Button>
+        </div>
+      </div>
+      {entry.error !== "" && <p className="font-mono wrap-break-word text-destructive">{entry.error}</p>}
+      {waitingForAppleDialog && <p className="text-muted-foreground">{entry.output}</p>}
+    </div>
+  );
+}
+
+function GitHubSection({
+  tools,
+  onRemove,
+}: {
+  tools: CliTools;
+  onRemove: (handle: string) => void;
+}) {
+  const { engine, world } = useSloperator();
+  const { state, can } = useGitHub(world.github);
+  const accounts = useDirectory((directory) => directory.github);
+  const pairing = useDirectory((directory) => directory.pairing.github);
+  const localGh = useLocalGitHub();
+  const acting = useAct();
+  const signing = useAct();
+  if (!state) return null;
+
+  const availableGh = localGh.handles.filter((handle) => !accounts.some((entry) => entry.handle === handle));
+
+  const startOAuth = async () => {
+    signing.clear();
+    await signing.act(GitHub.signIn());
+  };
+
+  const importFromGh = async (handle: string) => {
+    signing.clear();
+    const done = await signing.act(GitHub.takeFromThisMac(handle));
+    if (done !== undefined) void localGh.refresh();
+  };
+
+  const cancelSignIn = async () => {
+    if (can({ type: "abandonSignIn" })) await acting.act(GitHub.abandonSignIn());
+    else if (signing.busy) signing.cancel();
+  };
+
+  return (
+    <section aria-label="GitHub" className="flex flex-col gap-3">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <GitBranch size={16} aria-hidden="true" className="text-primary" />
+          <h2 className="font-display text-base font-bold tracking-tight text-foreground">GitHub</h2>
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">{accounts.length}</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {availableGh.map((handle) => (
+            <Button
+              key={handle}
+              variant="outline"
+              size="sm"
+              disabled={signing.busy || acting.busy || !can({ type: "startSignIn" })}
+              onClick={() => void importFromGh(handle)}
+            >
+              Use {handle} from gh
+            </Button>
+          ))}
+          {tools.state.gh.cli.path !== "" && (
+            <Button variant="ghost" size="sm" disabled={localGh.checking} onClick={() => void localGh.refresh()}>
+              {localGh.checking ? "Checking gh…" : "Check gh"}
+            </Button>
+          )}
+          <Button
+            size="sm"
+            disabled={signing.busy || state.signingIn || !can({ type: "startSignIn" })}
+            onClick={() => void startOAuth()}
+          >
+            Sign in with GitHub
+          </Button>
+        </div>
+      </header>
+
+      <div className="grid gap-2 sm:grid-cols-2">
+        {githubClis.map((program) => (
+          <CliStrip
+            key={program}
+            program={program}
+            tools={tools}
+            onInstalled={program === "gh" ? () => { void localGh.refresh(); } : undefined}
+          />
+        ))}
+      </div>
+
+      {(state.signingIn || signing.busy) && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-info/35 bg-info/10 px-4 py-3 text-sm">
+          <div className="flex items-center gap-2.5">
+            <Spinner size="sm" label="Waiting for GitHub sign-in" />
+            <span className="text-foreground">
+              {pairing.url !== "" ? "Complete GitHub sign-in in your browser via app.slop.cash…" : "Starting GitHub sign-in via app.slop.cash…"}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            {pairing.url !== "" && (
+              <Button variant="outline" size="sm" onClick={() => { engine.runFork(opened(pairing.url)); }}>
+                Re-open browser
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" onClick={() => void cancelSignIn()}>Cancel</Button>
+          </div>
+        </div>
+      )}
+
+      <Failed tag={signing.failed || acting.failed} why={signing.failed ? signing.why : acting.why} />
+
+      {accounts.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
+          No GitHub account connected yet. Sign in with GitHub via app.slop.cash or import an account from <span className="font-mono">gh</span>.
+        </p>
+      ) : (
+        <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+          {accounts.map(({ handle, name, via }) => {
+            const lapsed = state.lapsed.includes(handle);
+            const isActive = handle === state.active;
+            const tone: Tone = lapsed ? "Bad" : isActive ? "Ok" : "Idle";
+            const label = lapsed ? "Sign-in lapsed" : isActive ? "Active" : "Ready";
+            return (
+              <Row key={handle} className="px-4 py-3">
+                <Dot tone={tone} label={label} />
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate text-sm font-medium text-foreground">{handle}</span>
+                    <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
+                    <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 font-mono text-xs", badgeTone.Idle)}>{via === "Cli" ? "gh" : "OAuth"}</span>
+                  </div>
+                  {name !== "" && name !== handle && <span className="truncate text-xs text-muted-foreground">{name}</span>}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {lapsed && (
+                    <Button size="sm" disabled={acting.busy || signing.busy} onClick={() => void startOAuth()}>Sign in again</Button>
+                  )}
+                  {can({ type: "choose", handle }) && (
+                    <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(GitHub.choose(handle))}>Make active</Button>
+                  )}
+                  <Button variant="ghost" size="sm" disabled={acting.busy} aria-label={`Remove ${handle}`} onClick={() => onRemove(handle)}>Remove</Button>
+                </div>
+              </Row>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+interface ProviderShared {
   provider: Provider;
   at: number;
   acting: Acting;
@@ -45,10 +294,10 @@ interface Shared {
 function Waiting({ id, at }: { id: string; at: number }) {
   const { world } = useSloperator();
   const { state } = useAccount(world.account(id));
-  return state ? <span className="text-muted-foreground">{state.login === "Lapsed" ? "sign in again" : nextReset(state, at)}</span> : null;
+  return state ? <span className="font-mono text-xs text-muted-foreground tabular-nums">{state.login === "Lapsed" ? "sign in again" : nextReset(state, at)}</span> : null;
 }
 
-function Offer({ entry, provider, acting }: Shared & { entry: AccountEntry }) {
+function Offer({ entry, provider, acting }: ProviderShared & { entry: AccountEntry }) {
   const { world } = useSloperator();
   const { state } = useAccount(world.account(entry.id));
   const { can } = useRoster(world.roster(provider));
@@ -56,24 +305,28 @@ function Offer({ entry, provider, acting }: Shared & { entry: AccountEntry }) {
   return <Button size="sm" disabled={acting.busy} onClick={() => void acting.act(Accounts.choose(entry.id))}>Use {entry.label}</Button>;
 }
 
-function AccountRow({ entry, provider, at, acting, signingIn, onAgain, onRemove }: Shared & { entry: AccountEntry }) {
+function AccountRow({ entry, provider, at, acting, signingIn, onAgain, onRemove }: ProviderShared & { entry: AccountEntry }) {
   const { world } = useSloperator();
   const { state } = useAccount(world.account(entry.id));
   const roster = useRoster(world.roster(provider));
   if (!state || !roster.state) return null;
   const { tone, label } = standing(state, roster.state.active === entry.id);
+  const meta = [entry.plan, entry.ends > 0 ? `ends ${dayOf(entry.ends)}` : ""].filter((part) => part !== "").join(" · ");
   return (
-    <Row className="items-start">
+    <Row className="items-start px-4 py-3.5 transition-colors duration-fast ease-standard hover:bg-surface-raised/40">
       <span className="flex h-5 items-center"><Dot tone={tone} label={label} /></span>
-      <div className="flex w-56 shrink-0 flex-col">
-        <span className="truncate text-sm font-medium">{entry.label}</span>
-        <span className="truncate text-xs text-muted-foreground">{[entry.plan, label, entry.ends > 0 ? `ends ${dayOf(entry.ends)}` : ""].filter((part) => part !== "").join(" · ")}</span>
+      <div className="flex w-56 shrink-0 flex-col gap-1">
+        <div className="flex items-center gap-2">
+          <span className="truncate text-sm font-medium text-foreground">{entry.label}</span>
+          <span className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
+        </div>
+        {meta !== "" && <span className="truncate font-mono text-xs text-muted-foreground tabular-nums">{meta}</span>}
       </div>
-      <div className="flex min-w-0 flex-1 flex-col gap-1.5 pt-0.5">
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5 pt-0.5 font-mono tabular-nums">
         {hasSession(provider) && <Meter label="5-hour" used={state.session}>{resetting(state.session, state.sessionReset, at)}</Meter>}
         <Meter label={longNamed(state.long < 0 ? Accounts.vendors[provider].longDays : state.longDays)} used={state.long}>{resetting(state.long, state.longReset, at)}</Meter>
       </div>
-      <div className="flex shrink-0 gap-1">
+      <div className="flex shrink-0 items-center gap-1.5">
         {state.login === "Lapsed" && <Button size="sm" disabled={acting.busy || signingIn} onClick={() => onAgain(entry)}>Sign in again</Button>}
         {roster.can({ type: "choose", id: entry.id, spent: !room(state) }) && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Accounts.choose(entry.id))}>Make active</Button>}
         <Button variant="ghost" size="sm" disabled={acting.busy} aria-label={`Remove ${entry.label}`} onClick={() => onRemove(entry)}>Remove</Button>
@@ -82,40 +335,7 @@ function AccountRow({ entry, provider, at, acting, signingIn, onAgain, onRemove 
   );
 }
 
-function Roster({ entries, ...shared }: Shared & { entries: readonly AccountEntry[] }) {
-  const { provider, at, acting } = shared;
-  const { world } = useSloperator();
-  const { state, can } = useRoster(world.roster(provider));
-  if (!state) return null;
-  const auto = `auto-${provider}`;
-  const ran = entries.find((entry) => entry.id === state.active);
-  const another = readyOthers(state) > 0;
-  return (
-    <section aria-label={named[provider]} className="flex flex-col gap-2">
-      <header className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold">{named[provider]}</h2>
-        <div className="flex items-center gap-2">
-          <Checkbox id={auto} checked={state.auto} disabled={acting.busy} onCheckedChange={(on) => void acting.act(Accounts.setAuto(provider, on === true))} />
-          <Label htmlFor={auto} className="text-xs text-muted-foreground">Switch automatically</Label>
-        </div>
-      </header>
-      {state.asking && ran && (
-        <Alert variant={another ? "warn" : "destructive"} className="flex flex-wrap items-center gap-3">
-          <span className="font-medium">{ran.label} ran out.</span>
-          <span>{another ? "Another account is ready" : "Nothing left"}</span>
-          <Waiting id={ran.id} at={at} />
-          <span className="ml-auto flex gap-2">
-            {entries.map((entry) => <Offer key={entry.id} entry={entry} {...shared} />)}
-            {can({ type: "dismiss" }) && <Button variant="ghost" size="sm" disabled={acting.busy} onClick={() => void acting.act(Accounts.dismiss(provider))}>Wait</Button>}
-          </span>
-        </Alert>
-      )}
-      <ul>{entries.map((entry) => <AccountRow key={entry.id} entry={entry} {...shared} />)}</ul>
-    </section>
-  );
-}
-
-function SignInWaiting({ provider, signing }: { provider: Provider; signing: Acting }) {
+function SignInInline({ provider, label, onCancel }: { provider: Provider; label?: string; onCancel: () => void }) {
   const asked = useDirectory((directory) => directory.pairing.vendor);
   const answering = useAct();
   const [code, setCode] = useState("");
@@ -124,78 +344,414 @@ function SignInWaiting({ provider, signing }: { provider: Provider; signing: Act
     setCode("");
   };
   return (
-    <div className="flex flex-col gap-3 py-4 text-sm">
-      <div className="flex items-center gap-3">
-        <Spinner size="sm" label="Waiting for the sign-in" />
-        <span>Sign in to {named[provider]} in your browser</span>
+    <div className="flex flex-col gap-2.5 rounded-md border border-info/35 bg-info/10 p-3.5 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <Spinner size="sm" label="Waiting for the sign-in" />
+          <span className="font-medium text-foreground">
+            {label ? `Sign in to ${label} again in your browser` : `Sign in to ${providerNames[provider]} in your browser`}
+          </span>
+        </div>
+        <Button variant="ghost" size="sm" onClick={onCancel}>Cancel</Button>
       </div>
-      {asked.url !== "" && <Out href={asked.url} className="text-primary">Open the sign-in page</Out>}
+      {asked.url !== "" && <Out href={asked.url} className="self-start text-xs text-primary">Open the sign-in page</Out>}
+      {asked.code !== "" && <p role="status" className="rounded-md border border-border bg-surface-well px-3 py-2 font-mono text-xs text-foreground tabular-nums select-all">{asked.code}</p>}
       <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); void send(); }}>
-        <Input aria-label="Code from the sign-in page" placeholder={asked.code || "Code, if the page gives one"} value={code} onChange={(event) => setCode(event.target.value)} className="font-mono" />
-        <Button type="submit" variant="outline" disabled={answering.busy}>Send</Button>
+        <Input aria-label="Code from the sign-in page" placeholder="Code from the sign-in page, or leave blank to press Enter" value={code} onChange={(event) => setCode(event.target.value)} className="font-mono text-xs tabular-nums" />
+        <Button type="submit" variant="outline" size="sm" disabled={answering.busy}>Send</Button>
       </form>
       <Failed tag={answering.failed} why={answering.why} />
-      <Button variant="ghost" className="self-start" onClick={signing.cancel}>Cancel</Button>
     </div>
+  );
+}
+
+function ProviderCard({
+  provider,
+  entries,
+  at,
+  tools,
+  acting,
+  signing,
+  signingProvider,
+  signingAgain,
+  onStartSignIn,
+  onCancelSignIn,
+  onRemove,
+}: {
+  provider: Provider;
+  entries: readonly AccountEntry[];
+  at: number;
+  tools: CliTools;
+  acting: Acting;
+  signing: Acting;
+  signingProvider: Provider | undefined;
+  signingAgain: AccountEntry | undefined;
+  onStartSignIn: (provider: Provider, entry: AccountEntry | undefined) => Promise<void>;
+  onCancelSignIn: () => void;
+  onRemove: (entry: AccountEntry) => void;
+}) {
+  const { world } = useSloperator();
+  const { state, can } = useRoster(world.roster(provider));
+  const [confirmGemini, setConfirmGemini] = useState(false);
+  const [needsCli, setNeedsCli] = useState(false);
+  if (!state) return null;
+
+  const program = Accounts.vendors[provider].program;
+  const cliEntry = tools.state[program];
+  const isSigningHere = signing.busy && signingProvider === provider;
+  const auto = `auto-${provider}`;
+  const ran = entries.find((entry) => entry.id === state.active);
+  const another = readyOthers(state) > 0;
+
+  const beginAdd = async () => {
+    const found = await tools.check(program);
+    if (found.path === "") {
+      setNeedsCli(true);
+      return;
+    }
+    setNeedsCli(false);
+    if (provider === "Gemini" && !confirmGemini) {
+      setConfirmGemini(true);
+      return;
+    }
+    setConfirmGemini(false);
+    await onStartSignIn(provider, undefined);
+  };
+
+  const beginAgain = async (entry: AccountEntry) => {
+    const found = await tools.check(program);
+    if (found.path === "") {
+      setNeedsCli(true);
+      return;
+    }
+    setNeedsCli(false);
+    await onStartSignIn(provider, entry);
+  };
+
+  const shared: ProviderShared = {
+    provider,
+    at,
+    acting,
+    signingIn: signing.busy,
+    onAgain: (entry) => void beginAgain(entry),
+    onRemove,
+  };
+
+  return (
+    <div aria-label={providerNames[provider]} className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <h3 className="font-display text-sm font-bold tracking-tight text-foreground">{providerNames[provider]}</h3>
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">{entries.length}</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          {entries.length > 0 && (
+            <div className="flex items-center gap-2">
+              <Checkbox id={auto} checked={state.auto} disabled={acting.busy} onCheckedChange={(on) => void acting.act(Accounts.setAuto(provider, on === true))} />
+              <Label htmlFor={auto} className="text-xs text-muted-foreground">Switch automatically</Label>
+            </div>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={signing.busy || cliEntry.phase === "installing"}
+            onClick={() => void beginAdd()}
+          >
+            Add {providerNames[provider]} account
+          </Button>
+        </div>
+      </header>
+
+      <CliStrip
+        program={program}
+        tools={tools}
+        emphasized={needsCli}
+        onInstalled={() => { setNeedsCli(false); }}
+      />
+
+      {confirmGemini && (
+        <Alert variant="warn" className="flex flex-col gap-2.5">
+          <p className="text-xs">
+            Google terms restrict third-party use of Gemini consumer OAuth and have resulted in account suspensions, including paid Ultra plans. Sloperator runs only the unmodified Gemini CLI in an isolated directory.
+          </p>
+          <div className="flex items-center gap-2">
+            <Button size="sm" disabled={signing.busy} onClick={() => { setConfirmGemini(false); void onStartSignIn("Gemini", undefined); }}>Continue with Gemini</Button>
+            <Button variant="ghost" size="sm" onClick={() => setConfirmGemini(false)}>Cancel</Button>
+          </div>
+        </Alert>
+      )}
+
+      {isSigningHere && (
+        <SignInInline provider={provider} label={signingAgain?.label} onCancel={onCancelSignIn} />
+      )}
+
+      {!signing.busy && signingProvider === provider && signing.failed !== "" && (
+        <Failed tag={signing.failed} why={signing.why} />
+      )}
+
+      {state.asking && ran && (
+        <Alert variant={another ? "warn" : "destructive"} className="flex flex-wrap items-center gap-3">
+          <span className="font-semibold">{ran.label} ran out.</span>
+          <span>{another ? "Another account is ready" : "Nothing left"}</span>
+          <Waiting id={ran.id} at={at} />
+          <span className="ml-auto flex flex-wrap gap-2">
+            {entries.map((entry) => <Offer key={entry.id} entry={entry} {...shared} />)}
+            <Button variant="outline" size="sm" disabled={acting.busy || signing.busy} onClick={() => void beginAdd()}>Add account</Button>
+            {can({ type: "dismiss" }) && <Button variant="ghost" size="sm" disabled={acting.busy} onClick={() => void acting.act(Accounts.dismiss(provider))}>Wait</Button>}
+          </span>
+        </Alert>
+      )}
+
+      {entries.length === 0 ? (
+        <p className="text-xs text-muted-foreground">No {providerNames[provider]} accounts added yet.</p>
+      ) : (
+        <ul className="-mx-4 -mb-4 divide-y divide-border overflow-hidden rounded-b-lg border-t border-border">
+          {entries.map((entry) => <AccountRow key={entry.id} entry={entry} {...shared} />)}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function BoxRow({ entry, acting }: { entry: BoxEntry; acting: Acting }) {
+  const { world } = useSloperator();
+  const { state, can } = useBox(world.box(entry.id));
+  if (!state) return null;
+  const { tone, label } = boxPhases[state.phase];
+  return (
+    <Row className="px-4 py-3">
+      <Dot tone={tone} label={label} />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="flex items-center gap-2">
+          <span className="truncate text-sm font-medium text-foreground">{entry.id}</span>
+          <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
+        </div>
+        <span className="truncate font-mono text-xs text-muted-foreground tabular-nums">
+          {[entry.name, `${state.size} ${memoryOf(state.size)} GB`, state.failedStart ? "last start failed" : ""].filter((part) => part !== "").join(" · ")}
+        </span>
+      </div>
+      {state.phase === "Idle" && (
+        <div className="flex flex-col items-end gap-1">
+          <span className="text-xs text-muted-foreground">Idle</span>
+          <div role="meter" aria-label="Idle time before it stops" aria-valuemin={0} aria-valuemax={idleLimit} aria-valuenow={Math.min(idleLimit, state.idleFor)} aria-valuetext={`idle ${lasting(state.idleFor)}`} title={`Idle ${lasting(state.idleFor)}`} className="h-1.5 w-20 shrink-0 overflow-hidden rounded-full bg-surface-raised">
+            <div className="h-full rounded-full bg-warn" style={{ width: `${Math.min(100, (state.idleFor / idleLimit) * 100)}%` }} />
+          </div>
+        </div>
+      )}
+      <div className="flex w-16 shrink-0 flex-col items-end">
+        <span className="text-xs text-muted-foreground">Up time</span>
+        <span aria-label="Up time" className="font-mono text-xs text-foreground tabular-nums">{lasting(state.upFor)}</span>
+      </div>
+      <div className="flex w-16 shrink-0 flex-col items-end">
+        <span className="text-xs text-muted-foreground">Est. cost</span>
+        <span aria-label="Cost so far" className="font-mono text-sm font-bold text-foreground tabular-nums">{dollars(costCents(state))}</span>
+      </div>
+      <span className="flex w-16 shrink-0 justify-end">
+        {can({ type: "stop" }) && (
+          <Button variant="outline" size="sm" disabled={acting.busy} aria-label={`Stop the box of ${entry.id}`} onClick={() => void acting.act(Boat.stopBox(entry.id))}>Stop</Button>
+        )}
+      </span>
+    </Row>
+  );
+}
+
+function BoatSection({ tools }: { tools: CliTools }) {
+  const { world } = useSloperator();
+  const { state, can } = useBoatLink(world.boat);
+  const boat = useDirectory((directory) => directory.boat);
+  const pairing = useDirectory((directory) => directory.pairing.boat);
+  const boxes = useDirectory((directory) => directory.boxes);
+  const acting = useAct();
+  const signing = useAct();
+  const [needsCli, setNeedsCli] = useState(false);
+  if (!state) return null;
+
+  const signedIn = state.link === "SignedIn";
+  const connect = async () => {
+    const found = await tools.check("boat");
+    if (found.path === "") {
+      setNeedsCli(true);
+      return;
+    }
+    setNeedsCli(false);
+    signing.clear();
+    await signing.act(Boat.signIn());
+  };
+
+  return (
+    <section aria-label="boat.dev" className="flex flex-col gap-3">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <Box size={16} aria-hidden="true" className="text-primary" />
+          <h2 className="font-display text-base font-bold tracking-tight text-foreground">boat.dev</h2>
+          {signedIn && (
+            <span className={cn("inline-flex items-center rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone.Ok)}>
+              {boat.who || "Connected"}
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {state.link === "SigningIn" && <Spinner size="sm" label="Waiting for the boat.dev sign-in" />}
+          {can({ type: "startSignIn" }) && (
+            <Button size="sm" disabled={signing.busy || tools.state.boat.phase === "installing"} onClick={() => void connect()}>Connect boat.dev</Button>
+          )}
+          {can({ type: "abandonSignIn" }) && (
+            <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Boat.abandonSignIn())}>Cancel</Button>
+          )}
+          {can({ type: "signOut" }) && (
+            <Button variant="ghost" size="sm" disabled={acting.busy} onClick={() => void acting.act(Boat.signOut())}>Sign out</Button>
+          )}
+        </div>
+      </header>
+
+      <CliStrip
+        program="boat"
+        tools={tools}
+        emphasized={needsCli || boat.missing}
+        onInstalled={() => {
+          setNeedsCli(false);
+          void acting.act(Boat.refresh());
+        }}
+      />
+
+      <Failed tag={signing.failed || acting.failed} why={signing.failed ? signing.why : acting.why} />
+
+      {state.link === "SigningIn" ? (
+        pairing.url !== "" ? (
+          <div className="flex flex-col items-start gap-2 rounded-lg border border-info/35 bg-info/10 px-4 py-3">
+            <span className="text-sm text-muted-foreground">Type this code on boat.dev</span>
+            {pairing.code !== "" && <code aria-label="Sign-in code" className="font-mono text-2xl font-bold tracking-widest text-foreground tabular-nums select-all">{pairing.code}</code>}
+            <Out href={pairing.url} className="text-sm text-primary">Open the sign-in page</Out>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
+            <Spinner size="sm" label="Starting boat.dev sign-in" />
+            <span>Starting boat.dev sign-in…</span>
+          </div>
+        )
+      ) : !signedIn ? (
+        <p className="rounded-lg border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
+          Optional: connect boat.dev to run repository builds, tests, and outside contributor code in isolated cloud containers instead of on this Mac.
+        </p>
+      ) : (
+        <div className="flex flex-col gap-3">
+          <ul aria-label="Machine sizes" className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            {sizes.map((size) => {
+              const refused = boat.refused.includes(size);
+              return (
+                <li key={size} aria-label={`${size}${refused ? ", not in your plan" : ""}`} className={cn("flex flex-col rounded-md border border-border bg-card px-3 py-2", refused && "opacity-50")}>
+                  <span className="text-xs text-muted-foreground">{size}</span>
+                  <span className="font-mono text-base font-bold text-foreground tabular-nums">{memoryOf(size)} GB</span>
+                  <span className={cn("font-mono text-xs text-muted-foreground tabular-nums", refused && "line-through")}>{hourly(size)}</span>
+                </li>
+              );
+            })}
+          </ul>
+          {boxes.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">
+              No boxes running. Projects configured to run in a container start a box on demand.
+            </p>
+          ) : (
+            <ul aria-label="Boxes" className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+              {boxes.map((entry) => <BoxRow key={entry.id} entry={entry} acting={acting} />)}
+            </ul>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 
 export function AccountsScreen() {
   const accounts = useDirectory((directory) => directory.accounts);
   const at = useDirectory((directory) => directory.at);
+  const tools = useCliTools();
   const acting = useAct();
   const signing = useAct();
-  const [adding, setAdding] = useState(false);
-  const [tried, setTried] = useState<Provider>("Claude");
-  const [again, setAgain] = useState<AccountEntry | undefined>(undefined);
-  const [removing, setRemoving] = useState<AccountEntry | undefined>(undefined);
+  const [signingProvider, setSigningProvider] = useState<Provider | undefined>(undefined);
+  const [signingAgain, setSigningAgain] = useState<AccountEntry | undefined>(undefined);
+  const [removingAccount, setRemovingAccount] = useState<AccountEntry | undefined>(undefined);
+  const [removingGitHub, setRemovingGitHub] = useState<string | undefined>(undefined);
 
-  const signIn = async (provider: Provider, entry: AccountEntry | undefined) => {
-    setTried(provider);
-    setAgain(entry);
-    setAdding(true);
+  const startProviderSignIn = async (provider: Provider, entry: AccountEntry | undefined) => {
+    signing.clear();
+    setSigningProvider(provider);
+    setSigningAgain(entry);
     const done = entry ? await signing.act(Accounts.signInAgain(entry.id)) : await signing.act(Accounts.add(provider));
-    if (done !== undefined) setAdding(false);
+    if (done !== undefined) {
+      setSigningProvider(undefined);
+      setSigningAgain(undefined);
+    }
   };
-  const close = (open: boolean) => {
-    if (open) return;
+
+  const cancelProviderSignIn = () => {
     signing.cancel();
-    setAdding(false);
-    setAgain(undefined);
+    signing.clear();
+    setSigningProvider(undefined);
+    setSigningAgain(undefined);
   };
-  const remove = async (entry: AccountEntry) => {
-    setRemoving(undefined);
+
+  const confirmRemoveAccount = async (entry: AccountEntry) => {
+    setRemovingAccount(undefined);
     await acting.act(Accounts.remove(entry.id));
   };
 
+  const confirmRemoveGitHub = async (handle: string) => {
+    setRemovingGitHub(undefined);
+    await acting.act(GitHub.remove(handle));
+  };
+
   return (
-    <Screen title="Accounts" actions={<Button onClick={() => { setAgain(undefined); setAdding(true); }}>Add account</Button>}>
-      {accounts.length === 0 ? <EmptyState title="Add your first account" /> : Accounts.providers.map((provider) => {
-        const entries = accounts.filter((entry) => entry.provider === provider);
-        return entries.length === 0 ? null : <Roster key={provider} entries={entries} provider={provider} at={at} acting={acting} signingIn={signing.busy} onAgain={(entry) => void signIn(entry.provider, entry)} onRemove={setRemoving} />;
-      })}
-      <Failed tag={acting.failed} why={acting.why} />
-      <Dialog open={adding} onOpenChange={close}>
+    <Screen title="Accounts">
+      <GitHubSection tools={tools} onRemove={setRemovingGitHub} />
+
+      <section aria-label="LLM providers" className="flex flex-col gap-3">
+        <header className="flex items-center gap-2">
+          <KeyRound size={16} aria-hidden="true" className="text-primary" />
+          <h2 className="font-display text-base font-bold tracking-tight text-foreground">LLM providers</h2>
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">{accounts.length}</span>
+        </header>
+        <div className="flex flex-col gap-3">
+          {Accounts.providers.map((provider) => (
+            <ProviderCard
+              key={provider}
+              provider={provider}
+              entries={accounts.filter((entry) => entry.provider === provider)}
+              at={at}
+              tools={tools}
+              acting={acting}
+              signing={signing}
+              signingProvider={signingProvider}
+              signingAgain={signingAgain}
+              onStartSignIn={startProviderSignIn}
+              onCancelSignIn={cancelProviderSignIn}
+              onRemove={setRemovingAccount}
+            />
+          ))}
+        </div>
+        <Failed tag={acting.failed} why={acting.why} />
+      </section>
+
+      <BoatSection tools={tools} />
+
+      <Dialog open={removingAccount !== undefined} onOpenChange={(open) => { if (!open) setRemovingAccount(undefined); }}>
         <DialogContent>
-          <DialogTitle>{again ? `Sign in to ${again.label} again` : "Add an account"}</DialogTitle>
-          {signing.busy ? <SignInWaiting provider={tried} signing={signing} /> : again ? (
-            <Button className="my-2 self-start" onClick={() => void signIn(again.provider, again)}>Sign in again</Button>
-          ) : (
-            <div className="grid grid-cols-2 gap-2 py-2">
-              {Accounts.providers.map((provider) => <Button key={provider} variant="outline" onClick={() => void signIn(provider, undefined)}>{named[provider]}</Button>)}
-            </div>
-          )}
-          <Failed tag={signing.failed} why={signing.why} />
-          {signing.failed === "NotInstalled" && <code className="rounded-md bg-muted px-3 py-2 font-mono text-xs select-all">{installs[Accounts.vendors[tried].program]}</code>}
-        </DialogContent>
-      </Dialog>
-      <Dialog open={removing !== undefined} onOpenChange={(open) => { if (!open) setRemoving(undefined); }}>
-        <DialogContent>
-          <DialogTitle>Remove {removing?.label}?</DialogTitle>
+          <DialogTitle>Remove {removingAccount?.label}?</DialogTitle>
           <p className="text-sm text-muted-foreground">It is signed out on this Mac and its sign-in is deleted.</p>
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setRemoving(undefined)}>Keep</Button>
-            <Button variant="destructive" onClick={() => { if (removing) void remove(removing); }}>Remove</Button>
+            <Button variant="ghost" onClick={() => setRemovingAccount(undefined)}>Keep</Button>
+            <Button variant="destructive" onClick={() => { if (removingAccount) void confirmRemoveAccount(removingAccount); }}>Remove</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={removingGitHub !== undefined} onOpenChange={(open) => { if (!open) setRemovingGitHub(undefined); }}>
+        <DialogContent>
+          <DialogTitle>Remove {removingGitHub}?</DialogTitle>
+          <p className="text-sm text-muted-foreground">Its saved token is deleted from this Mac. Projects using it will pause until another account is signed in.</p>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setRemovingGitHub(undefined)}>Keep</Button>
+            <Button variant="destructive" onClick={() => { if (removingGitHub) void confirmRemoveGitHub(removingGitHub); }}>Remove</Button>
           </div>
         </DialogContent>
       </Dialog>

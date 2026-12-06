@@ -13,7 +13,7 @@ export type EmptyStateProps = Omit<ComponentProps<"div">, "title"> & {
 /** Stands where a list or view has nothing to show yet. */
 export function EmptyState({ title, icon, className, children, ...props }: EmptyStateProps) {
   return (
-    <div className={cn("flex flex-col items-center gap-4 p-8 text-center", className)} {...props}>
+    <div className={cn("flex min-h-36 flex-col items-center justify-center gap-4 rounded-md border border-dashed border-border-strong bg-card/50 p-8 text-center", className)} {...props}>
       {icon ? <div aria-hidden className="text-muted-foreground">{icon}</div> : null}
       <p className="text-sm font-medium text-muted-foreground">{title}</p>
       {children}

@@ -65,7 +65,7 @@ run's trace stays on the Mac.
 
 | Decision | Why the research supports it |
 |---|---|
-| **Tauri 2 thin shell, no Electron and no Node sidecar.** The engine (VibeLang on Effect) runs inside the Tauri webview with the React UI. The Rust side is a thin host exposing three commands: run a process (the vendor CLIs, `gh`, `git`, `boat`) with a given environment and streamed output; make an HTTP request without CORS; read and write files under the app's support directory. The window hides to the menu bar instead of closing, and background throttling is off, so loops keep running. | Vibestack names Tauri as a native shell and has no Electron support at all [V]. Electron 45 embeds Node 24.23 while the stack requires Node 26 [V], so Electron would have meant either breaking the rule or bundling a second runtime. A Node sidecar adds a 40 to 60 MB binary per architecture to bundle and sign, a second process to supervise, and an IPC protocol [V, Tauri's sidecar guide]. With the engine in the webview there is one engine and one state store, no Node runtime to ship, and the web demo exercises the real engine code. Vibestack's template already runs `.vibe` code in a browser (`apps/app/src/greeter.vibe`) [V]. |
+| **Tauri 2 thin shell, no Electron and no Node sidecar.** The engine (VibeLang on Effect) runs inside the Tauri webview with the React UI (macOS 14.0+ universal). The Rust side is a thin host exposing 16 scoped IPC commands across its boundaries: running allowlisted CLIs (`claude`, `codex`, `grok`, `gemini`, `gh`, `git`, `boat`) with a given environment, PTY support and streamed output; making allowlisted HTTPS requests without CORS; symlink-safe file I/O under the app's support directory; macOS Keychain storage; opening URLs; notifications; and updating the menu-bar tray. The window hides to the menu bar instead of closing, and background throttling is off, so loops keep running. | Vibestack names Tauri as a native shell and has no Electron support at all [V]. Electron 45 embeds Node 24.23 while the stack requires Node 26 [V], so Electron would have meant either breaking the rule or bundling a second runtime. A Node sidecar adds a 40 to 60 MB binary per architecture to bundle and sign, a second process to supervise, and an IPC protocol [V, Tauri's sidecar guide]. With the engine in the webview there is one engine and one state store, no Node runtime to ship, and the web demo exercises the real engine code. Vibestack's template already runs `.vibe` code in a browser (`apps/app/src/greeter.vibe`) [V]. |
 | **Each subscription account is isolated in its own CLI home directory and signed in by the vendor's own unmodified CLI, which also owns token refresh.** Sloperator never reads, stores or relays the credential. | The only shape Anthropic's and Google's published terms leave room for. Also the least fragile: refresh tokens rotate for Claude and Codex, and a second redeemer of a rotating token logs the first one out [V]. Anthropic's docs themselves recommend one `CLAUDE_CONFIG_DIR` per account [V]. |
 | **boat.dev through the `boat` CLI; Sloperator never holds a boat token.** | It is what vibestack-remote does today, proven over 9,423 lines of client code [V]. boat's OAuth refresh tokens rotate on every refresh and two parallel refreshes end the connection [V]; delegating to the CLI removes that failure and removes a credential from the app. |
 | **GitHub by device flow, with a fallback of importing from `gh auth token --user <login>`.** | Device flow needs no client secret and no redirect handler, which suits a webview app. `gh` 2.93 on this Mac supports `gh auth token --user` [V]. Both produce the same per-account record. |
@@ -348,9 +348,10 @@ secrets never meet another's.
 
 ### Cost
 
-Show before a job: the size and its price per hour. Show during and after: up
-time multiplied by the price, per project. `boat limits --json` gives the
-plan and what is left.
+Show before a job: the size and its price per hour. Show during and after:
+accrued compute uptime cost at each size's list price, per project (extra-start
+and saved-snapshot fees are excluded from this estimate; boat's invoice is the
+authority). `boat limits --json` gives the plan and what is left.
 
 ### Alternatives (list price for 4 vCPU / 8 GB, 2026-12-02)
 
@@ -542,11 +543,10 @@ What this costs, and must be verified:
 
 ### Shell features
 
-Tray icon, login item, notifications and single-instance are Tauri plugins
-(tray is core; autostart, notification, deep-link, single-instance) [U,
-not re-read today]. Auto-update is `tauri-plugin-updater` 2.14.1 with its own
-signing key pair, reading a JSON feed from GitHub Releases. `LSUIElement`
-hides the Dock icon for a menu-bar app.
+Tray icon (core) plus `tauri-plugin-single-instance` and
+`tauri-plugin-notification` are wired in `desktop/Cargo.toml` [V]. Autostart
+(login item), deep-link, `LSUIElement` (hiding the Dock icon), and
+`tauri-plugin-updater` are not yet added and remain planned desktop additions.
 
 ### Signing and notarisation
 
@@ -555,18 +555,17 @@ codesigning` shows a valid **Developer ID Application** identity (team
 `25877RY2EH`); Xcode 26.4.1; `notarytool` 1.1.1; macOS 26.2 arm64; cargo
 1.94.0; Node v26.13.0 installed under nvm (the shell default is v24.15.0);
 `~/.appstoreconnect/private_keys` holds one key file, validity unchecked.
+`desktop/tauri.conf.json` sets `minimumSystemVersion` to `14.0` [V].
 
-For CI, a `v*` tag builds on a macOS runner (`tauri build --target
-universal-apple-darwin`), signs with hardened runtime, notarises, staples,
-and uploads the dmg, the updater archive and its signature and feed to a
-GitHub Release. The secret names Tauri reads are, from general knowledge and
-not re-read today [U]: `APPLE_CERTIFICATE` (base64 `.p12`),
-`APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, and for notarisation
-`APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_PATH` (or `APPLE_ID`,
-`APPLE_PASSWORD`, `APPLE_TEAM_ID`); for the updater
-`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Verify
-with `xcrun stapler validate` and `spctl -a -vv -t open --context
-context:primary-signature` on the dmg.
+For CI, `.github/workflows/release.yml` [V] triggers on a `v*` tag on
+`macos-latest` (`pnpm desktop:build`, universal Apple silicon + Intel), signs
+with hardened runtime when `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`
+and `APPLE_SIGNING_IDENTITY` are set, notarises and staples with `APPLE_ID`,
+`APPLE_PASSWORD` and `APPLE_TEAM_ID` (API-key notarisation via `APPLE_API_KEY`
+and `tauri-plugin-updater` feed uploads are not wired yet), verifies with
+`codesign`, `xcrun stapler validate` and `spctl`, and uploads `Sloperator.dmg`
+and `Sloperator-<version>-universal.dmg` to the GitHub Release on
+`SlopDotCash/sloperator`.
 
 Until secrets exist: Apple silicon will not run unsigned code, so an ad-hoc
 signature is the minimum. A downloaded ad-hoc build is blocked by Gatekeeper;
@@ -578,9 +577,9 @@ build.
 The vibestack-remote wrapper on this Mac sends `pnpm` builds to a Linux box,
 which cannot build a dmg. Local packaging has to run on the Mac itself.
 
-The release repository is assumed to be `SlopDotCash/sloperator`; the local
-project has no remote yet. It must be public, or the updater needs a token
-inside the app.
+The release repository is `SlopDotCash/sloperator` (`origin/main` is
+configured) [V]. It must stay public for unauthenticated DMG downloads and any
+future updater feed.
 
 ## 10. Web deploy
 
@@ -597,7 +596,7 @@ APP_DOMAIN=app.slop.cash pnpm cli deploy --stage production --verify
 - Credentials: `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` (or `~/.alchemy/profiles.json`); Alchemy does not read Wrangler's OAuth token. Token scope as the alchemy skill describes: Workers Scripts Edit, Workers Routes Edit, R2 Storage Edit, Zone Read.
 - State: `Cloudflare.state()` needs Secrets Store Write and a one-time `pnpm exec alchemy state bootstrap --backend cloudflare`; otherwise R2 state with `R2_STATE_ACCESS_KEY_ID` and `R2_STATE_SECRET_ACCESS_KEY`.
 - The `slop.cash` zone is on slop.cash's Cloudflare account (its Pages project is named `eliza-computer`; its CI uses `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`). The deploying token must belong to that account.
-- The scaffold has no deploy workflow, only `check.yml`. One has to be written on the model of vibestack's `deploy-site.yml`: build once with Turbo, hand prebuilt output to Alchemy (`VIBESTACK_PREBUILT=1`), offline `pnpm test:deploy` on pull requests, deploy from `main` with `concurrency: { cancel-in-progress: false }`.
+- `.github/workflows/deploy.yml` [V] builds once with Turbo, hands prebuilt output to Alchemy (`VIBESTACK_PREBUILT=1`), and deploys to `app.slop.cash` from `main` with `concurrency: { cancel-in-progress: false }`. `.github/workflows/check.yml` runs offline checks on pull requests.
 - For consistency in slopdotcash: add the host to `PRODUCTION_DOMAINS` (`deploy/catalog.ts:45`), and to the browser-origin allow-lists only if the web build ever calls cookie or CORS-restricted routes. The simulated demo calls nothing.
 - A "Download Sloperator for macOS" page on slop.cash is a change in slopdotcash (target `develop`): the frontend-addresses rule in `spec/app/index.md`, `packages/frontend/src/app/extraRouteHead.ts`, a page under `packages/frontend/src/screens/public/terms/`, `apps/app/public/_redirects` and `_routes.json`, a link in `apps/app/src/App.tsx`, and the sitemap and route tests. The link is `https://github.com/SlopDotCash/sloperator/releases/latest/download/<name>.dmg`.
 
@@ -611,7 +610,7 @@ APP_DOMAIN=app.slop.cash pnpm cli deploy --stage production --verify
 | **Google** | [V] Gemini CLI `docs/resources/tos-privacy.md` and `faq.md`: reaching the services behind Gemini CLI through third-party software using its OAuth is a violation that may bring suspension. Antigravity's terms permit wrapping the unmodified harness and headless mode, and prohibit credentials in third-party software, raw model proxying and pooling. In February 2026 Google suspended accounts, paying Ultra subscribers included, that used Antigravity OAuth through OpenClaw. | Gemini is the provider most likely to cost someone an account. Run only the unmodified CLI in its own home; make no direct quota calls; say the risk on the add-account screen; consider shipping Gemini behind an explicit acknowledgement or API-key only. |
 | **OpenAI** | Terms of Use (2026-01-01): no sharing credentials or making the account available to others; no circumventing rate limits. `auth.json` is to be treated as a password. "Sign in with ChatGPT" is the sanctioned third-party path and expects several saved accounts with manual choice; it is not self-serve for paid or hosted apps. No report of bans for third-party harness use was found. | Official `codex login` per home; usage through app-server `account/rateLimits/read` rather than `backend-api`. |
 | **xAI / SpaceXSI** | X-Subscription terms (2026-10-27): no sharing credentials, no making the account available to others. Multiple accounts are not addressed. `GROK_HOME` and device auth are documented. | Official `grok login` per home; usage through `grok agent stdio`. |
-| **Rotating accounts to outrun limits** | No vendor permits it. OpenAI's terms forbid circumventing rate limits; Anthropic's limits assume ordinary individual use and its usage policy forbids multiple accounts to get around guardrails; an Anthropic engineer's reported statement that several Max accounts are fine is second-hand. Holding several accounts is allowed; automatic rotation whose purpose is to exceed limits is grey leaning risky. The earlier VibeCloud research recommended manual switching only. | The owner asked for automatic switching and the spec has it on by default. **The owner must accept this risk.** Mitigations: the switch is always shown and logged, never hidden; the accounts must be the same person's; no "never hit a limit" wording; no throwaway prompts to start or stagger windows; the setting can be turned off per provider. |
+| **Rotating accounts to outrun limits** | No vendor permits it. OpenAI's terms forbid circumventing rate limits; Anthropic's limits assume ordinary individual use and its usage policy forbids multiple accounts to get around guardrails; an Anthropic engineer's reported statement that several Max accounts are fine is second-hand. Holding several accounts is allowed; automatic rotation whose purpose is to exceed limits is grey leaning risky. The VibeCloud research (`vibecloud/spec/product/prd.md` and `claude-and-pool.md` / `agents-other-vendors.md`) forbids silent rotation for a hosted multi-tenant cloud platform ("asks first"). Sloperator is a local single-user Mac app running only the user's own subscriptions, which narrows exposure compared to a hosted service, but the per-account ToS risk remains. | The owner asked for automatic switching and the spec has it on by default. **The owner must accept this risk.** Mitigations: the switch is always shown, logged and notified, never hidden; the accounts must be the same person's; no "never hit a limit" wording; no throwaway prompts to start or stagger windows; the setting can be turned off per provider. |
 | **Subscription login inside a boat box** | Grey for every vendor when a third party hosts it; Anthropic allows hosting the unmodified binary where the end user signs in themselves. Copying a rotating OAuth file from the Mac to a box makes two holders of one refresh token. | See [open problems](#13-open-problems). |
 | **Prompt injection and untrusted code** | Exploited in the wild ([section 6](#6-auto-maintainer)). | Agent never holds merge rights; instructions from the base branch; guarded paths go to the person; outside code runs only in a container or with the person's leave. |
 | **Trace leaks** | Retention at slop.cash is permanent with no delete route; pattern cleaning can miss secrets. | Clean on the Mac with slop.cash's cleaner plus a second scan; the person can open the cleaned file; the option's label says "for good". |
@@ -673,7 +672,7 @@ APP_DOMAIN=app.slop.cash pnpm cli deploy --stage production --verify
 | boat sizing headroom | Container research (2 Dec): RAM at least 1.25x the need | boat research (6 Dec, installed build): `RAM x 0.9 >= need` | The newer build, which the spec matches. |
 | boat idle default | Container research: `idleMinutes` default 10 | boat research: TTL 30 minutes on this Mac; boat's own default 1 hour | Sloperator sets its own: stop after 600 idle seconds. |
 | boat pre-installed harnesses | Container research: eight, including Antigravity CLI | boat research: ten named, no Antigravity, no `gemini`, no `grok` | Both agree `grok` and `gemini` are absent, which is what matters. |
-| Where subscription tokens rest | Spec: "its tokens stay in the macOS Keychain" | Research: true for Claude, and for Codex with `keyring` set; Grok and Gemini keep 0600 files in the account's home | The research; the spec's sentence should say "in the provider's own store". |
+| Where subscription tokens rest | Earlier spec: "its tokens stay in the macOS Keychain" | Research: true for Claude, and for Codex with `keyring` set; Grok and Gemini keep 0600 files in the account's home | Reconciled: `spec/app/accounts/index.md` now says "in the provider's own store". |
 | Claude credential for boxes | boat and maintainer research suggest `claude setup-token` held in the Keychain and injected | Decision: Sloperator never stores or relays the credential | The decision; open problem 2. |
 
 ## 15. Sources

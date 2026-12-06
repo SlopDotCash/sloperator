@@ -2,8 +2,15 @@ import type { ComponentProps } from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "../lib/cn.ts";
 
-const alertVariants = cva("rounded-md border-l-4 bg-muted px-4 py-3 text-sm text-foreground", {
-  variants: { variant: { info: "border-info", ok: "border-ok", warn: "border-warn", destructive: "border-destructive" } },
+const alertVariants = cva("rounded-md border px-4 py-3 text-sm font-medium", {
+  variants: {
+    variant: {
+      info: "border-info/35 bg-info/10 text-info",
+      ok: "border-ok/35 bg-ok/10 text-ok",
+      warn: "border-warn/35 bg-warn/10 text-warn",
+      destructive: "border-destructive/40 bg-destructive/10 text-destructive",
+    },
+  },
   defaultVariants: { variant: "info" },
 });
 

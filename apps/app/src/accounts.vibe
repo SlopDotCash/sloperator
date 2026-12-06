@@ -1,11 +1,13 @@
 // spec/app/accounts/index.md, "Story: See what is left on each account"; spec/app/accounts/index.md, "Story: Stay signed in"; spec/app/accounts/roster.md, "Story: Switch the active account"; spec/app/accounts/roster.md, "Story: Keep working when an account runs out"
+import * as Semaphore from "effect/Semaphore"
 import * as One from "../gen/app__accounts.effect.vibe"
 import * as Many from "../gen/app__accounts__roster.effect.vibe"
+import * as Queue from "../gen/app__contributor.effect.vibe"
 import * as Project from "../gen/app__maintainer.effect.vibe"
-import { type Cli, World, edit, listed, note, parsed, seconds, within } from "./engine.vibe"
+import { type Cli, World, edit, listed, note, parsed, seconds, told, within } from "./engine.vibe"
 import { NoSuchAccount, SignInFailed } from "./github.vibe"
-import { type Command, Host, reasonOf } from "./host.vibe"
-import type { AccountEntry, Directory, Provider } from "./world.ts"
+import { type Command, Host, HostFailed, reasonOf } from "./host.vibe"
+import type { AccountEntry, Directory, Provider, World as WorldShape } from "./world.ts"
 import { nothingPaired } from "./world.ts"
 
 export error NotInstalled { program: string }
@@ -49,19 +51,48 @@ interface Seen {
   readonly ends: number
 }
 
+interface Here {
+  signing: boolean
+  readonly lastRead: Map<string, number>
+  readonly locks: Map<string, Semaphore.Semaphore>
+}
+
+const memory = new WeakMap<WorldShape, Here>()
+
+effect function here() {
+  const world = try World
+  return try sync(() => {
+    const found: Here = memory.get(world) ?? { signing: false, lastRead: new Map(), locks: new Map() }
+    memory.set(world, found)
+    return found
+  })
+}
+
+effect function locked<A, E, R>(id: string, work: A!E!R) {
+  const memo = try here()
+  const gate = try sync(() => {
+    const existing = memo.locks.get(id)
+    if (existing) return existing
+    const made = Semaphore.makeUnsafe(1)
+    memo.locks.set(id, made)
+    return made
+  })
+  return try gate.withPermit(work)
+}
+
 const log = "accounts"
 const keepAlive = 3600
-const sessionSeconds = 5 * 3600
 const daySeconds = 86400
-const readEvery = 5
+const readEverySeconds = 300
 const probeSeconds = 30
 const signInSeconds = 600
 const geminiSettings = { security: { auth: { selectedType: "oauth-personal" } } }
 const gone: Seen = { alive: false, label: "", plan: "", ends: 0 }
+const codexLoggedOut = /not logged in|logged out|not signed in|no credentials|sign in/i
 
-const inSeconds = (stamp: number) => Math.floor(stamp > 100_000_000_000 ? stamp / 1000 : stamp)
+const inSeconds = (stamp: number) => (Number.isFinite(stamp) && stamp > 0 ? Math.floor(stamp > 100_000_000_000 ? stamp / 1000 : stamp) : 0)
 const dated = (text: string) => { const stamp = Date.parse(text); return Number.isNaN(stamp) ? 0 : Math.floor(stamp / 1000) }
-const percent = (used: number) => Math.min(One.full, Math.max(One.unknown, Math.round(used)))
+const percent = (used: number) => (Number.isFinite(used) ? Math.min(One.full, Math.max(One.unknown, Math.round(used))) : One.unknown)
 const tightest = (account: One.Account) => Math.max(account.session, account.long, 0)
 
 export function homeOf(support: string, entry: Pick<AccountEntry, "id" | "provider">) {
@@ -91,15 +122,25 @@ effect function send(id: string, event: One.Event) {
 
 effect function tell(provider: Provider, event: Many.Event) {
   const world = try World
-  const told = try within(try sync(() => world.roster(provider)), effect { return try (try Many.Machine).send(event) })
-  const active = (try listed()).accounts.find((held) => held.id === told.state.active)?.label ?? ""
-  for (const said of told.out) {
-    if (said === "Switched") try note(log, `${provider}: switched to ${active}`, "Good")
-    else if (said === "Resumed") try note(log, `${provider}: ${active} is back`, "Good")
+  const result = try within(try sync(() => world.roster(provider)), effect { return try (try Many.Machine).send(event) })
+  const directory = try listed()
+  const active = directory.accounts.find((held) => held.id === result.state.active)?.label ?? ""
+  for (const said of result.out) {
+    if (said === "Switched") {
+      const line = `${provider}: switched to ${active}`
+      try note(log, line, "Good")
+      try told("Sloperator", line)
+      for (const project of directory.projects) {
+        const state = try within(try sync(() => world.project(project.id)), effect { return try (try Project.Machine).get() })
+        if (state.followed && state.provider === provider && state.account === "") try note(project.id, line, "Good")
+      }
+      const queue = try within(world.queue, effect { return try (try Queue.Machine).get() })
+      if (queue.on && directory.contributor.account === "") try note("contributor", line, "Good")
+    } else if (said === "Resumed") try note(log, `${provider}: ${active} is back`, "Good")
     else if (said === "AskedToSwitch") try note(log, `${provider}: ${active} ran out. Another account is ready`, "Bad")
     else try note(log, `${provider}: nothing left`, "Bad")
   }
-  return told
+  return result
 }
 
 type More = Pick<Command, "input" | "cwd" | "id" | "until" | "timeout" | "tty" | "mixed">
@@ -107,7 +148,7 @@ type More = Pick<Command, "input" | "cwd" | "id" | "until" | "timeout" | "tty" |
 export effect function cli(entry: Pick<AccountEntry, "id" | "provider">, args: readonly string[], more: More = {}, heard?: (line: string) => void) {
   const host = try Host
   const vendor = vendors[entry.provider]
-  return try host.run({ program: vendor.program, args, env: { [vendor.home]: homeOf(host.support, entry) }, ...more }, heard)
+  return try locked(entry.id, host.run({ program: vendor.program, args, env: { [vendor.home]: homeOf(host.support, entry) }, ...more }, heard))
 }
 
 effect function asked(entry: AccountEntry, args: readonly string[], methods: readonly string[]) {
@@ -152,8 +193,8 @@ export effect function settled(entry: AccountEntry) {
   return One.canElapse(state, now) ? try change(entry, { type: "elapse", at: now }) : state
 }
 
-const ahead = (used: number, reset: number, held: number, fallback: number, now: number) =>
-  used <= 0 || reset > now ? Math.max(0, Math.floor(reset)) : held > now ? held : fallback
+const keptReset = (used: number, reset: number, held: number, now: number) =>
+  used <= 0 ? 0 : Number.isFinite(reset) && reset > now ? Math.floor(reset) : held > now ? held : 0
 
 export effect function took(id: string, reading: Reading) {
   const entry = try entryOf(id)
@@ -163,13 +204,13 @@ export effect function took(id: string, reading: Reading) {
   const next = { ...state, ...reading }
   const session = One.hasSession(entry.provider) ? percent(next.session) : One.unknown
   const long = percent(next.long)
-  const longDays = Math.max(1, Math.round(next.longDays))
+  const longDays = Number.isFinite(next.longDays) ? Math.max(1, Math.round(next.longDays)) : vendors[entry.provider].longDays
   return try change(entry, {
     type: "readUsage",
     session,
-    sessionReset: ahead(session, next.sessionReset, state.sessionReset, now + sessionSeconds, now),
+    sessionReset: keptReset(session, next.sessionReset, state.sessionReset, now),
     long,
-    longReset: ahead(long, next.longReset, state.longReset, now + longDays * daySeconds, now),
+    longReset: keptReset(long, next.longReset, state.longReset, now),
     longDays,
   })
 }
@@ -204,13 +245,23 @@ effect function usage(entry: AccountEntry) {
 
 effect function who(entry: AccountEntry) {
   if (entry.provider === "Claude") {
-    const status = Schema.decodeUnknownOption(ClaudeStatus)(parsed((try cli(entry, ["auth", "status"], { timeout: probeSeconds })).out))
-    if (Option.isNone(status) || !status.value.loggedIn) return gone
+    const ran = try cli(entry, ["auth", "status"], { timeout: probeSeconds })
+    const status = Schema.decodeUnknownOption(ClaudeStatus)(parsed(ran.out))
+    if (Option.isNone(status)) {
+      if (ran.code !== 0) throw new HostFailed({ what: "claude auth status", why: ran.err.trim() || `exit ${ran.code}` })
+      return gone
+    }
+    if (!status.value.loggedIn) return gone
     const ends = status.value.loginExpiresAt
     return { alive: true, label: status.value.email ?? "", plan: status.value.subscriptionType ?? "", ends: typeof ends === "number" ? inSeconds(ends) : dated(ends ?? "") }
   }
   if (entry.provider === "ChatGPT") {
-    if ((try cli(entry, ["login", "status", "-c", keyring], { timeout: probeSeconds })).code !== 0) return gone
+    const ran = try cli(entry, ["login", "status", "-c", keyring], { timeout: probeSeconds })
+    if (ran.code !== 0) {
+      const text = `${ran.out}\n${ran.err}`.trim()
+      if (text === "" || codexLoggedOut.test(text)) return gone
+      throw new HostFailed({ what: "codex login status", why: text })
+    }
     const [account] = asked(entry, ["app-server", "-c", keyring], ["account/read"]) catch () => [undefined]
     const read = Option.getOrUndefined(Schema.decodeUnknownOption(CodexRead)(account))?.account
     return { alive: true, label: read?.email ?? "", plan: read?.planType ?? "", ends: 0 }
@@ -224,7 +275,10 @@ effect function who(entry: AccountEntry) {
     const plan = Option.getOrUndefined(Schema.decodeUnknownOption(GrokBilling)(billing))?.subscriptionTier ?? ""
     return { alive: true, label: emails.find((email) => email !== "") ?? "", plan, ends: 0 }
   }
-  const found = try host.read(`${homeOf(host.support, entry)}/.gemini/google_accounts.json`)
+  const home = homeOf(host.support, entry)
+  const creds = try host.read(`${home}/.gemini/oauth_creds.json`)
+  if (creds.trim() === "") return gone
+  const found = try host.read(`${home}/.gemini/google_accounts.json`)
   const active = Option.getOrUndefined(Schema.decodeUnknownOption(GeminiAccounts)(parsed(found)))?.active ?? ""
   return active === "" ? gone : { alive: true, label: active, plan: "", ends: 0 }
 }
@@ -261,27 +315,33 @@ effect function arrived(entry: AccountEntry) {
 effect function signedIn(entry: AccountEntry, again: boolean) {
   const host = try Host
   const world = try World
+  const memo = try here()
+  if (memo.signing) throw new SignInFailed({ why: "another account sign-in is already running" })
+  try sync(() => { memo.signing = true })
   const home = homeOf(host.support, entry)
-  if (entry.provider === "Gemini") {
-    if (again) {
-      try host.remove(`${home}/.gemini/google_accounts.json`)
-      try host.remove(`${home}/.gemini/oauth_creds.json`)
-    }
-    try host.write(`${home}/.gemini/settings.json`, JSON.stringify(geminiSettings))
-  }
-  const heard = (line: string) => {
-    const url = /https?:\/\/\S+/.exec(line)?.[0]
-    const now = world.directory.get().pairing.vendor
-    if (url !== undefined && now.url === "") world.directory.edit(paired({ url }))
-    else if (url === undefined && /code|paste|press|enter|select/i.test(line)) world.directory.edit(paired({ code: line.trim() }))
-  }
-  try edit((directory) => ({ ...paired(nothingPaired)(directory), signing: entry.id }))
   return try onExit(effect {
-    const seen = entry.provider === "Gemini" ? try.race [loggedIn(entry, heard), arrived(entry)] : try loggedIn(entry, heard)
+    if (entry.provider === "Gemini") {
+      if (again) {
+        try host.remove(`${home}/.gemini/google_accounts.json`)
+        try host.remove(`${home}/.gemini/oauth_creds.json`)
+      }
+      try host.write(`${home}/.gemini/settings.json`, JSON.stringify(geminiSettings))
+    }
+    const heard = (line: string) => {
+      const url = /https?:\/\/\S+/.exec(line)?.[0]
+      const now = world.directory.get().pairing.vendor
+      if (url !== undefined && now.url === "") world.directory.edit(paired({ url }))
+      else if (url === undefined && /code|paste|press|enter|select/i.test(line)) world.directory.edit(paired({ code: line.trim() }))
+    }
+    try edit((directory) => ({ ...paired(nothingPaired)(directory), signing: entry.id }))
+    const seen = entry.provider === "Gemini" ? try Effect.raceFirst(loggedIn(entry, heard), arrived(entry)) : try loggedIn(entry, heard)
     const now = try seconds()
     if (!seen.alive || (seen.ends > 0 && seen.ends <= now)) throw new SignInFailed({ why: `${vendors[entry.provider].program} did not say who signed in` })
     return { seen, expires: lapsesAt(seen, now) }
-  }, () => edit((directory) => ({ ...paired(nothingPaired)(directory), signing: "" })))
+  }, () => effect {
+    try sync(() => { memo.signing = false })
+    try edit((directory) => ({ ...paired(nothingPaired)(directory), signing: "" }))
+  })
 }
 
 export effect function answer(text: string) {
@@ -328,6 +388,11 @@ export effect function signInAgain(id: string) {
   const entry = try entryOf(id)
   const { seen, expires } = try signedIn(entry, true)
   try edit((directory) => ({ ...directory, accounts: directory.accounts.map((held) => held.id === id ? { ...held, label: seen.label || held.label, plan: seen.plan || held.plan, ends: seen.ends } : held) }))
+  const state = try stateOf(id)
+  if (state.login === "SignedIn") {
+    const nextExpires = Math.max(expires, state.expires + 1)
+    return try change(entry, { type: "renew", expires: nextExpires })
+  }
   return try change(entry, { type: "signIn", provider: entry.provider, expires })
 }
 
@@ -401,6 +466,7 @@ export effect function remove(id: string) {
 }
 
 effect function kept(entry: AccountEntry) {
+  const memo = try here()
   const now = try seconds()
   const state = try settled(entry)
   if (state.login !== "SignedIn") return
@@ -413,7 +479,11 @@ effect function kept(entry: AccountEntry) {
     }
     if (One.canRenew(state, lapsesAt(seen, now))) try change(entry, { type: "renew", expires: lapsesAt(seen, now) })
   }
-  if (Math.floor(now / 60) % readEvery === 0) try readUsage(entry.id)
+  const last = memo.lastRead.get(entry.id)
+  if (last === undefined || now - last >= readEverySeconds) {
+    try sync(() => { memo.lastRead.set(entry.id, now) })
+    try readUsage(entry.id)
+  }
 }
 
 export effect function tick() {

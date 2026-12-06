@@ -19,21 +19,22 @@ Why: [PRD, Maintainer](../../product/prd.md#maintainer).
 Sloperator offers only repositories where the active GitHub account may
 merge. A project starts unfollowed and stopped, with no model or
 instructions of its own and no branch watched: waiting for CI before it
-merges, not fixing CI, working on this Mac, never running an outsider's code
-here, and with its traces setting on. Following it changes nothing else.
+merges, not fixing CI, working on this Mac, and never running an outsider's
+code here. A maintainer run's trace always stays on this Mac, cleaned
+([Traces](../traces/index.md)). Following it changes nothing else.
 
 ```quint
 import index as A from "../accounts/index"
 
 type Phase = Stopped | Watching | Working | Held
-type Hold = NotHeld | NoAccount | OutOfUsage | NoGitHub | Offline
+type Hold = NotHeld | NoAccount | OutOfUsage | NoGitHub | Offline | ModelUnavailable
 type Project = { followed: bool, phase: Phase, hold: Hold, provider: A::Provider, account: str, model: str,
   prompt: str, waitForCi: bool, fixCi: bool, branches: Set[str], inBox: bool, runsOutsideCode: bool,
-  traces: bool, beat: int }
+  beat: int }
 
 pure val initial: Project = { followed: false, phase: Stopped, hold: NotHeld, provider: A::Claude, account: "",
   model: "", prompt: "", waitForCi: true, fixCi: false, branches: Set(), inBox: false, runsOutsideCode: false,
-  traces: true, beat: 0 }
+  beat: 0 }
 
 pure val modelValues = Set("", "opus", "sonnet")
 pure val accountValues = Set("", "a")
@@ -41,7 +42,7 @@ pure val promptValues = Set("", "Squash everything.")
 pure val branchValues = Set("main", "develop")
 pure val providerValues = Set(A::Claude, A::ChatGPT)
 pure val atValues = Set(5, 60, 300)
-pure val holdValues = Set(NotHeld, NoAccount, OutOfUsage)
+pure val holdValues = Set(NotHeld, NoAccount, OutOfUsage, ModelUnavailable)
 
 pure def canFollow(p: Project): bool = not(p.followed)
 pure def follow(p: Project): Project = { ...p, followed: true }
@@ -95,18 +96,6 @@ pure def unwatchBranch(p: Project, branch: str): Project = { ...p, branches: p.b
 pure def watches(p: Project, branch: str): bool = p.fixCi and p.branches.contains(branch)
 ```
 
-### Traces are kept in slop.cash until the person turns that off
-
-The setting says whether the project's traces may leave this Mac. slop.cash
-takes a trace only for a contribution's pull request
-([Traces](../traces/index.md)), so a maintainer's run stays on this Mac,
-cleaned, with the setting on or off, and the setting's label says so.
-
-```quint
-pure def canSetTraces(p: Project, on: bool): bool = p.followed and on != p.traces
-pure def setTraces(p: Project, on: bool): Project = { ...p, traces: on }
-```
-
 ### Unfollowing stops the project and forgets nothing on GitHub
 
 Its pull requests stay as they are; a turn that is running ends first.
@@ -145,9 +134,9 @@ pure def wrapUp(p: Project): Project = { ...p, phase: Watching }
 ### When it cannot work it is held, and says why
 
 No account signed in with the provider, every account out of usage, no
-GitHub account, or no network. A held project resumes by itself when the
-cause clears: when an account comes back, the work it was doing is taken up
-again.
+GitHub account, no network, or a model the plan no longer offers. A held
+project resumes by itself when the cause clears: when an account comes back,
+the work it was doing is taken up again.
 
 ```quint
 pure def canHoldFor(p: Project, hold: Hold): bool = (p.phase == Watching or p.phase == Working) and hold != NotHeld

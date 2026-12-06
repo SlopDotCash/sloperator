@@ -3370,9 +3370,12 @@ name = "sloperator"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "core-foundation",
+ "core-foundation-sys",
  "libc",
  "reqwest 0.12.28",
  "security-framework",
+ "security-framework-sys",
  "serde",
  "serde_json",
  "tauri",

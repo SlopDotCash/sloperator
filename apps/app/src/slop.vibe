@@ -4,6 +4,7 @@ import { Machine, canExpire, mayWrite } from "../gen/app__slop.effect.vibe"
 import { World, edit, parsed, seconds, within } from "./engine.vibe"
 import { Host, HostFailed, reasonOf } from "./host.vibe"
 import type { Ask } from "./host.vibe"
+import type { World as WorldShape } from "./world.ts"
 import { nothingPaired } from "./world.ts"
 
 export error SlopSignInFailed { why: string }
@@ -44,7 +45,8 @@ schema Problem { error?: string; message?: string }
 schema Cleared { project_id: string; project_url: string; repository: string }
 schema Discovery { projects: Cleared[] }
 schema Repository { id: string; integrationBranch?: string }
-schema Reward { kind: string; monthlyCapMinor?: string; monthlyCapDisplay?: string }
+schema CycleCap { cycleId: string; monthlyCapMinor: string }
+schema Reward { kind: string; monthlyCapMinor?: string; monthlyCapDisplay?: string; cycleCaps?: CycleCap[] }
 schema Asset { symbol: string; decimals: number }
 schema Listed { id: string; status: string; repositories: Repository[]; reward?: Reward; rewardAsset?: Asset }
 schema Vault { freeBalance: string | null }
@@ -68,15 +70,42 @@ const audience = "private-trace-api"
 const bearerName = "slop/bearer"
 const approvalSeconds = 300
 const json = { "content-type": "application/json", accept: "application/json", "user-agent": "sloperator" }
-const dollarAssets = ["USDC", "USDT", "DAI", "USD", "PYUSD", "USDS"]
+const dollarAssets = ["USDC", "USDG", "USDT", "DAI", "USD", "PYUSD", "USDS"]
 const contextLabels: ReadonlyArray<readonly [string, string]> = [
   ["approvedScope", "Scope"], ["contributionGuide", "Guide"], ["supportedTasks", "Tasks"], ["requiredTests", "Required tests"],
   ["reviewExpectations", "Review"], ["closurePolicy", "Closure"], ["maintainerNotes", "Notes"],
 ]
 
+const repoPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+const maxSafeDigits = String(Number.MAX_SAFE_INTEGER)
 const instant = (iso: string) => Math.floor(Date.parse(iso) / 1000)
-const units = (text: string | null | undefined) => (/^\d+$/.test(text ?? "") ? Number(text) : 0)
+const digitsOf = (text: string | null | undefined) => (/^\d+$/.test(text ?? "") ? (text ?? "0").replace(/^0+(?=\d)/, "") : "0")
+const compareDigits = (one: string, other: string) => (one.length !== other.length ? one.length - other.length : one < other ? -1 : one > other ? 1 : 0)
 const said = (value: unknown) => (typeof value === "string" ? value : Array.isArray(value) ? value.filter((each) => typeof each === "string").join(", ") : "")
+
+function addDigits(one: string, other: string) {
+  let carry = 0
+  let out = ""
+  for (let i = one.length - 1, j = other.length - 1; i >= 0 || j >= 0 || carry > 0; i--, j--) {
+    const sum = (i >= 0 ? one.charCodeAt(i) - 48 : 0) + (j >= 0 ? other.charCodeAt(j) - 48 : 0) + carry
+    out = `${sum % 10}${out}`
+    carry = Math.floor(sum / 10)
+  }
+  return out === "" ? "0" : out
+}
+
+interface Here { signing: Fiber.Fiber<unknown, unknown> | undefined }
+
+const memory = new WeakMap<WorldShape, Here>()
+
+effect function here() {
+  const world = try World
+  return try sync(() => {
+    const found: Here = memory.get(world) ?? { signing: undefined }
+    memory.set(world, found)
+    return found
+  })
+}
 
 function contextOf(project: unknown) {
   const contribution = Option.getOrElse(Option.flatMap(loose(project), (found) => loose(found.contribution)), (): Record<string, unknown> => ({}))
@@ -86,9 +115,16 @@ function contextOf(project: unknown) {
   }).join("\n")
 }
 
-function centsOf(reward: Reward, asset: Asset | undefined) {
+const monthOf = (at: number) => new Date(at * 1000).toISOString().slice(0, 7)
+const capOf = (reward: Reward, month: string) => digitsOf(reward.cycleCaps?.find((cap) => cap.cycleId === month)?.monthlyCapMinor ?? reward.monthlyCapMinor)
+
+function centsOf(raw: string, asset: Asset | undefined) {
   if (!asset || !dollarAssets.includes(asset.symbol.toUpperCase())) return 0
-  return Math.floor(units(reward.monthlyCapMinor) / 10 ** (asset.decimals - 2))
+  if (raw === "0") return 0
+  const text = asset.decimals >= 2
+    ? (raw.length > asset.decimals - 2 ? raw.slice(0, raw.length - (asset.decimals - 2)) : "0")
+    : `${raw}${"0".repeat(2 - asset.decimals)}`
+  return compareDigits(text, maxSafeDigits) >= 0 ? Number.MAX_SAFE_INTEGER : Number(text)
 }
 
 effect function send(event: Event) {
@@ -136,10 +172,14 @@ export effect function tick() {
 }
 
 export effect function giveUp() {
+  const memo = try here()
+  const work = memo.signing
+  if (work !== undefined) try Fiber.interrupt(work)
   if ((try held()).link === "Asking") try send({ type: "giveUp" })
+  try edit((directory) => ({ ...directory, pairing: { ...directory.pairing, slop: nothingPaired } }))
 }
 
-const passing = (error: unknown) => (error instanceof SlopRefused && (error.status === 429 || error.status >= 500)) || (error instanceof HostFailed && reasonOf(error) === "Offline")
+const passing = (error: unknown) => (error instanceof SlopRefused && (error.status === 429 || error.status >= 500)) || (error instanceof HostFailed && (reasonOf(error) === "Offline" || reasonOf(error) === "TimedOut"))
 
 effect function approved(started: Started) {
   const ends = instant(started.expiresAt)
@@ -159,38 +199,45 @@ effect function approved(started: Started) {
   }
 }
 
-export effect function signIn() {
+effect function signingIn() {
   const host = try Host
-  try tick()
-  try send({ type: "ask" })
-  return try onExit(effect {
-    const started = Schema.decodeUnknownOption(Started)(try slopAsk({ method: "POST", url: `${identity}/v1/oauth/start`, headers: json, body: JSON.stringify({ audience }) }))
-    if (Option.isNone(started)) throw new SlopSignInFailed({ why: "slop.cash gave no approval page" })
-    try edit((directory) => ({ ...directory, pairing: { ...directory.pairing, slop: { code: "", url: started.value.authorizationUrl } } }))
-    try host.open(started.value.authorizationUrl)
-    const assertion = try approved(started.value)
-    const session = Schema.decodeUnknownOption(Session)(try slopAsk({ method: "POST", url: `${slopApi}/api/v1/auth/session`, headers: { ...json, "x-slop-identity-assertion": assertion } }))
-    if (Option.isNone(session)) throw new SlopSignInFailed({ why: "slop.cash gave no session" })
-    const until = instant(session.value.expiresAt)
-    if (!(until > (try seconds()))) throw new SlopSignInFailed({ why: "the session had already ended" })
-    try host.keep(bearerName, session.value.token)
-    try send({ type: "grant", until })
-    return until
-  }, (exit) => effect {
-    try edit((directory) => ({ ...directory, pairing: { ...directory.pairing, slop: nothingPaired } }))
-    if (!Exit.isFailure(exit)) return
-    try ignore(giveUp())
-    try ignore(host.keep(bearerName, ""))
-  })
+  const started = Schema.decodeUnknownOption(Started)(try slopAsk({ method: "POST", url: `${identity}/v1/oauth/start`, headers: json, body: JSON.stringify({ audience }) }))
+  if (Option.isNone(started)) throw new SlopSignInFailed({ why: "slop.cash gave no approval page" })
+  try edit((directory) => ({ ...directory, pairing: { ...directory.pairing, slop: { code: "", url: started.value.authorizationUrl } } }))
+  try host.open(started.value.authorizationUrl)
+  const assertion = try approved(started.value)
+  const session = Schema.decodeUnknownOption(Session)(try slopAsk({ method: "POST", url: `${slopApi}/api/v1/auth/session`, headers: { ...json, "x-slop-identity-assertion": assertion } }))
+  if (Option.isNone(session)) throw new SlopSignInFailed({ why: "slop.cash gave no session" })
+  const until = instant(session.value.expiresAt)
+  if (!(until > (try seconds()))) throw new SlopSignInFailed({ why: "the session had already ended" })
+  try host.keep(bearerName, session.value.token)
+  try send({ type: "grant", until })
+  return until
 }
 
-effect function fundedBy(row: Cleared, listed: ReadonlyArray<Listed>, vaults: ReadonlyArray<Vaulted>) {
+export effect function signIn() {
+  const host = try Host
+  const memo = try here()
+  try tick()
+  try send({ type: "ask" })
+  const work = fork onExit(signingIn(), (exit) => effect {
+    try edit((directory) => ({ ...directory, pairing: { ...directory.pairing, slop: nothingPaired } }))
+    if (!Exit.isFailure(exit)) return
+    if ((try held()).link === "Asking") try ignore(send({ type: "giveUp" }))
+    try ignore(host.keep(bearerName, ""))
+  })
+  try sync(() => { memo.signing = work })
+  return try ensuring(Fiber.join(work), sync(() => { if (memo.signing === work) memo.signing = undefined }))
+}
+
+effect function fundedBy(row: Cleared, listed: ReadonlyArray<Listed>, vaults: ReadonlyArray<Vaulted>, month: string) {
+  if (!repoPattern.test(row.repository)) return []
   const found = listed.find((each) => each.id === row.project_id)
   const reward = found?.reward
   if (!found || found.status !== "active" || reward?.kind !== "monthly-pool") return []
-  const cap = units(reward.monthlyCapMinor)
-  const free = (vaults.find((each) => each.projectId === found.id)?.vaults ?? []).reduce((sum, vault) => sum + units(vault.freeBalance), 0)
-  if (cap <= 0 || free < cap) return []
+  const cap = capOf(reward, month)
+  const free = (vaults.find((each) => each.projectId === found.id)?.vaults ?? []).reduce((sum, vault) => addDigits(sum, digitsOf(vault.freeBalance)), "0")
+  if (cap === "0" || compareDigits(free, cap) < 0) return []
   const answer = read(`${slopSite}/api/v1/projects/${found.id}`, loose) catch effect (error) => {
     if (error instanceof SlopRefused && (error.status === 404 || error.status === 410)) return undefined
     throw error
@@ -198,12 +245,13 @@ effect function fundedBy(row: Cleared, listed: ReadonlyArray<Listed>, vaults: Re
   if (answer === undefined) return []
   const detail = Option.getOrElse(Schema.decodeUnknownOption(Detail)(answer), (): Detail => ({ project: found, skillsPublished: false }))
   if (!detail.skillsPublished || detail.project.status !== "active") return []
-  const manifest = read(`${row.project_url}skill-manifest.json`, Schema.decodeUnknownOption(Manifest)) catch (): Manifest => ({ revision: "" })
+  const manifestUrl = Effect.try(() => new URL("skill-manifest.json", row.project_url.endsWith("/") ? row.project_url : `${row.project_url}/`).toString()) catch () => `${slopSite}/projects/${found.id}/skill-manifest.json`
+  const manifest = read(manifestUrl, Schema.decodeUnknownOption(Manifest)) catch (): Manifest => ({ revision: "" })
   const project: Funded = {
     id: found.id,
     repository: row.repository,
     branch: found.repositories.find((each) => each.id === row.repository)?.integrationBranch ?? "",
-    pool: centsOf(reward, found.rewardAsset),
+    pool: centsOf(cap, found.rewardAsset),
     shown: reward.monthlyCapDisplay ?? "",
     context: contextOf(answer.project),
     revision: manifest.revision,
@@ -216,7 +264,8 @@ export effect function fundedProjects() {
   const everything = try read(`${slopSite}/api/v1/projects`, loose)
   const funding = try read(`${slopSite}/api/v1/pool-funding`, Schema.decodeUnknownOption(PoolFunding))
   const listed = (Array.isArray(everything.projects) ? everything.projects : []).flatMap((each: unknown) => Option.toArray(Schema.decodeUnknownOption(Listed)(each)))
-  const found = try forEach(cleared.projects, (row) => fundedBy(row, listed, funding.projects), { concurrency: 4 })
+  const month = monthOf(try seconds())
+  const found = try forEach(cleared.projects, (row) => fundedBy(row, listed, funding.projects, month), { concurrency: 4 })
   return found.flat().sort((one, other) => other.pool - one.pool || one.id.localeCompare(other.id))
 }
 

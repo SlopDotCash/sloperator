@@ -8,6 +8,7 @@ export * from "./components/EmptyState.tsx";
 export * from "./components/Input.tsx";
 export * from "./components/Label.tsx";
 export * from "./components/Progress.tsx";
+export * from "./components/Select.tsx";
 export * from "./components/Skeleton.tsx";
 export * from "./components/Spinner.tsx";
 export * from "./components/Textarea.tsx";

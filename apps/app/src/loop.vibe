@@ -3,6 +3,7 @@ import { Machine as AccountMachine } from "../gen/app__accounts.effect.vibe"
 import { Machine as RosterMachine } from "../gen/app__accounts__roster.effect.vibe"
 import { Machine as BoatMachine } from "../gen/app__boat.effect.vibe"
 import { Machine as QueueMachine } from "../gen/app__contributor.effect.vibe"
+import { shown as queueShown } from "../gen/app__contributor.ts"
 import { Machine as GitHubMachine } from "../gen/app__github.effect.vibe"
 import { Machine as ProjectMachine } from "../gen/app__maintainer.effect.vibe"
 import { type Hold, shown } from "../gen/app__maintainer.ts"
@@ -27,12 +28,15 @@ const accountsEvery = 12
 const tickLimit = Duration.minutes(5)
 const providers: readonly Provider[] = ["Claude", "ChatGPT", "Grok", "Gemini"]
 
-const whys: Partial<Record<Why, string>> = {
+const whys: Record<Why, string> = {
+  NoReason: "",
   OutOfAttempts: "it is out of fix attempts",
   Refused: "the review refused it",
   Guarded: "it changes guarded files",
   NeedsABox: "it needs a container",
   MergeRefused: "GitHub refused the merge",
+  NoVerdict: "its last review ended without a verdict",
+  CannotPush: "its fix could not be pushed to the pull request's branch",
 }
 
 const holds: Record<Hold, string> = {
@@ -41,6 +45,7 @@ const holds: Record<Hold, string> = {
   OutOfUsage: "every account is out of usage",
   NoGitHub: "its GitHub account is not signed in",
   Offline: "",
+  ModelUnavailable: "the chosen model is not available",
 }
 
 export interface Tray {
@@ -80,6 +85,10 @@ export effect function needsNow(): Need[]!!World {
     const account = try within(try sync(() => world.account(entry.id)), effect { return try (try AccountMachine).get() })
     if (account.login === "Lapsed") needs.push({ key: `lapsed/${entry.id}`, area: "Accounts", text: `${entry.label || entry.provider} needs signing in again` })
   }
+  const githubState = try within(world.github, effect { return try (try GitHubMachine).get() })
+  for (const handle of githubState.lapsed) {
+    needs.push({ key: `github/${handle}`, area: "Accounts", text: `${handle} needs signing in again` })
+  }
   for (const entry of directory.projects) {
     const project = try within(try sync(() => world.project(entry.id)), effect { return try (try ProjectMachine).get() })
     const seen = shown(project, directory.at)
@@ -87,7 +96,10 @@ export effect function needsNow(): Need[]!!World {
     if (seen === "ShownHeld" && holds[project.hold] !== "") needs.push({ key: `held/${entry.id}/${project.hold}`, area: "Maintainer", text: `${entry.id} is held: ${holds[project.hold]}` })
     for (const pull of entry.pulls) {
       const state = try within(try sync(() => world.pull(entry.id, pull.number)), effect { return try (try PrMachine).get() })
-      if (state.stage === "NeedsPerson") needs.push({ key: `pull/${entry.id}/${pull.number}`, area: "Maintainer", text: `${entry.id} #${pull.number} needs you: ${whys[state.why] ?? "it needs a decision"}` })
+      if (state.stage === "NeedsPerson") {
+        const reason = state.why === "NeedsABox" && state.guarded ? whys.Guarded : (whys[state.why] || "it needs a decision")
+        needs.push({ key: `pull/${entry.id}/${pull.number}`, area: "Maintainer", text: `${entry.id} #${pull.number} needs you: ${reason}` })
+      }
     }
     for (const branch of project.branches) {
       const watch = try within(try sync(() => world.ci(entry.id, branch)), effect { return try (try CiMachine).get() })
@@ -96,12 +108,13 @@ export effect function needsNow(): Need[]!!World {
   }
   const queue = try within(world.queue, effect { return try (try QueueMachine).get() })
   if (queue.on && directory.contributor.held !== "") needs.push({ key: `contributor/${directory.contributor.held}`, area: "Contributor", text: `Contributor is held: ${directory.contributor.held}` })
+  if (queueShown(queue, directory.at) === "ShownStalled") needs.push({ key: "contributor/stalled", area: "Contributor", text: "Contributor stalled" })
   let waiting = 0
   for (const entry of directory.traces) {
     const trace = try within(try sync(() => world.trace(entry.id)), effect { return try (try TraceMachine).get() })
     if (waitsForSignIn(trace)) waiting += 1
   }
-  if (waiting > 0) needs.push({ key: "traces/waiting", area: "Traces", text: `${waiting} ${waiting === 1 ? "trace waits" : "traces wait"} for your approval on slop.cash` })
+  if (waiting > 0) needs.push({ key: "traces/waiting", area: "Contributor", text: `${waiting} ${waiting === 1 ? "trace waits" : "traces wait"} for your approval on slop.cash` })
   return needs
 }
 
@@ -134,6 +147,8 @@ export effect function recovered() {
     const machine = try BoatMachine
     if ((try machine.get()).link === "SigningIn") try machine.send({ type: "abandonSignIn" })
   }))
+  try ignore(Boat.releaseAllBusy())
+  try ignore(Contributor.recoverSubmitted())
   const accounts = (try listed()).accounts
   if (world.directory.unreadable || accounts.length === 0) return
   const host = try Host

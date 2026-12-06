@@ -1,16 +1,17 @@
-import { cn } from "@repo/ui";
-import type { ComponentProps, ReactNode } from "react";
+import { Alert, Button, cn } from "@repo/ui";
+import { Component, type ComponentProps, type ReactNode } from "react";
 import { opened } from "../engine.vibe";
 import { useSloperator } from "./here.ts";
 
-export type Tone = "Ok" | "Warn" | "Bad" | "Idle" | "Live";
+export type Tone = "Ok" | "Warn" | "Bad" | "Idle" | "Live" | "Info";
 
 const toneClass: Record<Tone, string> = {
   Ok: "bg-ok",
   Warn: "bg-warn",
   Bad: "bg-destructive",
-  Idle: "bg-muted-foreground/40",
-  Live: "animate-pulse bg-primary",
+  Info: "bg-info",
+  Idle: "bg-faint",
+  Live: "animate-pulse bg-primary motion-reduce:animate-none",
 };
 
 export interface DotProps {
@@ -33,12 +34,23 @@ export function Meter({ label, used, children }: MeterProps) {
   const spent = Math.min(100, Math.max(0, used));
   return (
     <div className="flex items-center gap-3 text-xs text-muted-foreground">
-      <span className="w-12 shrink-0">{label}</span>
-      <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={known ? spent : undefined} aria-valuetext={known ? `${spent}% used` : "not read yet"} className="h-1.5 min-w-24 flex-1 overflow-hidden rounded-full bg-muted">
-        <div className={cn("h-full rounded-full", spent >= 100 ? "bg-destructive" : spent >= 80 ? "bg-warn" : "bg-primary")} style={{ width: `${known ? spent : 0}%` }} />
+      <span className="w-14 shrink-0 font-mono font-medium text-muted-foreground">{label}</span>
+      <div
+        role="meter"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={known ? spent : undefined}
+        aria-valuetext={known ? `${spent}% used` : "not read yet"}
+        className="h-2 min-w-24 flex-1 overflow-hidden rounded-full bg-surface-raised"
+      >
+        <div
+          className={cn("h-full rounded-full transition-all duration-fast ease-standard", spent >= 100 ? "bg-destructive" : spent >= 80 ? "bg-warn" : "bg-primary")}
+          style={{ width: `${known ? spent : 0}%` }}
+        />
       </div>
-      <span className="w-10 shrink-0 text-right text-foreground tabular-nums">{known ? `${spent}%` : "–"}</span>
-      {children ? <span className="w-28 shrink-0 text-right tabular-nums">{children}</span> : null}
+      <span className="w-10 shrink-0 text-right font-mono font-bold text-foreground tabular-nums">{known ? `${spent}%` : "–"}</span>
+      {children ? <span className="w-28 shrink-0 text-right font-mono tabular-nums">{children}</span> : null}
     </div>
   );
 }
@@ -51,9 +63,9 @@ export type ScreenProps = Omit<ComponentProps<"section">, "title"> & {
 export function Screen({ title, actions, className, children, ...props }: ScreenProps) {
   return (
     <section aria-label={title} className={cn("mx-auto flex w-full max-w-4xl flex-col gap-6 p-8", className)} {...props}>
-      <header className="flex h-9 items-center justify-between gap-4">
-        <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
-        <div className="flex items-center gap-2">{actions}</div>
+      <header className="flex min-h-10 flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-border pb-4">
+        <h1 className="font-display text-2xl leading-tight font-extrabold tracking-tight text-foreground uppercase">{title}</h1>
+        {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
       </header>
       {children}
     </section>
@@ -63,7 +75,15 @@ export function Screen({ title, actions, className, children, ...props }: Screen
 export type RowProps = ComponentProps<"li">;
 
 export function Row({ className, ...props }: RowProps) {
-  return <li className={cn("flex min-h-14 items-center gap-4 border-b border-border px-1 py-3 last:border-b-0", className)} {...props} />;
+  return (
+    <li
+      className={cn(
+        "flex min-h-14 items-center gap-4 border-b border-border px-2 py-3 transition-colors duration-fast ease-standard last:border-b-0 hover:bg-foreground/3",
+        className,
+      )}
+      {...props}
+    />
+  );
 }
 
 export type OutProps = Omit<ComponentProps<"a">, "href" | "target" | "rel"> & {
@@ -77,9 +97,16 @@ export function Out({ href, className, onClick, ...props }: OutProps) {
       href={href}
       target="_blank"
       rel="noreferrer"
-      className={cn("underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
+      className={cn(
+        "rounded-sm font-medium text-foreground underline decoration-primary decoration-2 underline-offset-4 transition-colors duration-fast ease-standard outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring",
+        className,
+      )}
       onClick={(event) => {
         onClick?.(event);
+        if (href === "") {
+          event.preventDefault();
+          return;
+        }
         if (simulated) return;
         event.preventDefault();
         engine.runFork(opened(href));
@@ -116,6 +143,11 @@ const failures: Record<string, string> = {
   NoSuchTrace: "That trace is gone",
   StaysOnThisMac: "That trace stays on this Mac",
   NotWaiting: "That trace is not waiting",
+  Held: "Held right now",
+  NotAnEvent: "That action could not be read",
+  NotAState: "Stored state could not be read",
+  Slow: "That step took too long and was stopped",
+  ModelUnavailable: "That model is not offered by this plan",
 };
 
 export interface FailedProps {
@@ -127,9 +159,49 @@ export function Failed({ tag, why = "" }: FailedProps) {
   if (tag === "") return null;
   const known = failures[tag];
   return (
-    <div role="alert" className="flex flex-col gap-1 text-sm text-destructive">
-      <p>{known ?? (why === "" ? "That did not work" : why)}</p>
-      {known !== undefined && why !== "" ? <p className="line-clamp-3 text-xs wrap-break-word text-muted-foreground">{why}</p> : null}
+    <div role="alert" className="flex flex-col gap-1 rounded-md border border-destructive/45 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+      <p className="font-semibold">{known ?? (why === "" ? "That did not work" : why)}</p>
+      {known !== undefined && why !== "" ? <p className="line-clamp-3 font-mono text-xs wrap-break-word text-muted-foreground">{why}</p> : null}
     </div>
   );
+}
+
+export interface BoundaryProps {
+  label?: string;
+  onRetry?: () => void;
+  children: ReactNode;
+}
+
+interface BoundaryState {
+  error: string;
+}
+
+export class Boundary extends Component<BoundaryProps, BoundaryState> {
+  state: BoundaryState = { error: "" };
+
+  static getDerivedStateFromError(error: unknown): BoundaryState {
+    return { error: error instanceof Error ? error.message : "Something went wrong" };
+  }
+
+  override render() {
+    if (this.state.error === "") return this.props.children;
+    return (
+      <Alert variant="destructive" className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          <span className="font-semibold">{this.props.label ?? "Could not load this view"}</span>
+          <span className="font-mono text-xs text-muted-foreground">{this.state.error}</span>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            this.setState({ error: "" });
+            this.props.onRetry?.();
+          }}
+        >
+          Try again
+        </Button>
+      </Alert>
+    );
+  }
 }

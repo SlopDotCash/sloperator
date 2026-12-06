@@ -15,7 +15,7 @@ import * as Trace from "../gen/app__traces.effect.vibe";
 
 const Provider = Schema.Literals(["Claude", "ChatGPT", "Grok", "Gemini"]);
 const AccountEntry = Schema.Struct({ id: Schema.String, provider: Provider, label: Schema.String, plan: Schema.String, ends: Schema.Number });
-const GitHubEntry = Schema.Struct({ handle: Schema.String, name: Schema.String, via: Schema.Literals(["Device", "Cli"]) });
+const GitHubEntry = Schema.Struct({ handle: Schema.String, name: Schema.String, via: Schema.Literals(["OAuth", "Cli"]) });
 const PullEntry = Schema.Struct({ number: Schema.Number, title: Schema.String, author: Schema.String, url: Schema.String, branch: Schema.String, sha: Schema.String, said: Schema.String });
 const ProjectEntry = Schema.Struct({ id: Schema.String, handle: Schema.String, base: Schema.String, pulls: Schema.Array(PullEntry), proposed: Schema.Record(Schema.String, Schema.String), doing: Schema.String });
 const ItemEntry = Schema.Struct({ id: Schema.String, title: Schema.String, url: Schema.String, kind: Schema.Literals(["Gap", "Issue", "Review", "Proof"]), number: Schema.Number, evidence: Schema.String, result: Schema.String, trace: Schema.String });
@@ -26,11 +26,10 @@ const BoatEntry = Schema.Struct({ who: Schema.String, missing: Schema.Boolean, r
 const TraceEntry = Schema.Struct({ id: Schema.String, project: Schema.String, pull: Schema.Number, at: Schema.Number, bytes: Schema.Number, kind: Schema.Literals(["Maintainer", "Contributor"]), repo: Schema.String, url: Schema.String, node: Schema.String, path: Schema.String, sha256: Schema.String, provider: Schema.String, model: Schema.String, why: Schema.String, retryAt: Schema.optionalKey(Schema.Number) });
 const LogLine = Schema.Struct({ at: Schema.Number, text: Schema.String, tone: Schema.Literals(["Plain", "Good", "Bad"]) });
 const Pairing = Schema.Struct({ code: Schema.String, url: Schema.String });
-const Need = Schema.Struct({ key: Schema.String, area: Schema.Literals(["Accounts", "GitHub", "Containers", "Maintainer", "Contributor", "Traces"]), text: Schema.String });
+const Need = Schema.Struct({ key: Schema.String, area: Schema.Literals(["Accounts", "Maintainer", "Contributor"]), text: Schema.String });
 const Directory = Schema.Struct({
   accounts: Schema.Array(AccountEntry),
   github: Schema.Array(GitHubEntry),
-  githubClient: Schema.String,
   pairing: Schema.Struct({ github: Pairing, slop: Pairing, vendor: Pairing, boat: Pairing }),
   signing: Schema.String,
   projects: Schema.Array(ProjectEntry),
@@ -39,9 +38,7 @@ const Directory = Schema.Struct({
   boxes: Schema.Array(BoxEntry),
   boat: BoatEntry,
   traces: Schema.Array(TraceEntry),
-  shareTraces: Schema.Boolean,
   needs: Schema.Array(Need),
-  notify: Schema.Boolean,
   kept: Schema.Record(Schema.String, Schema.String),
   logs: Schema.Record(Schema.String, Schema.Array(LogLine)),
   at: Schema.Number,
@@ -70,12 +67,12 @@ export const lineLimit = 2000;
 const linesWhenFull = 50;
 
 const emptyDirectory: Directory = {
-  accounts: [], github: [], githubClient: "", pairing: nothingPairedAnywhere, signing: "",
-  projects: [], funded: [], contributor: { account: "", model: "", prompt: "", boxed: false, traces: true, held: "", at: 0, next: 0 }, boxes: [], boat: { who: "", missing: false, refused: [] }, traces: [], shareTraces: true, needs: [], notify: true, kept: {}, logs: {}, at: 0,
+  accounts: [], github: [], pairing: nothingPairedAnywhere, signing: "",
+  projects: [], funded: [], contributor: { account: "", model: "", prompt: "", boxed: false, traces: true, held: "", at: 0, next: 0 }, boxes: [], boat: { who: "", missing: false, refused: [] }, traces: [], needs: [], kept: {}, logs: {}, at: 0,
 };
 
 const blankAccount: AccountEntry = { id: "", provider: "Claude", label: "", plan: "", ends: 0 };
-const blankGitHub: GitHubEntry = { handle: "", name: "", via: "Device" };
+const blankGitHub: GitHubEntry = { handle: "", name: "", via: "OAuth" };
 const blankPull: PullEntry = { number: 0, title: "", author: "", url: "", branch: "", sha: "", said: "" };
 const blankProject: ProjectEntry = { id: "", handle: "", base: "", pulls: [], proposed: {}, doing: "" };
 const blankItem: ItemEntry = { id: "", title: "", url: "", kind: "Issue", number: 0, evidence: "", result: "", trace: "" };
@@ -91,18 +88,25 @@ const each = (blank: object, found: unknown, more: (entry: Loose) => Loose = (en
 function filled(stored: unknown): unknown {
   if (!isLoose(stored)) return undefined;
   const whole = over(emptyDirectory, stored);
+  const contributor = over(emptyDirectory.contributor, whole.contributor);
+  if (stored.shareTraces === false && (!isLoose(stored.contributor) || !("traces" in stored.contributor))) {
+    contributor.traces = false;
+  }
   return {
-    ...whole,
+    accounts: each(blankAccount, whole.accounts),
+    github: each(blankGitHub, whole.github, (entry) => ({ ...entry, via: entry.via === "Cli" ? "Cli" : "OAuth" })),
     pairing: nothingPairedAnywhere,
     signing: "",
-    contributor: over(emptyDirectory.contributor, whole.contributor),
-    boat: over(emptyDirectory.boat, whole.boat),
-    accounts: each(blankAccount, whole.accounts),
-    github: each(blankGitHub, whole.github),
     projects: each(blankProject, whole.projects, (project) => ({ ...project, pulls: each(blankPull, project.pulls) })),
     funded: each(blankFunded, whole.funded, (funded) => ({ ...funded, items: each(blankItem, funded.items) })),
+    contributor,
     boxes: each(blankBox, whole.boxes),
+    boat: over(emptyDirectory.boat, whole.boat),
     traces: each(blankTrace, whole.traces),
+    needs: [],
+    kept: isLoose(whole.kept) ? whole.kept : {},
+    logs: isLoose(whole.logs) ? whole.logs : {},
+    at: typeof whole.at === "number" ? whole.at : 0,
   };
 }
 
@@ -133,10 +137,19 @@ export interface Shelf {
   flush(this: void): void;
 }
 
+function trySet(storage: Storage, key: string, value: string): boolean {
+  try {
+    storage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function shelfOver(storage: Storage): Shelf {
   const raw = storage.getItem(directoryKey) ?? "";
   const read = raw === "" ? Option.some(emptyDirectory) : decodeDirectory(filled(parsed(raw)));
-  if (Option.isNone(read) && storage.getItem(unreadableKey) === null) storage.setItem(unreadableKey, raw);
+  if (Option.isNone(read) && storage.getItem(unreadableKey) === null) trySet(storage, unreadableKey, raw);
   const saved = new Map<string, readonly LogLine[]>();
   for (const key of keysOf(storage)) {
     if (!key.startsWith(logPrefix)) continue;
@@ -147,9 +160,7 @@ function shelfOver(storage: Storage): Shelf {
   let held: Directory = { ...first, logs: { ...first.logs, ...Object.fromEntries(saved) } };
   let kept = held;
   const hearers = new Set<() => void>();
-  const put = (key: string, value: string): boolean => {
-    try { storage.setItem(key, value); return true; } catch { return false; }
-  };
+  const put = (key: string, value: string): boolean => trySet(storage, key, value);
   const putLogs = (): boolean => {
     for (const key of [...saved.keys()]) {
       if (key in held.logs) continue;
@@ -181,12 +192,13 @@ function shelfOver(storage: Storage): Shelf {
       if (next === held) return;
       held = next;
       if (changed(held)) {
-        if (!putDirectory()) {
+        let written = putDirectory();
+        if (!written) {
           shrunk();
           putLogs();
-          putDirectory();
+          written = putDirectory();
         }
-        kept = held;
+        if (written) kept = held;
       }
       for (const heard of hearers) heard();
     },
@@ -211,10 +223,10 @@ function flips(names: readonly string[]): Array<ReadonlySet<string>> {
   return all.toSorted((one, other) => one.size - other.size);
 }
 
-function fitted<S extends object>(parse: (found: unknown) => S | undefined, initial: S, raw: string): S | undefined {
+function fitted<S extends object>(parse: (found: unknown) => S | undefined, initial: S, raw: string, seed?: (loose: Loose) => Loose): S | undefined {
   const found = parsed(raw);
   if (found === undefined || parse(found) !== undefined) return undefined;
-  const loose = isLoose(found) ? found : {};
+  const loose = seed ? seed(isLoose(found) ? found : {}) : isLoose(found) ? found : {};
   const missing = Object.entries(initial).filter(([name, value]) => !(name in loose) && typeof value === "boolean").map(([name]) => name);
   for (const flipped of flips(missing)) {
     const next = parse(Object.fromEntries(Object.entries(initial).map(([name, value]) => [name, name in loose ? loose[name] : flipped.has(name) ? !value : value])));
@@ -222,6 +234,9 @@ function fitted<S extends object>(parse: (found: unknown) => S | undefined, init
   }
   return undefined;
 }
+
+const boatSizes: readonly Boat.Size[] = ["Small", "Standard", "Large", "XLarge"];
+const isBoatSize = (value: unknown): value is Boat.Size => typeof value === "string" && boatSizes.some((size) => size === value);
 
 export interface World {
   readonly directory: Shelf;
@@ -241,26 +256,51 @@ export interface World {
 }
 
 export function worldOver(storage: Storage): World {
+  const directory = shelfOver(storage);
   const store = KeyValueStore.layerStorage(() => storage);
   const cells = new Map<string, ManagedRuntime.ManagedRuntime<never, unknown>>();
-  const cell = <R, E, S extends object>(key: string, unit: Unit<R, E, S>): Cell<R> => {
+  const cell = <R, E, S extends object>(key: string, unit: Unit<R, E, S>, seed?: (loose: Loose) => Loose): Cell<R> => {
     const found = cells.get(key);
     if (found) return found as Cell<R>;
-    const fit = fitted(unit.parseState, unit.initial, storage.getItem(key) ?? "");
-    if (fit !== undefined) storage.setItem(key, JSON.stringify(fit));
+    const fit = fitted(unit.parseState, unit.initial, storage.getItem(key) ?? "", seed);
+    if (fit !== undefined) trySet(storage, key, JSON.stringify(fit));
     const made = ManagedRuntime.make(Layer.provide(unit.stored(key), store));
     cells.set(key, made);
     return made;
   };
+  const uniqueStrings = (values: readonly string[]): string[] => [...new Set(values.filter((value) => value !== ""))];
+  const githubSeed = (loose: Loose): Loose => {
+    const active = typeof loose.active === "string" ? loose.active : "";
+    const handles = Array.isArray(loose.handles) ? loose.handles : uniqueStrings([...directory.get().github.map((entry) => entry.handle), active]);
+    const held = typeof loose.held === "number" && Number.isSafeInteger(loose.held) ? loose.held : handles.length;
+    return { ...loose, handles, held: Math.max(held, active === "" ? 0 : 1), lapsed: Array.isArray(loose.lapsed) ? loose.lapsed : [] };
+  };
+  const rosterSeed = (provider: Provider) => (loose: Loose): Loose => {
+    const active = typeof loose.active === "string" ? loose.active : "";
+    const members = Array.isArray(loose.members) ? loose.members : uniqueStrings([...directory.get().accounts.filter((entry) => entry.provider === provider).map((entry) => entry.id), active]);
+    return { ...loose, members };
+  };
+  const boxSeed = (loose: Loose): Loose => {
+    if ("milliDollarSeconds" in loose) return loose;
+    const upFor = typeof loose.upFor === "number" && Number.isSafeInteger(loose.upFor) && loose.upFor >= 0 ? loose.upFor : 0;
+    const rate = isBoatSize(loose.size) ? Boat.milliDollarsPerHourOf(loose.size) : Boat.milliDollarsPerHourOf("Small");
+    return { ...loose, milliDollarSeconds: upFor * rate };
+  };
+  const queueSeed = (loose: Loose): Loose => ({
+    ...loose,
+    ...("hold" in loose ? {} : { hold: "NotHeld" }),
+    ...("traces" in loose ? {} : { traces: directory.get().contributor.traces }),
+    ...("beat" in loose ? {} : { beat: Math.max(0, directory.get().contributor.at) }),
+  });
   return {
-    directory: shelfOver(storage),
-    github: cell("github", GitHub),
+    directory,
+    github: cell("github", GitHub, githubSeed),
     boat: cell("boat", Boat),
-    queue: cell("queue", Queue),
+    queue: cell("queue", Queue, queueSeed),
     slop: cell("slop", Slop),
-    roster: (provider) => cell(`roster/${provider}`, Roster),
+    roster: (provider) => cell(`roster/${provider}`, Roster, rosterSeed(provider)),
     account: (id) => cell(`account/${id}`, Account),
-    box: (id) => cell(`box/${id}`, Box),
+    box: (id) => cell(`box/${id}`, Box, boxSeed),
     project: (id) => cell(`project/${id}`, Project),
     pull: (project, number) => cell(`pull/${project}/${number}`, Pr),
     ci: (project, branch) => cell(`ci/${project}/${branch}`, Ci),

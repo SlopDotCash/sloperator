@@ -1,5 +1,6 @@
 import type { ComponentProps } from "react";
 import { cva, type VariantProps } from "class-variance-authority";
+import { LoaderCircle } from "lucide-react";
 import { cn } from "../lib/cn.ts";
 
 const spinnerVariants = cva("animate-spin motion-reduce:animate-none", {
@@ -17,19 +18,13 @@ export type SpinnerProps = Omit<ComponentProps<"svg">, "children"> &
 export function Spinner({ size, label = "Loading", className, ...props }: SpinnerProps) {
   const hidden = props["aria-hidden"] === true || props["aria-hidden"] === "true";
   return (
-    <svg
+    <LoaderCircle
       role={hidden ? undefined : "status"}
       aria-label={hidden ? undefined : label}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="3"
-      strokeLinecap="round"
+      aria-hidden={hidden || undefined}
+      strokeWidth={2.25}
       className={cn(spinnerVariants({ size }), className)}
       {...props}
-    >
-      <circle cx="12" cy="12" r="9" className="opacity-25" />
-      <path d="M21 12a9 9 0 0 0-9-9" />
-    </svg>
+    />
   );
 }

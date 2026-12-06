@@ -1,5 +1,6 @@
 import type { ComponentProps } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
+import { X } from "lucide-react";
 import { cn, focusRing } from "../lib/cn.ts";
 
 export type DialogProps = ComponentProps<typeof DialogPrimitive.Root>;
@@ -24,17 +25,15 @@ export const DialogClose = DialogPrimitive.Close;
 export function DialogContent({ closeLabel = "Close", className, children, ...props }: DialogContentProps) {
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-foreground/50 dark:bg-background/70" />
+      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-surface-well/80 backdrop-blur-xs" />
       <DialogPrimitive.Content
         aria-describedby={undefined}
-        className={cn("fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md -translate-1/2 flex-col gap-4 overflow-y-auto rounded-lg border border-border bg-popover p-6 text-popover-foreground shadow-lg outline-none", className)}
+        className={cn("fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md -translate-1/2 flex-col gap-4 overflow-y-auto rounded-xl border border-border bg-background p-6 text-foreground outline-none", className)}
         {...props}
       >
         {children}
-        <DialogPrimitive.Close aria-label={closeLabel} className={cn(focusRing, "absolute top-2 right-2 inline-flex size-11 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground")}>
-          <svg aria-hidden viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="size-4">
-            <path d="m3 3 10 10M13 3 3 13" />
-          </svg>
+        <DialogPrimitive.Close aria-label={closeLabel} className={cn(focusRing, "absolute top-2 right-2 inline-flex size-11 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-fast ease-standard hover:bg-foreground/8 hover:text-foreground")}>
+          <X aria-hidden className="size-4" />
         </DialogPrimitive.Close>
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
@@ -43,5 +42,5 @@ export function DialogContent({ closeLabel = "Close", className, children, ...pr
 
 /** The dialog's heading and accessible name. */
 export function DialogTitle({ className, ...props }: DialogTitleProps) {
-  return <DialogPrimitive.Title className={cn("pr-10 text-base leading-none font-semibold", className)} {...props} />;
+  return <DialogPrimitive.Title className={cn("pr-10 font-display text-lg leading-tight font-extrabold tracking-tight", className)} {...props} />;
 }

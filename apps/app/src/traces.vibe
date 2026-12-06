@@ -12,7 +12,7 @@ import type { Checkout } from "./session.ts"
 import { measured } from "./sha256.ts"
 import type { Measured } from "./sha256.ts"
 import * as Slop from "./slop.vibe"
-import type { Provider, TraceEntry } from "./world.ts"
+import type { TraceEntry, World as WorldShape } from "./world.ts"
 
 export interface Run {
   readonly project: string
@@ -45,17 +45,22 @@ const terms = "private-trace-v4"
 export const mediaOf = (entry: Pick<TraceEntry, "path">) => (entry.path.endsWith(".ndjson") ? sessionContentType : "text/plain")
 const retrySeconds = 60
 const pullOf = (url: string) => Number(/\/pull\/(\d+)$/.exec(url)?.[1] ?? 0)
-const flying = new Set<string>()
+const skipBinary = /\.(?:png|jpe?g|gif|webp|ico|icns|pdf|zip|tar|gz|tgz|bz2|xz|7z|dmg|mp4|mov|webm|mp3|wav|wasm|sqlite|db|bin|exe|dylib|so|a|o|pyc|jar|class|ttf|otf|woff2?)$/i
+const flights = new WeakMap<WorldShape, Set<string>>()
+
+effect function flyingOf() {
+  const world = try World
+  return try sync(() => {
+    const existing = flights.get(world)
+    if (existing) return existing
+    const made = new Set<string>()
+    flights.set(world, made)
+    return made
+  })
+}
 
 const transient = (error: unknown) => !(error instanceof Slop.SlopRefused) || error.status === 401 || error.status === 408 || error.status === 429 || error.status >= 500
 const delayAfter = (error: unknown) => Math.min(600, Math.max(30, error instanceof Slop.SlopRefused ? (error.retry ?? retrySeconds) : retrySeconds))
-
-const credentialFiles: Record<Provider, (home: string) => readonly (readonly [string, string])[]> = {
-  Claude: (home) => [[".claude/.credentials.json", `${home}/.credentials.json`]],
-  ChatGPT: (home) => [[".codex/auth.json", `${home}/auth.json`]],
-  Grok: (home) => [["grok/auth.json", `${home}/auth.json`]],
-  Gemini: (home) => [[".gemini/oauth_creds.json", `${home}/.gemini/oauth_creds.json`]],
-}
 
 effect function readOr(path: string) {
   const host = try Host
@@ -135,15 +140,7 @@ effect function checkoutOf(run: Run) {
 }
 
 effect function knownFor(checkout: Checkout, written: readonly string[]) {
-  const host = try Host
   const directory = try listed()
-  const credentials: (readonly [string, string])[] = []
-  for (const entry of directory.accounts) {
-    for (const [name, path] of credentialFiles[entry.provider](homeOf(host.support, entry))) {
-      const text = try readOr(path)
-      if (text !== "") credentials.push([name, text])
-    }
-  }
   const extra: string[] = [Slop.bearer() catch () => ""]
   for (const account of directory.github) extra.push(tokenOf(account.handle) catch () => "")
   const plan = try sync(() => guardPlan(checkout, written))
@@ -151,7 +148,9 @@ effect function knownFor(checkout: Checkout, written: readonly string[]) {
   let left = maxGuardTotalBytes
   let capped = plan.capped
   for (const path of plan.paths) {
+    if (skipBinary.test(path)) continue
     const text = try readOr(path)
+    if (text === "") continue
     const size = try sync(() => byteSize(text))
     if (size > maxGuardFileBytes) continue
     if (size > left) {
@@ -161,7 +160,7 @@ effect function knownFor(checkout: Checkout, written: readonly string[]) {
     left -= size
     if (!text.includes("\u0000")) texts.push(text)
   }
-  return try sync(() => knownSecrets(credentials, texts, capped, extra.filter((each) => each !== "")))
+  return try sync(() => knownSecrets([], texts, capped, extra.filter((each) => each !== "")))
 }
 
 effect function exportOf(run: Run) {
@@ -249,6 +248,7 @@ effect function sent(entry: TraceEntry, token: string, size: Measured) {
 
 export effect function upload(id: string) {
   const host = try Host
+  const flying = try flyingOf()
   const entry = try entryOf(id)
   if (entry.kind !== "Contributor") throw new StaysOnThisMac({ id })
   if (!canBeginUpload(try held(id), true)) throw new NotWaiting({ id })
@@ -262,10 +262,12 @@ export effect function upload(id: string) {
     try note(entry.project, `The trace of #${entry.pull} stays on this Mac: ${why}`, "Bad")
     return "Withheld" as const
   }
-  try send(id, { type: "beginUpload", mayWrite: try Slop.signedIn() })
-  try sync(() => flying.add(id))
   const size = try sync(() => measured(text))
-  const why = try onExit(sent(entry, token, size), (exit) => effect {
+  try send(id, { type: "beginUpload", mayWrite: try Slop.signedIn() })
+  const why = try onExit(effect {
+    try sync(() => flying.add(id))
+    return try sent(entry, token, size)
+  }, (exit) => effect {
     try sync(() => flying.delete(id))
     if (Exit.isFailure(exit) && canFailUpload(try held(id))) try send(id, { type: "failUpload" })
   })
@@ -289,7 +291,7 @@ export effect function capture(run: Run): string!HostFailed!(World | Host) {
   const folder = `${host.support}/traces`
   const kind = run.kind ?? "Maintainer"
   const url = run.url ?? ""
-  const share = run.share && (try listed()).shareTraces
+  const share = run.share && (try listed()).contributor.traces
   let id = ""
   try edit((listing) => {
     let count = 1
@@ -313,8 +315,8 @@ export effect function capture(run: Run): string!HostFailed!(World | Host) {
 export effect function link(id: string, pullUrl: string, node: string = "") {
   const entry = try entryOf(id)
   if (entry.kind !== "Contributor") throw new StaysOnThisMac({ id })
-  try send(id, { type: "link" })
   try change(id, { url: pullUrl, node, pull: pullOf(pullUrl) || entry.pull })
+  try send(id, { type: "link" })
 }
 
 export effect function withhold(id: string) {
@@ -336,11 +338,6 @@ export effect function withholdAll() {
   }
 }
 
-export effect function setShare(on: boolean) {
-  try edit((directory) => ({ ...directory, shareTraces: on }))
-  if (!on) try withholdAll()
-}
-
 export effect function remove(id: string) {
   const host = try Host
   const entry = try entryOf(id)
@@ -350,6 +347,7 @@ export effect function remove(id: string) {
 }
 
 export effect function tick() {
+  const flying = try flyingOf()
   for (const entry of (try listed()).traces) {
     if ((try held(entry.id)).sending && !flying.has(entry.id)) try send(entry.id, { type: "failUpload" })
   }

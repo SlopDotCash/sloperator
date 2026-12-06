@@ -30,7 +30,8 @@
     "verify": "spec tasks build typecheck test test:browser check //#lint:js //#lint:css",
     "all": "spec tasks",
     "desktop:dev": "cd desktop && tauri dev",
-    "desktop:build": "cd desktop && tauri build --bundles app,dmg --target universal-apple-darwin"
+    "desktop:build": "cd desktop && tauri build --bundles app,dmg --target universal-apple-darwin",
+    "desktop:release": "desktop/sign-and-notarize.sh"
   },
   "devDependencies": {
     "@alchemy.run/cloudflare": "catalog:",

@@ -26,11 +26,11 @@ type Ci = NoChecks | Pending | Passing | Failing
 type Verdict = Approve | AskForFix | Refuse
 type Why = NoReason | OutOfAttempts | Refused | Guarded | NeedsABox | MergeRefused | NoVerdict | CannotPush
 type Pr = { stage: Stage, ci: Ci, head: int, approvedHead: int, attempts: int, why: Why, outside: bool,
-  guarded: bool, mergedCi: Ci, mergedWithoutWaiting: bool }
+  guarded: bool, changesRequested: bool, mergedCi: Ci, mergedWithoutWaiting: bool }
 
 pure val maxAttempts = 3
 pure val initial: Pr = { stage: Unseen, ci: NoChecks, head: 0, approvedHead: -1, attempts: 0, why: NoReason,
-  outside: false, guarded: false, mergedCi: NoChecks, mergedWithoutWaiting: false }
+  outside: false, guarded: false, changesRequested: false, mergedCi: NoChecks, mergedWithoutWaiting: false }
 
 pure def open(p: Pr): bool = p.stage != Unseen and p.stage != Merged and p.stage != Closed
 pure def canSee(p: Pr, outside: bool, guarded: bool): bool = p.stage == Unseen
@@ -105,13 +105,15 @@ pure def lawOutsideCodeNeverRunsOnTheMacUnasked(outside: bool, inABox: bool, run
 ### A fix is pushed to the pull request and reviewed again, at most three times
 
 A fix that could not be made counts too. A pushed fix is one more commit,
-and CI starts again on it. After the third try, the pull request goes to the
-person.
+CI starts again on it, and it is reviewed again — including the third fix, so
+a third fix that passes review and CI can merge. If another fix is still
+needed after three tries, or a third fix could not be made, the pull request
+goes to the person.
 
 ```quint
 pure def worked(commits: int, p: Pr): Pr =
   val counted = { ...p, attempts: p.attempts + 1, head: p.head + commits, ci: if (commits > 0) Pending else p.ci }
-  if (counted.attempts >= maxAttempts) handOver(OutOfAttempts, counted) else { ...counted, stage: Found }
+  if (commits == 0 and counted.attempts >= maxAttempts) handOver(OutOfAttempts, counted) else { ...counted, stage: Found }
 pure def canPushFix(p: Pr): bool = p.stage == Fixing
 pure def pushFix(p: Pr): Pr = worked(1, p)
 pure def canGiveUpFix(p: Pr): bool = p.stage == Fixing
@@ -181,16 +183,32 @@ pure def repair(p: Pr, mayRun: bool): Pr =
   else { ...p, stage: Fixing }
 ```
 
+### A human reviewer's unresolved request for changes stops the merge
+
+While any human reviewer's latest review on GitHub requests changes,
+Sloperator does not merge the pull request even when its own review approved
+it and CI passes.
+
+```quint
+pure def canReportChangesRequested(p: Pr, requested: bool): bool =
+  open(p) and p.stage != Merging and requested != p.changesRequested
+pure def reportChangesRequested(p: Pr, requested: bool): Pr = { ...p, changesRequested: requested }
+pure def alwaysNeverMergedWithChangesRequested(p: Pr): bool =
+  (p.stage == Merging or p.stage == Merged) implies not(p.changesRequested)
+pure def sometimesHeldByChangesRequested(p: Pr): bool = p.stage == Approved and p.changesRequested
+```
+
 ### Sloperator merges only what it approved, never on failing CI, and waits for CI unless told not to
 
 The project's setting says whether a merge waits for CI to finish. Without
 waiting, a pull request merges while its checks still run; a check that has
-already failed stops the merge either way.
+already failed, or an unresolved human request for changes, stops the merge
+either way.
 
 ```quint
 pure def canMerge(p: Pr, waitForCi: bool): bool =
-  p.stage == Approved and p.approvedHead == p.head and not(p.guarded) and p.ci != Failing and
-  (p.ci != Pending or not(waitForCi))
+  p.stage == Approved and p.approvedHead == p.head and not(p.guarded) and not(p.changesRequested) and
+  p.ci != Failing and (p.ci != Pending or not(waitForCi))
 pure def merge(p: Pr, waitForCi: bool): Pr =
   { ...p, stage: Merging, mergedCi: p.ci, mergedWithoutWaiting: not(waitForCi) }
 pure def canMerged(p: Pr): bool = p.stage == Merging

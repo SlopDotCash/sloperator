@@ -37,4 +37,4 @@ export const cnFor = (groups: Record<string, unknown>) => {
 export const cn = cnFor(tokens);
 
 /** The ring every control shows under keyboard focus. */
-export const focusRing = "outline-none focus-visible:ring-2 focus-visible:ring-ring";
+export const focusRing = "outline-none focus-visible:outline-solid focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-ring";

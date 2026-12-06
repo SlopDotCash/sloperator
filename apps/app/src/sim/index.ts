@@ -10,7 +10,9 @@ export type Script = (prompt: string, cwd: string, at: number) => string | undef
 
 export interface SimHost {
   readonly files: Files;
+  readonly secrets: Map<string, string>;
   readonly missing: Set<string>;
+  readonly installFails: Set<string>;
   readonly stuck: Set<string>;
   readonly notified: { title: string; body: string }[];
   readonly stopped: string[];
@@ -32,14 +34,15 @@ export interface Sim {
 }
 
 export function simulation(): Sim {
+  const files = filesOver(new Map());
   const github = simGitHub();
   const slop = simSlop();
-  const vendors = simVendors();
+  const vendors = simVendors(files);
   const repos = simRepos();
   const boxes = simBoat();
   const funded = simFunded(repos);
   const scripts: Script[] = [maintainerAgent(repos), contributorAgent(repos, funded)];
-  const host: SimHost = { files: filesOver(new Map()), missing: new Set(), stuck: new Set(), notified: [], stopped: [], opened: [], attention: [], offline: false };
+  const host: SimHost = { files, secrets: new Map(), missing: new Set(), installFails: new Set(), stuck: new Set(), notified: [], stopped: [], opened: [], attention: [], offline: false };
   const sim: Sim = { host, github, repos, funded, boat: boxes, slop, vendors, scripts, parts: [gitHubAccounts(github), vendorClis(vendors, scripts), slopCash(slop), fundedGitHub(github, repos, funded), gitHubRepos(github, repos), git(github, repos), boat(boxes)] };
   return sim;
 }

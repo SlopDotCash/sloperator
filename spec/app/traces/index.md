@@ -3,9 +3,9 @@
 What one run recorded: the prompts, the agent's replies, its tool calls and
 their results, from the start of the work to its last check. Every run keeps
 its trace on this Mac, where the project's log view reads it, until the
-person discards that copy. Storing it in
-slop.cash is each project's option, on until the person turns it off
-([Maintainer](../maintainer/index.md)). slop.cash keeps a stored trace
+person discards that copy. Storing contribution traces in slop.cash is controlled
+by the contributor's trace option ([Contributor](../contributor/index.md)), on
+until the person turns it off. slop.cash keeps a stored trace
 private and for good: it has no way to delete one, and the option's label
 says so. A stored trace that qualifies doubles the Points of the pull
 request it belongs to. Why: [PRD, Traces](../../product/prd.md#traces).
@@ -36,7 +36,7 @@ pure def keep(t: Trace): Trace = { ...t, stage: Kept }
 Credentials, environment values, ignored files, anything outside the
 repository and absolute paths are replaced with markers by slop.cash's own
 cleaner, then scanned again for key-shaped text. The person can open the
-cleaned file.
+cleaned file from the Contributor screen.
 
 ```quint
 pure def canClean(t: Trace): bool = t.stage == Kept and t.share and not(t.discarded)
@@ -72,17 +72,16 @@ signed in to slop.cash; until then it waits.
 pure def canLink(t: Trace): bool =
   not(t.linked) and t.stage != Stored and t.stage != Refused and t.stage != NoTrace and not(t.discarded)
 pure def link(t: Trace): Trace = { ...t, linked: true }
-pure def canStore(t: Trace, mayWrite: bool): bool = t.stage == Cleaned and t.share and t.linked and mayWrite
-pure def store(t: Trace, mayWrite: bool): Trace = { ...t, stage: Stored, sending: false }
 pure def waitsForSignIn(t: Trace): bool = t.stage == Cleaned and t.share and t.linked
 ```
 
 ### slop.cash can refuse a trace, and the pull request is never touched by that
 
-Too large, or not in the form it accepts. The trace stays on this Mac.
+Too large, or not in the form it accepts. A refusal only settles an upload
+under way, and the trace stays on this Mac.
 
 ```quint
-pure def canRefuse(t: Trace): bool = t.stage == Cleaned and t.share and t.linked
+pure def canRefuse(t: Trace): bool = t.sending
 pure def refuse(t: Trace): Trace = { ...t, stage: Refused, sending: false }
 ```
 

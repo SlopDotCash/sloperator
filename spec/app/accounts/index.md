@@ -5,8 +5,10 @@ Grok Build or Gemini plan. Sloperator holds as many of each as the person adds;
 this is the record of one. Which of a provider's accounts new work uses, and
 what happens when that one runs out, is the [roster](./roster.md).
 
-The sign-in itself is the provider's own, and its tokens stay in the macOS
-Keychain: the record holds when the sign-in lapses, never the token. Usage is a
+The sign-in itself is the provider's own, and its tokens stay in the provider's
+own store (macOS Keychain for Claude and Codex, and mode-0600 files inside the
+account's mode-0700 directory for Grok Build and Gemini): the record holds when
+the sign-in lapses, never the token. Usage is a
 whole percent of a window, as the provider reports it, and times are whole
 seconds since 1970. Every provider has a long window: a week for Claude and
 ChatGPT, the week or month Grok Build bills by, and a day for Gemini. The
@@ -40,8 +42,8 @@ pure val initial: Account = { provider: Claude, login: SignedOut, session: unkno
 pure val providerValues = Set(Claude, Grok)
 pure val sessionValues = Set(-1, 0, 40, 100)
 pure val longValues = Set(-1, 0, 60, 100)
-pure val sessionResetValues = Set(50)
-pure val longResetValues = Set(90)
+pure val sessionResetValues = Set(0, 50)
+pure val longResetValues = Set(0, 90)
 pure val longDaysValues = Set(1, 7)
 pure val atValues = Set(10, 60, 100)
 pure val expiresValues = Set(20, 70)
@@ -98,10 +100,11 @@ pure def readUsage(a: Account, session: int, sessionReset: int, long: int, longR
 ### A window that passed its reset is empty again
 
 Sloperator does not wait for the next reading to say an account came back:
-once the clock passes a used window's reset, that window is empty.
+once the clock passes a used window's known reset, that window is empty. When
+a window's reset time is unknown (`0`), passing time does not clear it.
 
 ```quint
-pure def due(used: int, reset: int, at: int): bool = used > 0 and at >= reset
+pure def due(used: int, reset: int, at: int): bool = used > 0 and reset > 0 and at >= reset
 pure def canElapse(a: Account, at: int): bool =
   a.login == SignedIn and (due(a.session, a.sessionReset, at) or due(a.long, a.longReset, at))
 pure def elapse(a: Account, at: int): Told =

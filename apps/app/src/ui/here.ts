@@ -1,9 +1,11 @@
 import { Cause, type Effect, Exit, type Fiber, type ManagedRuntime, Option } from "effect";
 import { createContext, use, useRef, useState, useSyncExternalStore } from "react";
-import { staleAfter } from "../../gen/app__maintainer.ts";
-import type { Cli, World as WorldService } from "../engine.vibe";
+import { type Hold as ContributorHold, type Queue, shown as shownQueue } from "../../gen/app__contributor.ts";
+import { type Hold as MaintainerHold, type Project, shown as shownProject } from "../../gen/app__maintainer.ts";
+import { type Cli, type InstallResult, type Installed, type World as WorldService, checkCli, clis, installCli, installed } from "../engine.vibe";
+import * as GitHub from "../github.vibe";
 import type { Host } from "../host.vibe";
-import type { Directory, World } from "../world.ts";
+import type { Directory, LogLine, Provider, World } from "../world.ts";
 import type { Tone } from "./bits.tsx";
 
 export interface Sloperator {
@@ -50,10 +52,28 @@ interface Failure {
 const nothingFailed: Failure = { tag: "", why: "" };
 const hostReasons: Record<string, string> = { Missing: "Missing", TimedOut: "TimedOut", Offline: "Offline", Stopped: "" };
 
+function parsedMessage(body: string): string {
+  try {
+    const found: unknown = JSON.parse(body);
+    if (typeof found === "object" && found !== null && "message" in found && typeof found.message === "string") return found.message;
+  } catch {
+    return body.trim();
+  }
+  return body.trim();
+}
+
 function failureOf(cause: Cause.Cause<unknown>): Failure {
   const failure = Option.getOrUndefined(Cause.findErrorOption(cause));
   if (typeof failure !== "object" || failure === null || !("_tag" in failure) || typeof failure._tag !== "string") return Cause.hasInterruptsOnly(cause) ? nothingFailed : { tag: "Unexpected", why: "" };
-  const why = "why" in failure && typeof failure.why === "string" ? failure.why : "";
+  let why = "why" in failure && typeof failure.why === "string" ? failure.why : "";
+  if (why === "" && failure._tag === "GitHubRefused") {
+    const body = "body" in failure && typeof failure.body === "string" ? parsedMessage(failure.body) : "";
+    const status = "status" in failure && typeof failure.status === "number" ? `HTTP ${failure.status}` : "";
+    why = body !== "" ? body : status;
+  }
+  if (why === "" && failure._tag === "NotInstalled" && "program" in failure && typeof failure.program === "string") {
+    why = `${failure.program} is not installed`;
+  }
   const reason = failure._tag === "HostFailed" && "reason" in failure && typeof failure.reason === "string" ? hostReasons[failure.reason] : undefined;
   return { tag: reason ?? failure._tag, why };
 }
@@ -64,6 +84,7 @@ export interface Acting {
   readonly why: string;
   act<A>(this: void, program: Program<A>): Promise<A | undefined>;
   cancel(this: void): void;
+  clear(this: void): void;
 }
 
 export function useAct(): Acting {
@@ -71,27 +92,40 @@ export function useAct(): Acting {
   const [busy, setBusy] = useState(0);
   const [failed, setFailed] = useState(nothingFailed);
   const [running] = useState(() => new Set<Fiber.Fiber<unknown, unknown>>());
+  const latest = useRef(0);
   return {
     busy: busy > 0,
     failed: failed.tag,
     why: failed.why,
     act: async <A,>(program: Program<A>) => {
+      const turn = ++latest.current;
       setBusy((count) => count + 1);
       const fiber = engine.runFork(program);
       running.add(fiber);
       const exit = await new Promise<Exit.Exit<A, unknown>>((done) => { fiber.addObserver(done); });
       running.delete(fiber);
       setBusy((count) => count - 1);
-      setFailed(Exit.isFailure(exit) ? failureOf(exit.cause) : nothingFailed);
+      if (turn === latest.current) setFailed(Exit.isFailure(exit) ? failureOf(exit.cause) : nothingFailed);
       return Exit.isSuccess(exit) ? exit.value : undefined;
     },
     cancel: () => {
       for (const fiber of running) fiber.interruptUnsafe();
     },
+    clear: () => {
+      latest.current += 1;
+      setFailed(nothingFailed);
+    },
   };
 }
 
 export const releases = "https://github.com/SlopDotCash/sloperator/releases/latest";
+
+export const providerNames: Record<Provider, string> = {
+  Claude: "Claude",
+  ChatGPT: "ChatGPT",
+  Grok: "Grok Build",
+  Gemini: "Gemini",
+};
 
 export const installs: Record<Cli, string> = {
   claude: "npm install -g @anthropic-ai/claude-code",
@@ -110,17 +144,296 @@ export function ago(seconds: number): string {
   return seconds < 5400 ? `${Math.round(seconds / 60)} min ago` : `${Math.round(seconds / 3600)} h ago`;
 }
 
-export interface ContributorNow {
-  on: boolean;
-  held: string;
-  at: number;
-  now: number;
-  current: string;
+export function lasting(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  if (whole < 60) return `${whole}s`;
+  const minutes = Math.ceil(whole / 60);
+  if (minutes >= 1440) return `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h`;
+  return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
 }
 
-export function contributorShown({ on, held, at, now, current }: ContributorNow): { tone: Tone; said: string } {
-  if (!on) return { tone: "Idle", said: "Off" };
-  if (held !== "") return { tone: "Warn", said: `Held: ${held}` };
-  if (at > 0 && now - at > staleAfter) return { tone: "Bad", said: `Stalled since ${clock(at)}` };
-  return current === "" ? { tone: "Ok", said: "Looking for work" } : { tone: "Live", said: `Working on ${current}` };
+export const resetting = (used: number, reset: number, at: number): string => (used > 0 && reset > at ? `resets in ${lasting(reset - at)}` : "");
+export const longNamed = (days: number): string => (days === 1 ? "Daily" : days === 7 ? "Weekly" : days >= 28 ? "Monthly" : `${days}-day`);
+
+export const dollars = (cents: number): string => `$${(cents / 100).toFixed(2)}`;
+const usdWhole = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+export const money = (cents: number): string => usdWhole.format(cents / 100);
+
+export const maintainerHolds: Record<MaintainerHold, string> = {
+  NotHeld: "",
+  NoAccount: "no account is signed in",
+  OutOfUsage: "every account is out of usage",
+  NoGitHub: "no GitHub account",
+  Offline: "no network",
+  ModelUnavailable: "chosen model is not offered by this plan",
+};
+
+export function projectTold(project: Project, at: number, doing: string): string {
+  const seen = shownProject(project, at);
+  const last = project.beat > 0 ? `Last pass ${ago(at - project.beat)}` : "No pass yet";
+  switch (seen) {
+    case "ShownStopped": return project.model === "" ? "Stopped. Choose a model to start" : "Stopped";
+    case "ShownStalled": return `Stalled since ${clock(project.beat)}`;
+    case "ShownHeld": return `Held: ${maintainerHolds[project.hold]}`;
+    case "ShownWorking": return `${doing === "" ? "Working" : doing}. ${last}`;
+    case "ShownWatching": return `Watching. Nothing to do. ${last}`;
+    default: {
+      const _exhaustive: never = seen;
+      return _exhaustive;
+    }
+  }
+}
+
+export const contributorHolds: Record<ContributorHold, string> = {
+  NotHeld: "",
+  NoAccount: "no account is signed in",
+  OutOfUsage: "every account is out of usage",
+  NoGitHub: "no GitHub account",
+  Offline: "no network",
+};
+
+export function contributorShown(queue: Queue, heldText: string, at: number, fallbackBeat: number): { tone: Tone; said: string } {
+  if (!queue.on) return { tone: "Idle", said: "Off" };
+  if (heldText !== "") return { tone: "Warn", said: `Held: ${heldText}` };
+  const beat = queue.beat > 0 ? queue.beat : fallbackBeat;
+  const seen = shownQueue({ ...queue, beat }, at);
+  switch (seen) {
+    case "ShownOff": return { tone: "Idle", said: "Off" };
+    case "ShownHeld": return { tone: "Warn", said: `Held: ${contributorHolds[queue.hold]}` };
+    case "ShownStalled": return beat > 0 ? { tone: "Bad", said: `Stalled since ${clock(beat)}` } : { tone: "Ok", said: "Looking for work" };
+    case "ShownWorking": return { tone: "Live", said: `Working on ${queue.current}` };
+    case "ShownLooking": return { tone: "Ok", said: "Looking for work" };
+    default: {
+      const _exhaustive: never = seen;
+      return _exhaustive;
+    }
+  }
+}
+
+export function keyedLogs(lines: readonly LogLine[]): Array<{ key: string; line: LogLine }> {
+  const seen = new Map<string, number>();
+  return lines.map((line) => {
+    const said = `${line.at} ${line.text}`;
+    const times = (seen.get(said) ?? 0) + 1;
+    seen.set(said, times);
+    return { key: `${said} ${times}`, line };
+  });
+}
+
+export type CliPhase = "idle" | "checking" | "installing" | "installed" | "failed";
+
+export interface CliState {
+  readonly phase: CliPhase;
+  readonly cli: Installed;
+  readonly line: string;
+  readonly output: string;
+  readonly error: string;
+  readonly checked: boolean;
+}
+
+export type CliSnapshot = Readonly<Record<Cli, CliState>>;
+
+export interface CliTools {
+  readonly state: CliSnapshot;
+  check(this: void, program: Cli): Promise<Installed>;
+  install(this: void, program: Cli): Promise<InstallResult>;
+  cancel(this: void, program: Cli): void;
+  refreshAll(this: void): Promise<void>;
+}
+
+interface CliStore {
+  subscribe(this: void, listener: () => void): () => void;
+  snapshot(this: void): CliSnapshot;
+  check(this: void, program: Cli): Promise<Installed>;
+  install(this: void, program: Cli): Promise<InstallResult>;
+  cancel(this: void, program: Cli): void;
+  refreshAll(this: void): Promise<void>;
+}
+
+const cliStores = new WeakMap<Sloperator["engine"], CliStore>();
+
+function blankCli(program: Cli): CliState {
+  return { phase: "idle", cli: { program, path: "", version: "" }, line: "", output: "", error: "", checked: false };
+}
+
+function initialCliSnapshot(): CliSnapshot {
+  return Object.fromEntries(clis.map((program) => [program, blankCli(program)])) as CliSnapshot;
+}
+
+function cliStoreFor(engine: Sloperator["engine"]): CliStore {
+  const existing = cliStores.get(engine);
+  if (existing) return existing;
+  let current = initialCliSnapshot();
+  let loaded = false;
+  const listeners = new Set<() => void>();
+  const running = new Map<Cli, Fiber.Fiber<InstallResult, unknown>>();
+
+  const emit = () => {
+    for (const listener of listeners) listener();
+  };
+
+  const patch = (program: Cli, update: (prev: CliState) => CliState) => {
+    current = { ...current, [program]: update(current[program]) };
+    emit();
+  };
+
+  const check = async (program: Cli): Promise<Installed> => {
+    if (running.has(program)) return current[program].cli;
+    patch(program, (prev) => ({ ...prev, phase: "checking" }));
+    const fiber = engine.runFork(checkCli(program));
+    const exit = await new Promise<Exit.Exit<Installed, unknown>>((done) => { fiber.addObserver(done); });
+    const found: Installed = Exit.isSuccess(exit) ? exit.value : { program, path: "", version: "" };
+    patch(program, (prev) => ({
+      ...prev,
+      phase: found.path !== "" ? "installed" : prev.phase === "failed" ? "failed" : "idle",
+      cli: found,
+      error: found.path !== "" ? "" : prev.error,
+      checked: true,
+    }));
+    return found;
+  };
+
+  const refreshAll = async (): Promise<void> => {
+    const fiber = engine.runFork(installed());
+    const exit = await new Promise<Exit.Exit<Installed[], unknown>>((done) => { fiber.addObserver(done); });
+    if (!Exit.isSuccess(exit)) return;
+    const next = { ...current };
+    for (const found of exit.value) {
+      const prev = next[found.program];
+      if (running.has(found.program)) continue;
+      next[found.program] = {
+        ...prev,
+        phase: found.path !== "" ? "installed" : prev.phase === "failed" ? "failed" : "idle",
+        cli: found,
+        error: found.path !== "" ? "" : prev.error,
+        checked: true,
+      };
+    }
+    current = next;
+    emit();
+  };
+
+  const install = async (program: Cli): Promise<InstallResult> => {
+    const prior = running.get(program);
+    if (prior) prior.interruptUnsafe();
+    patch(program, (prev) => ({ ...prev, phase: "installing", line: "", output: "", error: "" }));
+    const fiber = engine.runFork(installCli(program, (line) => {
+      const trimmed = line.trim();
+      if (trimmed !== "") patch(program, (prev) => ({ ...prev, line: trimmed }));
+    }));
+    running.set(program, fiber);
+    const exit = await new Promise<Exit.Exit<InstallResult, unknown>>((done) => { fiber.addObserver(done); });
+    if (running.get(program) === fiber) running.delete(program);
+    if (!Exit.isSuccess(exit)) {
+      const cancelled = Cause.hasInterruptsOnly(exit.cause);
+      const fallback: InstallResult = { ok: false, cli: current[program].cli, output: "", error: cancelled ? "" : "Installation stopped unexpectedly" };
+      patch(program, (prev) => ({
+        ...prev,
+        phase: prev.cli.path !== "" ? "installed" : cancelled ? "idle" : "failed",
+        line: "",
+        error: fallback.error,
+        checked: true,
+      }));
+      return fallback;
+    }
+    const result = exit.value;
+    patch(program, () => ({
+      phase: result.ok ? "installed" : "failed",
+      cli: result.cli,
+      line: "",
+      output: result.output,
+      error: result.error,
+      checked: true,
+    }));
+    return result;
+  };
+
+  const cancel = (program: Cli) => {
+    const fiber = running.get(program);
+    if (fiber) fiber.interruptUnsafe();
+  };
+
+  const store: CliStore = {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      if (!loaded) {
+        loaded = true;
+        void refreshAll();
+      }
+      return () => { listeners.delete(listener); };
+    },
+    snapshot: () => current,
+    check,
+    install,
+    cancel,
+    refreshAll,
+  };
+  cliStores.set(engine, store);
+  return store;
+}
+
+export function useCliTools(): CliTools {
+  const { engine } = useSloperator();
+  const store = cliStoreFor(engine);
+  const state = useSyncExternalStore(store.subscribe, store.snapshot);
+  return { state, check: store.check, install: store.install, cancel: store.cancel, refreshAll: store.refreshAll };
+}
+
+export interface LocalGitHub {
+  readonly handles: readonly string[];
+  readonly checking: boolean;
+  refresh(this: void): Promise<readonly string[]>;
+}
+
+interface LocalGitHubStore {
+  subscribe(this: void, listener: () => void): () => void;
+  snapshot(this: void): { readonly handles: readonly string[]; readonly checking: boolean };
+  refresh(this: void): Promise<readonly string[]>;
+}
+
+const localGitHubStores = new WeakMap<Sloperator["engine"], LocalGitHubStore>();
+
+function localGitHubStoreFor(engine: Sloperator["engine"]): LocalGitHubStore {
+  const existing = localGitHubStores.get(engine);
+  if (existing) return existing;
+  let current: { readonly handles: readonly string[]; readonly checking: boolean } = { handles: [], checking: false };
+  let loaded = false;
+  const listeners = new Set<() => void>();
+
+  const emit = () => {
+    for (const listener of listeners) listener();
+  };
+
+  const refresh = async (): Promise<readonly string[]> => {
+    current = { ...current, checking: true };
+    emit();
+    const fiber = engine.runFork(GitHub.onThisMac());
+    const exit = await new Promise<Exit.Exit<string[], unknown>>((done) => { fiber.addObserver(done); });
+    const handles = Exit.isSuccess(exit) ? exit.value : [];
+    current = { handles, checking: false };
+    emit();
+    return handles;
+  };
+
+  const store: LocalGitHubStore = {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      if (!loaded) {
+        loaded = true;
+        void refresh();
+      }
+      return () => { listeners.delete(listener); };
+    },
+    snapshot: () => current,
+    refresh,
+  };
+  localGitHubStores.set(engine, store);
+  return store;
+}
+
+export function useLocalGitHub(): LocalGitHub {
+  const { engine } = useSloperator();
+  const store = localGitHubStoreFor(engine);
+  const { handles, checking } = useSyncExternalStore(store.subscribe, store.snapshot);
+  return { handles, checking, refresh: store.refresh };
 }

@@ -31,49 +31,6 @@ const deployCommand = defineLazyCommand({
   load: async () => (await import("./deploy.ts")).runDeploy,
 });
 
-const deviceCommand = defineLazyCommand({
-  name: "device",
-  summary: "Serve the app on the local network with hot reload, and print a QR code for a phone",
-  usage: "pnpm cli device [--app <path>] [--port <number>] [--host <address>] [--ios] [--android] [--capacitor] [--target <device>] [--https] [--json]",
-  flags: {
-    app: {
-      kind: "string",
-      short: "a",
-      description: "App package to serve (defaults to apps/app)",
-    },
-    port: {
-      kind: "string",
-      short: "p",
-      description: "Port to serve on, and no other (defaults to the app's Vite port, or the next free one)",
-    },
-    host: {
-      kind: "string",
-      description: "IPv4 address to serve on (defaults to every network address, Wi-Fi and Ethernet listed first)",
-    },
-    ios: {
-      kind: "boolean",
-      description: "Open the app in an iOS Simulator, booting one if none is",
-    },
-    android: {
-      kind: "boolean",
-      description: "Open the app in an Android emulator, or a phone attached over USB, booting the only AVD if none is attached",
-    },
-    capacitor: {
-      kind: "boolean",
-      description: "Launch via Capacitor native shell with an ephemeral dev server config (composable with --ios / --android)",
-    },
-    target: {
-      kind: "string",
-      description: "The simulator's name or UDID, or the AVD's name or adb serial, to open with --ios or --android",
-    },
-    https: {
-      kind: "boolean",
-      description: "Serve over HTTPS with a self-signed certificate, for what a phone's browser allows only on a secure page",
-    },
-  },
-  load: async () => (await import("./device.ts")).runDevice,
-});
-
 const emulateCommand = defineLazyCommand({
   name: "emulate",
   summary: "Audit external services, check emulator verification status, capture real API shapes, or verify parity",
@@ -189,7 +146,6 @@ const qaCommand = defineLazyCommand({
 export const commands: readonly RegisteredCommand[] = [
   statusCommand,
   deployCommand,
-  deviceCommand,
   emulateCommand,
   qaCommand,
 ];

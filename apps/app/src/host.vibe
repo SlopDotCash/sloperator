@@ -46,6 +46,7 @@ export service Host {
   readonly support: string
   readonly simulated: boolean
   run(command: Command, heard?: (line: string) => void): Ran!HostFailed
+  install(program: string, heard?: (line: string) => void): Ran!HostFailed
   say(id: string, text: string): void!HostFailed
   found(program: string): string!HostFailed
   request(ask: Ask): Answer!HostFailed

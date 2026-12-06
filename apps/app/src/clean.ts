@@ -77,17 +77,18 @@ function strings(value: unknown): string[] {
 }
 
 function scrubbed(text: string): string {
-  return text.split("\n").map((line) => {
+  return text.replace(block[0], block[1]).split("\n").map((line) => {
     const json = parsed(line);
     return swept(json ? JSON.stringify(mapped(json.value, scrubbed)) : line);
   }).join("\n");
 }
 
 function forms(text: string): string[] {
-  return text.split("\n").flatMap((line) => {
+  const lines = text.split("\n").flatMap((line) => {
     const json = parsed(line);
     return [line, ...(json ? strings(json.value).flatMap(forms) : [])];
   });
+  return text.includes("\n") ? [text, ...lines] : lines;
 }
 
 export function leaks(text: string): string[] {

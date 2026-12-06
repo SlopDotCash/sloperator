@@ -1,17 +1,26 @@
 import { type Ran, Host, HostFailed } from "./host.vibe"
+import { openedGitHubOAuth } from "./sim/github.ts"
 import type { Sim } from "./sim/index.ts"
 import type { Waits } from "./sim/part.ts"
 
+const installable = new Set(["claude", "codex", "grok", "gemini", "gh", "git", "boat"])
+
 export function simulatedHost(sim: Sim, latency: number = 0) {
-  const secrets = new Map<string, string>()
   const talks = new Map<string, (text: string) => void!!>()
-  const { files } = sim.host
+  const { files, secrets } = sim.host
   const lag = effect () => { if (latency > 0) try sleep(Duration.millis(latency)) }
   const support = "/Sloperator"
+  const inside = (path: string) => {
+    const segments = path.split("/")
+    return (path === support || path.startsWith(`${support}/`)) && !segments.includes("..") && !segments.includes(".")
+  }
   const filed = <A>(path: string, work: () => A) => effect {
     try lag()
-    if ((path !== support && !path.startsWith(`${support}/`)) || path.split("/").includes("..")) throw new HostFailed({ what: path, why: `${path} is outside ${support}` })
+    if (!inside(path)) throw new HostFailed({ what: path, why: `${path} is outside ${support}` })
     return try sync(work)
+  }
+  const emitLines = (text: string, hear: (line: string) => void) => {
+    for (const line of text.split("\n")) if (line !== "") hear(line)
   }
   return Layer.succeed(Host, {
     support,
@@ -19,7 +28,11 @@ export function simulatedHost(sim: Sim, latency: number = 0) {
     run: effect (command, heard) => {
       try lag()
       const at = try Clock.currentTimeMillis
-      const hear = heard ?? (() => undefined)
+      let emitted = false
+      const hear = (line: string) => {
+        emitted = true
+        heard?.(line)
+      }
       const gone = new HostFailed({ what: command.program, why: `${command.program} is not installed`, reason: "Missing" })
       if (sim.host.missing.has(command.program)) throw gone
       const hangs: Waits = { waits: true, lines: [] }
@@ -29,7 +42,15 @@ export function simulatedHost(sim: Sim, latency: number = 0) {
         reply = try sync(() => part.run?.(command, at, hear, files))
       }
       if (!reply) throw gone
-      if (!("waits" in reply)) return reply
+      if (!("waits" in reply)) {
+        if (heard !== undefined && !emitted) {
+          try sync(() => {
+            emitLines(reply.out, heard)
+            if (command.mixed) emitLines(reply.err, heard)
+          })
+        }
+        return reply
+      }
       const waiting = reply
       try sync(() => { for (const line of waiting.lines) hear(line) })
       const typed = try Deferred.make<Ran>()
@@ -40,7 +61,7 @@ export function simulatedHost(sim: Sim, latency: number = 0) {
       })
       const ends = waiting.ends
       const exits = ends ? effect { try sleep(Duration.millis(ends.after)); return ends.ran } : Effect.never
-      const limit = command.timeout
+      const limit = command.timeout ?? (command.until !== undefined ? 30 : undefined)
       const late = limit === undefined ? Effect.never : effect {
         try sleep(Duration.seconds(limit))
         try sync(() => { sim.host.stopped.push(command.program); waiting.stopped?.() })
@@ -48,6 +69,26 @@ export function simulatedHost(sim: Sim, latency: number = 0) {
       }
       const running = onInterrupt(raceAllFirst([exits, Deferred.await(typed), late]), () => sync(() => { sim.host.stopped.push(command.program); waiting.stopped?.() }))
       return try ensuring(running, sync(() => { talks.delete(id) }))
+    },
+    install: effect (program, heard) => {
+      try lag()
+      if (!installable.has(program)) throw new HostFailed({ what: `install ${program}`, why: `${program} is not an installable program` })
+      const hear = heard ?? (() => undefined)
+      try sync(() => { hear(`Installing ${program}…`) })
+      if (sim.host.offline) throw new HostFailed({ what: `install ${program}`, why: "the network is unreachable", reason: "Offline" })
+      if (sim.host.installFails.has(program)) {
+        const message = `could not install ${program}`
+        try sync(() => { hear(message) })
+        const failed: Ran = { code: 1, out: "", err: `${message}\n` }
+        return failed
+      }
+      try sync(() => {
+        sim.host.missing.delete(program)
+        if (program === "boat") sim.boat.installed = true
+        hear(`Installed ${program} to /usr/local/bin/${program}`)
+      })
+      const done: Ran = { code: 0, out: `Installed ${program} to /usr/local/bin/${program}\n`, err: "" }
+      return done
     },
     say: effect (id, text) => {
       const told = talks.get(id)
@@ -64,6 +105,11 @@ export function simulatedHost(sim: Sim, latency: number = 0) {
     request: effect (ask) => {
       try lag()
       if (sim.host.offline) throw new HostFailed({ what: ask.url, why: "the network is unreachable", reason: "Offline" })
+      const file = ask.file
+      if (file !== undefined) {
+        if (!inside(file)) throw new HostFailed({ what: file, why: `${file} is outside ${support}` })
+        if ((try sync(() => files.read(file))) === undefined) throw new HostFailed({ what: file, why: `${file} does not exist` })
+      }
       const at = try Clock.currentTimeMillis
       for (const part of sim.parts) {
         const found = try sync(() => part.request?.(ask, at, files))
@@ -73,7 +119,11 @@ export function simulatedHost(sim: Sim, latency: number = 0) {
     },
     keep: effect (name, value) => { secrets.set(name, value) },
     recall: effect (name) => secrets.get(name) ?? "",
-    open: effect (url) => { sim.host.opened.push(url) },
+    open: effect (url) => {
+      if (!/^https?:\/\//i.test(url)) throw new HostFailed({ what: url, why: "only http and https URLs can be opened" })
+      sim.host.opened.push(url)
+      try sync(() => { openedGitHubOAuth(sim.github, url) })
+    },
     write: (path, text) => filed(path, () => files.write(path, text)),
     read: (path) => filed(path, () => files.read(path) ?? ""),
     remove: (path) => path === support ? Effect.fail(new HostFailed({ what: path, why: "the support directory itself is kept" })) : filed(path, () => files.remove(path)),

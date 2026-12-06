@@ -26,13 +26,18 @@ a project whose maintainer closed intake.
 
 ```quint
 type ProjectId = str
-type Queue = { on: bool, open: int, dry: int, current: ProjectId, pool: int, rival: int }
+type Hold = NotHeld | NoAccount | OutOfUsage | NoGitHub | Offline
+type Queue = { on: bool, open: int, dry: int, current: ProjectId, pool: int, rival: int, hold: Hold, traces: bool,
+  beat: int }
 
-pure val initial: Queue = { on: false, open: 0, dry: 0, current: "", pool: 0, rival: 0 }
+pure val initial: Queue = { on: false, open: 0, dry: 0, current: "", pool: 0, rival: 0, hold: NotHeld, traces: true,
+  beat: 0 }
 
 pure val idValues = Set("eliza", "asi", "")
 pure val poolValues = Set(0, 500, 9000)
 pure val poolsValues = Set(List(), List(500), List(9000, 500))
+pure val holdValues = Set(NotHeld, NoAccount, OutOfUsage, NoGitHub, Offline)
+pure val atValues = Set(5, 60, 300)
 
 pure def waiting(q: Queue): int = q.open - (if (q.current != "") 1 else 0)
 pure def canList(q: Queue): bool = true
@@ -60,7 +65,45 @@ The project in hand stays in the queue.
 ```quint
 pure def canSetOn(q: Queue, on: bool): bool = on != q.on
 pure def setOn(q: Queue, on: bool): Queue =
-  if (on) { ...q, on: true } else { ...q, on: false, current: "", pool: 0, rival: 0 }
+  if (on) { ...q, on: true } else { ...q, on: false, current: "", pool: 0, rival: 0, hold: NotHeld }
+```
+
+### Storing contribution traces in slop.cash is on until the person turns it off
+
+This is the single setting that decides whether contribution runs may offer
+their cleaned traces to slop.cash ([Traces](../traces/index.md)).
+
+```quint
+pure def canSetTraces(q: Queue, on: bool): bool = on != q.traces
+pure def setTraces(q: Queue, on: bool): Queue = { ...q, traces: on }
+```
+
+### When contributing cannot run it is held with a cause, and a quiet loop is shown as stalled
+
+No subscription account signed in, every account out of usage, no GitHub
+account, or no network. Each pass marks the time; after two minutes without a
+mark the contributor shows stalled, never looking or working.
+
+```quint
+type Shown = ShownOff | ShownLooking | ShownWorking | ShownHeld | ShownStalled
+pure val staleAfter = 120
+pure def canHoldFor(q: Queue, hold: Hold): bool = q.on and hold != NotHeld and q.hold != hold
+pure def holdFor(q: Queue, hold: Hold): Queue = { ...q, hold: hold }
+pure def canRelease(q: Queue): bool = q.hold != NotHeld
+pure def release(q: Queue): Queue = { ...q, hold: NotHeld }
+pure def canBeat(q: Queue, at: int): bool = q.on and at >= q.beat
+pure def beat(q: Queue, at: int): Queue = { ...q, beat: at }
+pure def shown(q: Queue, at: int): Shown =
+  if (not(q.on)) ShownOff
+  else if (q.hold != NotHeld) ShownHeld
+  else if (at - q.beat > staleAfter) ShownStalled
+  else if (q.current != "") ShownWorking
+  else ShownLooking
+pure def alwaysNotHeldWhileOff(q: Queue): bool = q.on or q.hold == NotHeld
+pure def alwaysTheMarkIsNeverNegative(q: Queue): bool = q.beat >= 0
+pure def lawRunningIsShownOnlyAfterARecentMark(q: Queue, at: int): bool =
+  (shown(q, at) == ShownLooking or shown(q, at) == ShownWorking) implies at - q.beat <= staleAfter
+pure def sometimesHeldForUsage(q: Queue): bool = q.on and q.hold == OutOfUsage
 ```
 
 ### The highest pool among the projects with work left is the one to beat
@@ -79,7 +122,7 @@ highest of them.
 
 ```quint
 pure def canTake(q: Queue, id: ProjectId, pool: int, pools: List[int]): bool =
-  q.on and q.current == "" and q.open > 0 and id != "" and pool >= highest(pools)
+  q.on and q.hold == NotHeld and q.current == "" and q.open > 0 and id != "" and pool >= highest(pools)
 pure def take(q: Queue, id: ProjectId, pool: int, pools: List[int]): Queue =
   { ...q, current: id, pool: pool, rival: highest(pools) }
 pure def alwaysTheProjectInHandPaysNoLessThanAnyOther(q: Queue): bool = q.pool >= q.rival and q.rival >= 0

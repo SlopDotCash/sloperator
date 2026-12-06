@@ -25,18 +25,30 @@ export const waits = (lines: readonly string[] = [], more: Omit<Waits, "waits" |
 export const answered = (value: unknown, status = 200, headers: Readonly<Record<string, string>> = {}): Answer => ({ status, body: JSON.stringify(value), headers });
 export const sentForm = (ask: Ask): URLSearchParams => new URLSearchParams(ask.body ?? "");
 export const bearer = (ask: Ask): string => (ask.headers?.authorization ?? "").replace(/^Bearer /, "");
+export const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+export function option(args: readonly string[], name: string): string {
+  const index = args.indexOf(name);
+  return index < 0 ? "" : (args[index + 1] ?? "");
+}
 
 export function sentJson(ask: Ask): unknown {
   try { return JSON.parse(ask.body ?? "null"); } catch { return undefined; }
 }
 
+const trimmed = (path: string): string => (path.length > 1 ? path.replace(/\/+$/, "") : path);
+
 export function filesOver(held: Map<string, string>): Files {
   return {
-    read: (path) => held.get(path),
-    write: (path, text) => { held.set(path, text); },
+    read: (path) => held.get(trimmed(path)),
+    write: (path, text) => { held.set(trimmed(path), text); },
     remove: (path) => {
-      for (const key of [...held.keys()]) if (key === path || key.startsWith(`${path}/`)) held.delete(key);
+      const base = trimmed(path);
+      for (const key of [...held.keys()]) if (key === base || key.startsWith(`${base}/`)) held.delete(key);
     },
-    list: (path) => [...new Set([...held.keys()].filter((key) => key.startsWith(`${path}/`)).map((key) => key.slice(path.length + 1).split("/")[0] ?? ""))].sort(),
+    list: (path) => {
+      const base = trimmed(path);
+      return [...new Set([...held.keys()].filter((key) => key.startsWith(`${base}/`)).map((key) => key.slice(base.length + 1).split("/")[0] ?? ""))].sort();
+    },
   };
 }

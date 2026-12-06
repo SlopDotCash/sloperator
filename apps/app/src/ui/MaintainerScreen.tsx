@@ -1,12 +1,18 @@
 // spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/index.md, "Story: See that it is running"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose"
-import { Button, Checkbox, Dialog, DialogContent, DialogTitle, EmptyState, Input, Label, Spinner, Textarea, cn } from "@repo/ui";
-import { useId, useState } from "react";
+import { Button, Checkbox, Dialog, DialogContent, DialogTitle, EmptyState, Input, Label, Select, Spinner, Textarea, cn } from "@repo/ui";
+import { Effect, Stream } from "effect";
+import { useCallback, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useMachine as useRoster } from "../../gen/app__accounts__roster.react.ts";
 import { useMachine as useLink } from "../../gen/app__boat.react.ts";
-import { placeFor } from "../../gen/app__boat.ts";
+import { memoryOf, placeFor } from "../../gen/app__boat.ts";
+import { costCents } from "../../gen/app__boat__box.ts";
+import { useMachine as useBox } from "../../gen/app__boat__box.react.ts";
+import { useMachine as useGitHub } from "../../gen/app__github.react.ts";
 import { useMachine as useProject } from "../../gen/app__maintainer.react.ts";
-import { type Hold, type Project, type Shown, shown } from "../../gen/app__maintainer.ts";
+import { type Project, type Shown, shown } from "../../gen/app__maintainer.ts";
 import { useMachine as useWatch } from "../../gen/app__maintainer__ci.react.ts";
 import type { Health } from "../../gen/app__maintainer__ci.ts";
+import { Machine as PrMachine } from "../../gen/app__maintainer__pr.effect.vibe";
 import { useMachine as usePull } from "../../gen/app__maintainer__pr.react.ts";
 import { type Ci, type Pr, type Stage, type Why, maxAttempts } from "../../gen/app__maintainer__pr.ts";
 import * as Accounts from "../accounts.vibe";
@@ -15,7 +21,7 @@ import * as Maintainer from "../maintainer.vibe";
 import type { Repository } from "../repo.vibe";
 import type { ProjectEntry, Provider, PullEntry } from "../world.ts";
 import { Dot, Failed, Out, Row, Screen, type Tone } from "./bits.tsx";
-import { type Acting, ago, useAct, useDirectory, useSloperator } from "./here.ts";
+import { type Acting, dollars, lasting, projectTold, providerNames, useAct, useDirectory, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
 
 type Standing = { tone: Tone; label: string };
@@ -27,7 +33,6 @@ const shownAs: Record<Shown, Standing> = {
   ShownHeld: { tone: "Warn", label: "Held" },
   ShownStalled: { tone: "Bad", label: "Stalled" },
 };
-const holds: Record<Hold, string> = { NotHeld: "", NoAccount: "no account is signed in", OutOfUsage: "every account is out of usage", NoGitHub: "no GitHub account", Offline: "no network" };
 const stages: Record<Stage, Standing> = {
   Unseen: { tone: "Idle", label: "Not seen" },
   Found: { tone: "Idle", label: "Found" },
@@ -53,21 +58,67 @@ const healths: Record<Health, Standing> = {
   Proposed: { tone: "Warn", label: "fix proposed" },
   GaveUp: { tone: "Bad", label: "gave up" },
 };
-const models: Record<Provider, readonly string[]> = { Claude: ["opus", "sonnet", "haiku"], ChatGPT: ["gpt-5.5", "gpt-5.4", "gpt-5.3-codex"], Grok: ["grok-code"], Gemini: ["pro", "flash"] };
-const field = "h-9 rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
-
-function told(project: Project, at: number, doing: string): string {
-  const seen = shown(project, at);
-  if (seen === "ShownHeld") return `Held: ${holds[project.hold]}`;
-  if (seen === "ShownStalled") return `Stalled. Last pass ${ago(at - project.beat)}`;
-  if (seen === "ShownStopped") return project.model === "" ? "Stopped. Choose a model to start" : "Stopped";
-  return doing !== "" ? doing : `Watching. Nothing to do. Last pass ${ago(at - project.beat)}`;
-}
+const badgeTone: Record<Tone, string> = {
+  Ok: "border-ok/35 bg-ok/10 text-ok",
+  Warn: "border-warn/35 bg-warn/10 text-warn",
+  Bad: "border-destructive/35 bg-destructive/10 text-destructive",
+  Live: "border-info/35 bg-info/10 text-info",
+  Info: "border-info/35 bg-info/10 text-info",
+  Idle: "border-border-strong bg-surface-raised text-muted-foreground",
+};
+const models: Record<Provider, readonly string[]> = {
+  Claude: ["opus", "sonnet", "haiku", "fable", "opus[1m]", "sonnet[1m]"],
+  ChatGPT: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-5.4", "gpt-5.3-codex"],
+  Grok: ["grok-4.7", "grok-code"],
+  Gemini: ["pro", "flash"],
+};
+const customModelValue = "__custom__";
 
 function handedWhy(state: Pr, project: Project, boxed: boolean): string {
   if (state.why !== "NeedsABox") return whys[state.why];
-  if (state.guarded) return "";
-  return boxed && !confines[project.provider] ? `${project.provider} cannot be held to a box` : whys.NeedsABox;
+  if (state.guarded) return whys.Guarded;
+  return boxed && !confines[project.provider] ? `${providerNames[project.provider]} cannot be held to a box` : whys.NeedsABox;
+}
+
+function stageRank(stage: Stage | undefined): number {
+  if (stage === "NeedsPerson") return 0;
+  if (stage === "Merged" || stage === "Closed") return 2;
+  return 1;
+}
+
+function usePullStages(id: string, pulls: readonly PullEntry[]): ReadonlyMap<number, Stage> {
+  const { world } = useSloperator();
+  const numbersKey = pulls.map((pull) => pull.number).join(",");
+  const emptyRef = useRef<ReadonlyMap<number, Stage>>(new Map());
+  const mapRef = useRef<ReadonlyMap<number, Stage>>(emptyRef.current);
+  const subscribe = useCallback((notify: () => void) => {
+    const numbers = numbersKey === "" ? [] : numbersKey.split(",").map(Number);
+    if (numbers.length === 0) {
+      mapRef.current = emptyRef.current;
+      return () => undefined;
+    }
+    const current = new Map<number, Stage>();
+    const fibers = numbers.map((number) =>
+      world.pull(id, number).runFork(
+        Effect.gen(function* () {
+          const machine = yield* PrMachine;
+          yield* Stream.runForEach(machine.changes, (state) =>
+            Effect.sync(() => {
+              if (current.get(number) === state.stage) return;
+              current.set(number, state.stage);
+              mapRef.current = new Map(current);
+              notify();
+            }),
+          );
+        }),
+      ),
+    );
+    return () => {
+      for (const fiber of fibers) fiber.interruptUnsafe();
+    };
+  }, [world, id, numbersKey]);
+  const getSnapshot = useCallback(() => (numbersKey === "" ? emptyRef.current : mapRef.current), [numbersKey]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 function PullDot({ id, number }: { id: string; number: number }) {
@@ -80,16 +131,35 @@ function PullDot({ id, number }: { id: string; number: number }) {
 function ProjectRow({ entry, at, open }: { entry: ProjectEntry; at: number; open: (id: string) => void }) {
   const { world } = useSloperator();
   const { state } = useProject(world.project(entry.id));
+  const pullStages = usePullStages(entry.id, entry.pulls);
   if (!state) return null;
   const { tone, label } = shownAs[shown(state, at)];
+  let openCount = 0;
+  let approvedCount = 0;
+  let waitingCount = 0;
+  for (const stage of pullStages.values()) {
+    if (stage === "Unseen" || stage === "Merged" || stage === "Closed") continue;
+    openCount += 1;
+    if (stage === "Approved" || stage === "Merging") approvedCount += 1;
+    if (stage === "NeedsPerson") waitingCount += 1;
+  }
+  const counts = [
+    openCount > 0 ? `${openCount} open` : "",
+    approvedCount > 0 ? `${approvedCount} approved` : "",
+    waitingCount > 0 ? `${waitingCount} needs you` : "",
+  ].filter((part) => part !== "").join(" · ");
   return (
-    <Row>
+    <Row className="px-4 py-3.5 transition-colors duration-fast ease-standard hover:bg-surface-raised/40">
       <Dot tone={tone} label={label} />
-      <button type="button" onClick={() => open(entry.id)} className="flex min-w-0 flex-1 flex-col rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <span className="truncate text-sm font-medium">{entry.id}</span>
-        <span className="truncate text-xs text-muted-foreground">{told(state, at, entry.doing)}</span>
+      <button type="button" onClick={() => open(entry.id)} className="flex min-w-0 flex-1 flex-col gap-1 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <span className="flex items-center gap-2">
+          <span className="truncate font-mono text-sm font-semibold text-foreground">{entry.id}</span>
+          <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
+        </span>
+        <span className="truncate text-xs text-muted-foreground">{projectTold(state, at, entry.doing)}</span>
       </button>
-      <span aria-label="Open pull requests" className="flex max-w-40 shrink-0 flex-wrap justify-end gap-1">{entry.pulls.map((pull) => <PullDot key={pull.number} id={entry.id} number={pull.number} />)}</span>
+      {counts !== "" && <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{counts}</span>}
+      <span aria-label="Open pull requests" className="flex max-w-32 shrink-0 flex-wrap justify-end gap-1">{entry.pulls.map((pull) => <PullDot key={pull.number} id={entry.id} number={pull.number} />)}</span>
     </Row>
   );
 }
@@ -100,16 +170,24 @@ function PullRow({ id, pull, project, boxed, acting }: { id: string; pull: PullE
   if (!state || state.stage === "Unseen") return null;
   const done = state.stage === "Merged" || state.stage === "Closed";
   const { tone, label } = stages[state.stage];
+  const chipTone: Tone = done ? "Idle" : tone;
+  const meta = [pull.author, state.outside ? "outside" : "", state.guarded ? "guarded" : "", handedWhy(state, project, boxed), state.stage === "NeedsPerson" ? pull.said : ""].filter((part) => part !== "").join(" · ");
   return (
-    <Row className={cn(state.stage === "NeedsPerson" && "order-first", done && "order-last opacity-60")}>
-      <Dot tone={done ? "Idle" : tone} label={label} />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <Out href={pull.url} className="truncate text-sm font-medium no-underline hover:underline">#{pull.number} {pull.title}</Out>
-        <span className="truncate text-xs text-muted-foreground">{[label, pull.author, state.outside ? "outside" : "", state.guarded ? "guarded" : "", handedWhy(state, project, boxed), state.stage === "NeedsPerson" ? pull.said : ""].filter((part) => part !== "").join(" · ")}</span>
+    <Row className={cn("px-4 py-3.5 transition-colors duration-fast ease-standard hover:bg-surface-raised/40", done && "opacity-60")}>
+      <Dot tone={chipTone} label={label} />
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex items-center gap-2">
+          <Out href={pull.url} className="truncate text-sm font-medium text-foreground no-underline hover:text-primary hover:underline">
+            <span className="mr-1.5 font-mono text-xs text-muted-foreground tabular-nums">#{pull.number}</span>
+            {pull.title}
+          </Out>
+          <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[chipTone])}>{label}</span>
+        </div>
+        {meta !== "" && <span className="truncate text-xs text-muted-foreground">{meta}</span>}
       </div>
       {can({ type: "retry" }) && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Maintainer.retry(id, pull.number))}>Send back</Button>}
       <span role="meter" aria-label="Tries" aria-valuemin={0} aria-valuemax={maxAttempts} aria-valuenow={state.attempts} title={`${state.attempts} of ${maxAttempts} tries used`} className="flex shrink-0 gap-0.5">
-        {Array.from({ length: maxAttempts }, (_, index) => <span key={index} className={cn("h-3 w-1 rounded-full", index < state.attempts ? "bg-foreground" : "bg-muted")} />)}
+        {Array.from({ length: maxAttempts }, (_, index) => <span key={index} className={cn("h-3 w-1 rounded-full", index < state.attempts ? "bg-primary" : "bg-surface-raised")} />)}
       </span>
       {!done && state.stage !== "NeedsPerson" && <Dot tone={checks[state.ci].tone} label={checks[state.ci].label} />}
     </Row>
@@ -118,13 +196,14 @@ function PullRow({ id, pull, project, boxed, acting }: { id: string; pull: PullE
 
 function Branch({ id, branch, acting }: { id: string; branch: string; acting: Acting }) {
   const { world } = useSloperator();
-  const { state } = useWatch(world.ci(id, branch));
+  const { state, can } = useWatch(world.ci(id, branch));
   const { tone, label } = healths[state?.health ?? "Green"];
   return (
-    <li className="flex items-center gap-2 rounded-md border border-border py-1 pr-1 pl-2 text-xs">
+    <li className="flex items-center gap-2 rounded-sm border border-border-strong bg-surface-well py-1 pr-1 pl-2.5 text-xs">
       <Dot tone={state?.watching ? tone : "Idle"} label={`${branch} is ${state?.watching ? label : "not watched"}`} />
-      <span className="font-mono">{branch}</span>
-      {state?.watching && state.health !== "Green" && <span className="text-muted-foreground">{label}</span>}
+      <span className="font-mono font-medium text-foreground">{branch}</span>
+      {state?.watching && state.health !== "Green" && <span className={cn("inline-flex items-center rounded-sm border px-1.5 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>}
+      {state?.health === "GaveUp" && can({ type: "retry" }) && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Maintainer.retryCi(id, branch))}>Retry</Button>}
       <Button variant="ghost" size="sm" disabled={acting.busy} aria-label={`Stop watching ${branch}`} onClick={() => void acting.act(Maintainer.unwatchBranch(id, branch))}>×</Button>
     </li>
   );
@@ -145,30 +224,67 @@ function Agent({ id, project, acting }: { id: string; project: Project; acting: 
   const [provider, setProvider] = useState(project.provider);
   const [account, setAccount] = useState(project.account);
   const [model, setModel] = useState(project.model);
-  const changed = provider !== project.provider || account !== project.account || model !== project.model;
+  const presets = models[provider];
+  const [custom, setCustom] = useState(() => project.model !== "" && !models[project.provider].includes(project.model));
+  const signedProviders = Accounts.providers.filter((each) => each === project.provider || accounts.some((entry) => entry.provider === each));
+  const offeredProviders = signedProviders.length > 0 ? signedProviders : Accounts.providers;
+  const changed = provider !== project.provider || account !== project.account || model.trim() !== project.model;
   const fieldId = useId();
-  const listed = `${fieldId}-models`;
+  const selectValue = custom ? customModelValue : (presets.includes(model) ? model : "");
   return (
     <div className="flex flex-wrap items-end gap-3">
-      <div className="flex flex-col gap-1">
-        <Label htmlFor={`${fieldId}-provider`} className="text-xs text-muted-foreground">Subscription</Label>
-        <select id={`${fieldId}-provider`} className={field} value={provider} onChange={(event) => { setProvider(Accounts.providers.find((each) => each === event.target.value) ?? provider); setAccount(""); setModel(""); }}>
-          {Accounts.providers.map((each) => <option key={each} value={each}>{each}</option>)}
-        </select>
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={`${fieldId}-provider`} className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Subscription</Label>
+        <Select
+          id={`${fieldId}-provider`}
+          className="w-36"
+          value={provider}
+          onChange={(event) => {
+            const nextProvider = Accounts.providers.find((each) => each === event.target.value) ?? provider;
+            setProvider(nextProvider);
+            setAccount("");
+            setModel(models[nextProvider][0] ?? "");
+            setCustom(false);
+          }}
+        >
+          {offeredProviders.map((each) => <option key={each} value={each}>{providerNames[each]}</option>)}
+        </Select>
       </div>
-      <div className="flex flex-col gap-1">
-        <Label htmlFor={`${fieldId}-account`} className="text-xs text-muted-foreground">Account</Label>
-        <select id={`${fieldId}-account`} className={field} value={account} onChange={(event) => setAccount(event.target.value)}>
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={`${fieldId}-account`} className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Account</Label>
+        <Select id={`${fieldId}-account`} className="w-48" value={account} onChange={(event) => setAccount(event.target.value)}>
           <option value="">Whichever is active</option>
           {accounts.filter((entry) => entry.provider === provider).map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
-        </select>
+        </Select>
       </div>
-      <div className="flex flex-col gap-1">
-        <Label htmlFor={`${fieldId}-model`} className="text-xs text-muted-foreground">Model</Label>
-        <Input id={`${fieldId}-model`} list={listed} value={model} className="w-40" onChange={(event) => setModel(event.target.value.trim())} />
-        <datalist id={listed}>{models[provider].map((each) => <option key={each} value={each} />)}</datalist>
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={`${fieldId}-model`} className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Model</Label>
+        <Select
+          id={`${fieldId}-model`}
+          className="w-44 font-mono"
+          value={selectValue}
+          onChange={(event) => {
+            if (event.target.value === customModelValue) {
+              setCustom(true);
+              if (presets.includes(model)) setModel("");
+              return;
+            }
+            setCustom(false);
+            setModel(event.target.value);
+          }}
+        >
+          <option value="">Choose a model</option>
+          {presets.map((each) => <option key={each} value={each}>{each}</option>)}
+          <option value={customModelValue}>Custom…</option>
+        </Select>
       </div>
-      {changed && <Button size="sm" disabled={acting.busy || model === ""} onClick={() => void acting.act(Maintainer.setAgent(id, provider, account, model))}>Save</Button>}
+      {custom && (
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={`${fieldId}-custom`} className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Custom model</Label>
+          <Input id={`${fieldId}-custom`} value={model} placeholder="Model name" className="w-40 font-mono" onChange={(event) => setModel(event.target.value)} />
+        </div>
+      )}
+      {changed && <Button size="sm" disabled={acting.busy || model.trim() === ""} onClick={() => void acting.act(Maintainer.setAgent(id, provider, account, model.trim()))}>Save</Button>}
     </div>
   );
 }
@@ -177,31 +293,56 @@ function Instructions({ id, project, acting }: { id: string; project: Project; a
   const [prompt, setPrompt] = useState(project.prompt);
   const fieldId = useId();
   return (
-    <div className="flex flex-col gap-1">
-      <Label htmlFor={fieldId} className="text-xs text-muted-foreground">My instructions</Label>
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor={fieldId} className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">My instructions</Label>
       <Textarea id={fieldId} value={prompt} rows={3} onChange={(event) => setPrompt(event.target.value)} />
       {prompt !== project.prompt && <Button size="sm" className="self-start" disabled={acting.busy} onClick={() => void acting.act(Maintainer.setPrompt(id, prompt))}>Save</Button>}
     </div>
   );
 }
 
+function BoxPlacement({ id, boxed, inBox }: { id: string; boxed: boolean; inBox: boolean }) {
+  const { world } = useSloperator();
+  const boxEntry = useDirectory((directory) => directory.boxes.find((entry) => entry.id === id));
+  const box = useBox(world.box(id)).state;
+  if (!boxed) return <span>{inBox ? "on this Mac: boat.dev is signed out" : "on this Mac"}</span>;
+  if (!box || box.phase === "NoBox") return <span>in a boat.dev box</span>;
+  return <span>{[boxEntry?.name || "boat.dev box", `${box.size} ${memoryOf(box.size)} GB`, box.phase.toLowerCase(), lasting(box.upFor), dollars(costCents(box))].join(" · ")}</span>;
+}
+
+function SpendingAccount({ provider, accountId }: { provider: Provider; accountId: string }) {
+  const { world } = useSloperator();
+  const roster = useRoster(world.roster(provider)).state;
+  const activeId = accountId || roster?.active || "";
+  const label = useDirectory((directory) => directory.accounts.find((entry) => entry.id === activeId)?.label);
+  return <span>{label ? `${providerNames[provider]} · ${label}` : `${providerNames[provider]} · no account`}</span>;
+}
+
 function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: () => void }) {
   const { world } = useSloperator();
   const { state, can } = useProject(world.project(entry.id));
   const boat = useLink(world.boat);
+  const pullStages = usePullStages(entry.id, entry.pulls);
   const acting = useAct();
   const [branch, setBranch] = useState("");
+  const [confirmUnfollow, setConfirmUnfollow] = useState(false);
   if (!state || !boat.state) return null;
   const { id } = entry;
   const { tone, label } = shownAs[shown(state, at)];
   const boxed = placeFor(boat.state, state.inBox) === "InABox";
+  const visiblePulls = entry.pulls
+    .filter((pull) => pullStages.get(pull.number) !== "Unseen")
+    .toSorted((one, other) => stageRank(pullStages.get(one.number)) - stageRank(pullStages.get(other.number)) || one.number - other.number);
   const watch = async (name: string) => {
-    await acting.act(Maintainer.watchBranch(id, name));
+    const trimmed = name.trim();
+    if (trimmed === "" || !can({ type: "watchBranch", branch: trimmed })) return;
+    await acting.act(Maintainer.watchBranch(id, trimmed));
     setBranch("");
   };
   const unfollow = async () => {
-    await acting.act(Maintainer.unfollow(id));
-    close();
+    setConfirmUnfollow(false);
+    const done = await acting.act(Maintainer.unfollow(id));
+    if (done !== undefined) close();
   };
 
   return (
@@ -212,53 +353,78 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
           {acting.busy && <Spinner size="sm" label="Working" />}
           {state.phase === "Stopped" && <Button disabled={acting.busy || !can({ type: "start" })} title={can({ type: "start" }) ? undefined : "Choose a model first"} onClick={() => void acting.act(Maintainer.start(id))}>Start</Button>}
           {can({ type: "stop" }) && <Button variant="outline" disabled={acting.busy} onClick={() => void acting.act(Maintainer.stop(id))}>Stop</Button>}
-          {can({ type: "unfollow" }) && <Button variant="ghost" disabled={acting.busy} onClick={() => void unfollow()}>Unfollow</Button>}
+          {can({ type: "unfollow" }) && <Button variant="ghost" disabled={acting.busy} onClick={() => setConfirmUnfollow(true)}>Unfollow</Button>}
         </>
       }
     >
-      <div className="flex items-center gap-3 text-sm">
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 text-sm">
         <Button variant="ghost" size="sm" onClick={close}>← All</Button>
         <Dot tone={tone} label={label} />
-        <span className="min-w-0 flex-1 truncate">{told(state, at, entry.doing)}</span>
-        <span className="shrink-0 text-xs text-muted-foreground">{[`as ${entry.handle}`, boxed ? "in a boat.dev box" : state.inBox ? "on this Mac: boat.dev is signed out" : "on this Mac"].join(" · ")}</span>
+        <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
+        <span className="min-w-0 flex-1 truncate text-foreground">{projectTold(state, at, entry.doing)}</span>
+        <span className="flex shrink-0 flex-wrap items-center gap-2 font-mono text-xs text-muted-foreground tabular-nums">
+          <span>as {entry.handle}</span>
+          <span>·</span>
+          <SpendingAccount provider={state.provider} accountId={state.account} />
+          <span>·</span>
+          <BoxPlacement id={id} boxed={boxed} inBox={state.inBox} />
+        </span>
       </div>
       <Failed tag={acting.failed} why={acting.why} />
-      <section aria-label="Settings" className="flex flex-col gap-4 rounded-md border border-border p-4">
+      <section aria-label="Settings" className="flex flex-col gap-5 rounded-lg border border-border bg-card p-5">
         <Agent key={`${state.provider}/${state.account}/${state.model}`} id={id} project={state} acting={acting} />
         <Instructions key={state.prompt} id={id} project={state} acting={acting} />
-        <div className="grid grid-cols-2 gap-x-6 gap-y-2">
+        <div className="grid grid-cols-1 gap-x-6 gap-y-2.5 border-t border-border pt-4 sm:grid-cols-2">
           <Toggle label="Wait for CI before merging" on={state.waitForCi} offered={can({ type: "setWaitForCi", on: !state.waitForCi })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setWaitForCi(id, on))} />
           <Toggle label="Run in a container" on={state.inBox} offered={can({ type: "setInBox", on: !state.inBox }) && (boat.state.offered || state.inBox)} busy={acting.busy} set={(on) => void acting.act(Maintainer.setInBox(id, on))} />
           <Toggle label="Watch CI and fix" on={state.fixCi} offered={can({ type: "setFixCi", on: !state.fixCi })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setFixCi(id, on))} />
           <Toggle label="Allow outside code on this Mac" on={state.runsOutsideCode} offered={can({ type: "setRunsOutsideCode", on: !state.runsOutsideCode })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setRunsOutsideCode(id, on))} />
-          <Toggle label="Offer traces to slop.cash (this project's runs stay on this Mac, cleaned)" on={state.traces} offered={can({ type: "setTraces", on: !state.traces })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setTraces(id, on))} />
         </div>
         {state.fixCi && (
-          <ul aria-label="Watched branches" className="flex flex-wrap items-center gap-2">
+          <ul aria-label="Watched branches" className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
             {state.branches.map((name) => <Branch key={name} id={id} branch={name} acting={acting} />)}
-            <li className="flex items-center gap-2">
-              <Input aria-label="Branch to watch" placeholder={entry.base} value={branch} className="h-8 w-36" onChange={(event) => setBranch(event.target.value.trim())} />
-              <Button variant="outline" size="sm" disabled={acting.busy || !can({ type: "watchBranch", branch: branch || entry.base })} onClick={() => void watch(branch || entry.base)}>Watch</Button>
+            <li>
+              <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); void watch(branch || entry.base); }}>
+                <Input aria-label="Branch to watch" placeholder={entry.base} value={branch} className="h-8 w-36 font-mono text-xs" onChange={(event) => setBranch(event.target.value)} />
+                <Button type="submit" variant="outline" size="sm" disabled={acting.busy || !can({ type: "watchBranch", branch: (branch || entry.base).trim() })}>Watch</Button>
+              </form>
             </li>
           </ul>
         )}
       </section>
-      {entry.pulls.length === 0 ? <EmptyState title="No pull requests yet" /> : <ul aria-label="Pull requests" className="flex flex-col">{entry.pulls.map((pull) => <PullRow key={pull.number} id={id} pull={pull} project={state} boxed={boxed} acting={acting} />)}</ul>}
-      <LogView name={id} />
+      {visiblePulls.length === 0 ? <EmptyState title="No pull requests yet" /> : <ul aria-label="Pull requests" className="flex flex-col divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">{visiblePulls.map((pull) => <PullRow key={pull.number} id={id} pull={pull} project={state} boxed={boxed} acting={acting} />)}</ul>}
+      <LogView name={id} label={`Log of ${id}`} className="bg-surface-well" />
+      <Dialog open={confirmUnfollow} onOpenChange={setConfirmUnfollow}>
+        <DialogContent>
+          <DialogTitle>Unfollow {id}?</DialogTitle>
+          <p className="text-sm text-muted-foreground">Stops watching and clears local settings and logs. Nothing on GitHub is changed.</p>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setConfirmUnfollow(false)}>Keep</Button>
+            <Button variant="destructive" onClick={() => void unfollow()}>Unfollow</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </Screen>
   );
 }
 
-export function MaintainerScreen() {
+export function MaintainerScreen({ picked: controlledPicked, onPick }: { picked?: string; onPick?: (id: string) => void }) {
+  const { world } = useSloperator();
   const projects = useDirectory((directory) => directory.projects);
   const at = useDirectory((directory) => directory.at);
-  const { act, busy, failed, why } = useAct();
-  const [picked, setPicked] = useState("");
+  const github = useGitHub(world.github).state;
+  const { act, busy, failed, why, clear } = useAct();
+  const [localPicked, setLocalPicked] = useState("");
   const [offered, setOffered] = useState<readonly Repository[] | undefined>(undefined);
+  const [filter, setFilter] = useState("");
+  const picked = controlledPicked ?? localPicked;
+  const setPicked = onPick ?? setLocalPicked;
   const entry = projects.find((each) => each.id === picked);
   if (entry) return <Detail key={entry.id} entry={entry} at={at} close={() => setPicked("")} />;
 
   const open = async (next: boolean) => {
+    clear();
+    setFilter("");
     setOffered(next ? [] : undefined);
     if (next) setOffered((await act(Maintainer.candidates())) ?? []);
   };
@@ -268,17 +434,35 @@ export function MaintainerScreen() {
     setOffered(undefined);
     setPicked(followed);
   };
+  const query = filter.trim().toLowerCase();
+  const shownRepos = (offered ?? []).filter((repo) => query === "" || repo.id.toLowerCase().includes(query));
+  const emptyTitle = !github?.active
+    ? "Sign in to a GitHub account that maintains a repository"
+    : projects.length > 0
+      ? "All maintainable repositories are already followed"
+      : "No repositories this GitHub account may merge";
 
   return (
     <Screen title="Maintainer" actions={<Button onClick={() => void open(true)}>Follow a repository</Button>}>
-      {projects.length === 0 ? <EmptyState title="Follow a repository you maintain" /> : <ul>{projects.map((each) => <ProjectRow key={each.id} entry={each} at={at} open={setPicked} />)}</ul>}
+      {projects.length === 0 ? (
+        <EmptyState title="Follow a repository you maintain">
+          <Button onClick={() => void open(true)}>Follow a repository</Button>
+        </EmptyState>
+      ) : (
+        <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">{projects.map((each) => <ProjectRow key={each.id} entry={each} at={at} open={setPicked} />)}</ul>
+      )}
       <Dialog open={offered !== undefined} onOpenChange={(next) => void open(next)}>
         <DialogContent>
           <DialogTitle>Follow a repository</DialogTitle>
           <Failed tag={failed} why={why} />
-          {busy ? <Spinner size="sm" label="Reading your repositories" /> : offered?.length === 0 ? (failed === "" && <EmptyState title="Sign in to a GitHub account that maintains a repository" />) : (
-            <div className="flex max-h-80 flex-col gap-2 overflow-y-auto py-2">
-              {offered?.map((repo) => <Button key={repo.id} variant="outline" className="justify-start" onClick={() => void follow(repo)}>{repo.id}</Button>)}
+          {busy ? <Spinner size="sm" label="Reading your repositories" /> : offered?.length === 0 ? (failed === "" && <EmptyState title={emptyTitle} />) : (
+            <div className="flex flex-col gap-2.5 py-2">
+              <Input aria-label="Filter repositories" placeholder="Filter repositories…" value={filter} onChange={(event) => setFilter(event.target.value)} />
+              <div className="flex max-h-80 flex-col gap-2 overflow-y-auto">
+                {shownRepos.length === 0 ? <p className="py-4 text-center text-sm text-muted-foreground">No matching repositories</p> : shownRepos.map((repo) => (
+                  <Button key={repo.id} variant="outline" className="justify-start font-mono text-xs" onClick={() => void follow(repo)}>{repo.id}</Button>
+                ))}
+              </div>
             </div>
           )}
         </DialogContent>

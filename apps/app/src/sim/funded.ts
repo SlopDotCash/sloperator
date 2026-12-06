@@ -1,6 +1,6 @@
-import type { SimGitHub } from "./github.ts";
+import { tokenLogin, type SimGitHub } from "./github.ts";
 import { answered, bearer, sentJson, type Part } from "./part.ts";
-import { simPull, simRepo, type SimPull, type SimRepo, type SimRepos } from "./repos.ts";
+import { simPull, simRepo, since, validPullTarget, type SimPull, type SimRepo, type SimRepos, type SimReview } from "./repos.ts";
 
 export interface SimGap {
   readonly slug: string;
@@ -26,7 +26,6 @@ export const refOf = (repo: string, name: number | string): string => `${repo}#$
 const nodeOf = (repo: string, number: number): string => `PR_${repo.replace(/[^A-Za-z0-9]/g, "")}${number}`;
 const headOf = (repo: string, owner: string, branch: string): string => `${repo}|${owner}:${branch}`;
 const nextNumber = (repo: SimRepo): number => Math.max(50, ...repo.pulls.map((pull) => pull.number)) + 1;
-const since = (repos: SimRepos, at: number): number => Math.floor((at - (repos.origin ?? at)) / 1000);
 const openPulls = (repo: SimRepo, now: number): SimPull[] => repo.pulls.filter((pull) => pull.arrives <= now && pull.state === "open");
 const said = (sent: unknown, field: string): string | undefined => {
   if (typeof sent !== "object" || sent === null || !(field in sent)) return undefined;
@@ -65,9 +64,9 @@ export function simFunded(repos: SimRepos): SimFunded {
   });
   asi.pulls.push(
     simPull(repos, { ...outsider, number: 64, title: "Cache embeddings between runs", headRepo: "charles-b/asi", branch: "cache-embeddings", files: ["packages/core/src/embed.ts"] }, asi.id),
-    simPull(repos, { number: 65, title: "Streaming tool results", author: "mary-s", association: "CONTRIBUTOR", headRepo: "mary-s/asi", branch: "streaming", files: ["packages/core/src/tools.ts"] }, asi.id),
+    simPull(repos, { number: 65, title: "Streaming tool results", author: "mary-s", association: "CONTRIBUTOR", headRepo: "mary-s/asi", branch: "streaming", draft: true, files: ["packages/core/src/tools.ts"] }, asi.id),
     simPull(repos, { number: 66, title: "Bound the planner's step count", author: "ada-lovelace", association: "CONTRIBUTOR", headRepo: "ada-lovelace/asi", branch: "bound-steps", files: ["packages/core/src/planner.ts"] }, asi.id),
-    simPull(repos, { ...outsider, number: 67, title: "Scope memory lookups to a namespace", headRepo: "charles-b/asi", branch: "namespace", files: ["packages/core/src/memory.ts"] }, asi.id),
+    simPull(repos, { ...outsider, number: 67, title: "Scope memory lookups to a namespace", headRepo: "charles-b/asi", branch: "namespace", reviews: [{ login: "shaw", type: "User", state: "COMMENTED" }], files: ["packages/core/src/memory.ts"] }, asi.id),
   );
   funded.assigned.set(refOf(asi.id, 57), ["mary-s"]);
   funded.drafts.add(refOf(asi.id, 65));
@@ -101,9 +100,10 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
     request: (ask, at) => {
       const url = new URL(ask.url);
       if (url.origin !== "https://api.github.com") return undefined;
+      if (repos.limited) return answered({ message: "API rate limit exceeded for user." }, 403, { "x-ratelimit-remaining": "0" });
       const [, root, owner, name, ...rest] = url.pathname.split("/");
       const repo = repos.repos.get(`${owner ?? ""}/${name ?? ""}`);
-      const login = github.tokens.get(bearer(ask));
+      const login = tokenLogin(github, bearer(ask));
       if (root !== "repos" || !repo || !login || (repo.isPrivate && !repo.may[login])) return undefined;
       const now = since(repos, at);
       const path = rest.join("/");
@@ -115,7 +115,7 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
           })),
           ...openPulls(repo, now).map((pull) => {
             const page = `https://github.com/${repo.id}/pull/${pull.number}`;
-            return { number: pull.number, title: pull.title, body: bodyOf(funded, repo, pull), html_url: page, user: { login: pull.author }, labels: funded.fees.has(refOf(repo.id, pull.number)) ? [{ name: "slopbot:fee-needed" }] : [], assignees: [], draft: funded.drafts.has(refOf(repo.id, pull.number)), pull_request: { html_url: page } };
+            return { number: pull.number, title: pull.title, body: bodyOf(funded, repo, pull), html_url: page, user: { login: pull.author }, labels: funded.fees.has(refOf(repo.id, pull.number)) ? [{ name: "slopbot:fee-needed" }] : [], assignees: [], draft: pull.draft || funded.drafts.has(refOf(repo.id, pull.number)), pull_request: { html_url: page } };
           }),
         ], url));
       }
@@ -131,15 +131,19 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
           return answered({ message: "Validation Failed", errors: [{ resource: "PullRequest", code: "custom", message: "The head branch is not allowed to open pull requests here" }] }, 422);
         }
         const sent = sentJson(ask);
-        const head = said(sent, "head") ?? "";
-        funded.bodies.set(headOf(repo.id, head.includes(":") ? (head.split(":")[0] ?? "") : (owner ?? ""), head.split(":").at(-1) ?? ""), said(sent, "body") ?? "");
+        if (!validPullTarget(repos, repo, now, sent)) return undefined;
+        const headRef = said(sent, "head") ?? "";
+        funded.bodies.set(headOf(repo.id, headRef.includes(":") ? (headRef.split(":")[0] ?? "") : (owner ?? ""), headRef.split(":").at(-1) ?? ""), said(sent, "body") ?? "");
         return undefined;
       }
       const pull = rest[0] === "pulls" ? openPulls(repo, now).find((found) => String(found.number) === rest[1]) : undefined;
       if (!pull) return undefined;
       const ref = refOf(repo.id, pull.number);
       if (rest.length === 2 && ask.method === "GET" && ask.headers?.accept === "application/vnd.github.diff") return { status: 200, body: diffOf(pull), headers: {} };
-      if (rest[2] === "reviews" && ask.method === "GET") return answered((funded.reviews.get(ref) ?? []).map((reviewer) => ({ user: { login: reviewer }, state: "COMMENTED" })));
+      if (rest[2] === "reviews" && ask.method === "GET") {
+        const extra: SimReview[] = (funded.reviews.get(ref) ?? []).filter((reviewer) => !pull.reviews.some((entry) => entry.login === reviewer)).map((reviewer) => ({ login: reviewer, type: "User", state: "COMMENTED" }));
+        return answered([...pull.reviews, ...extra].map((review) => ({ user: { login: review.login, type: review.type ?? "User" }, state: review.state })));
+      }
       if (rest[2] === "reviews" && ask.method === "POST") {
         funded.reviews.set(ref, [...(funded.reviews.get(ref) ?? []), login]);
         return undefined;

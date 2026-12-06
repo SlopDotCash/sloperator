@@ -1,20 +1,71 @@
-// spec/app/github/index.md, "There is an active account whenever the person holds any"; spec/app/accounts/roster.md, "There is an active account whenever the person holds any, and the counts agree with it"
+// spec/app/github/index.md, "There is an active account whenever the person holds any"; spec/app/accounts/roster.md, "There is an active account whenever the person holds any, and the counts agree with it"; spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/contributor/index.md, "Story: Contribute where it pays most"; spec/app/traces/index.md, "Story: Store my traces in slop.cash"; spec/app/boat/box.md, "Story: Run a job off my Mac"
 import { always } from "@antithesishq/bombadil";
 import { extract } from "@antithesishq/bombadil/browser";
 export * from "@antithesishq/bombadil/browser/defaults";
 
 const agrees = extract(({ window }) => {
-  interface Kept { readonly held: number; readonly active: string }
-  interface Listed { readonly github?: readonly { readonly handle: string }[]; readonly accounts?: readonly { readonly id: string; readonly provider: string }[] }
-  const read = (key: string): unknown => JSON.parse(window.localStorage.getItem(key) ?? "null");
+  interface Kept { readonly held: number; readonly active: string; readonly handles?: readonly string[]; readonly members?: readonly string[] }
+  interface ProjectKept { readonly followed: boolean }
+  interface QueueKept { readonly open: number; readonly dry: number; readonly current: string }
+  interface TraceKept { readonly stage: string }
+  interface BoxKept { readonly phase: string }
+  interface Listed {
+    readonly github?: readonly { readonly handle: string }[];
+    readonly accounts?: readonly { readonly id: string; readonly provider: string }[];
+    readonly projects?: readonly { readonly id: string }[];
+    readonly funded?: readonly { readonly id: string }[];
+    readonly traces?: readonly { readonly id: string }[];
+    readonly boxes?: readonly { readonly id: string }[];
+  }
+  const read = (key: string): unknown => {
+    try {
+      const raw = window.localStorage.getItem(key);
+      return raw === null ? null : JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  };
   const directory = read("directory") as Listed | null;
-  const matches = (kept: Kept | null, names: readonly string[]) => (kept?.held ?? 0) === names.length && ((kept?.active ?? "") === "" || names.includes(kept?.active ?? ""));
+  const matches = (kept: Kept | null, names: readonly string[], set?: readonly string[]) =>
+    (kept?.held ?? 0) === names.length
+    && ((kept?.active ?? "") === "" || names.includes(kept?.active ?? ""))
+    && (set === undefined || (set.length === names.length && names.every((name) => set.includes(name))));
+  const github = read("github") as Kept | null;
+  const projects = directory?.projects ?? [];
+  const funded = directory?.funded ?? [];
+  const traces = directory?.traces ?? [];
+  const boxes = directory?.boxes ?? [];
+  const queue = read("queue") as QueueKept | null;
   return {
-    github: matches(read("github") as Kept | null, (directory?.github ?? []).map((entry) => entry.handle)),
-    accounts: ["Claude", "ChatGPT", "Grok", "Gemini"].every((provider) => matches(read(`roster/${provider}`) as Kept | null, (directory?.accounts ?? []).filter((entry) => entry.provider === provider).map((entry) => entry.id))),
+    github: matches(github, (directory?.github ?? []).map((entry) => entry.handle), github?.handles),
+    accounts: ["Claude", "ChatGPT", "Grok", "Gemini"].every((provider) => {
+      const roster = read(`roster/${provider}`) as Kept | null;
+      return matches(roster, (directory?.accounts ?? []).filter((entry) => entry.provider === provider).map((entry) => entry.id), roster?.members);
+    }),
+    projects: projects.every((entry) => {
+      const state = read(`project/${entry.id}`) as ProjectKept | null;
+      return state === null || state.followed;
+    }),
+    contributor: queue === null || (queue.open + queue.dry === funded.length && (queue.current === "" || funded.some((entry) => entry.id === queue.current))),
+    traces: traces.every((entry) => {
+      const state = read(`trace/${entry.id}`) as TraceKept | null;
+      return state === null || state.stage !== "NoTrace";
+    }),
+    boxes: boxes.every((entry) => {
+      const state = read(`box/${entry.id}`) as BoxKept | null;
+      return state === null || ["NoBox", "Starting", "Idle", "Busy", "Stopping"].includes(state.phase);
+    }),
   };
 });
 
 export const everyGitHubAccountHeldIsListed = always(() => agrees.current.github);
 
 export const everySubscriptionAccountHeldIsListed = always(() => agrees.current.accounts);
+
+export const everyFollowedProjectIsTracked = always(() => agrees.current.projects);
+
+export const everyFundedProjectAgreesWithQueue = always(() => agrees.current.contributor);
+
+export const everyListedTraceExists = always(() => agrees.current.traces);
+
+export const everyListedBoxIsValid = always(() => agrees.current.boxes);

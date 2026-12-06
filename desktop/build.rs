@@ -2,6 +2,7 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "host_run",
+            "host_install",
             "host_stop",
             "host_say",
             "host_reset",

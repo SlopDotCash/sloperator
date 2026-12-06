@@ -11,15 +11,14 @@ export type ProgressProps = Omit<ComponentProps<typeof ProgressPrimitive.Root>, 
 
 /** A bar for work whose length is known. Name it with `aria-label`. */
 export function Progress({ value, max = 100, className, ...props }: ProgressProps) {
-  // Radix reads a value outside 0 to `max` as unknown, so it is given the one the bar shows.
   const validMax = Number.isFinite(max) && max > 0;
   const safeMax = validMax ? max : 100;
   const done = value == null || !Number.isFinite(value) ? null : validMax ? Math.min(Math.max(value, 0), max) : 0;
   const ratio = done === null || !validMax ? 0 : done / max;
   return (
-    <ProgressPrimitive.Root value={done} max={safeMax} className={cn("h-2 w-full overflow-hidden rounded-lg bg-secondary", className)} {...props}>
+    <ProgressPrimitive.Root value={done} max={safeMax} className={cn("h-2 w-full overflow-hidden rounded-full bg-surface-raised", className)} {...props}>
       <ProgressPrimitive.Indicator
-        className={cn("size-full origin-left bg-primary transition-transform motion-reduce:transition-none", done === null && "animate-pulse motion-reduce:animate-none")}
+        className={cn("size-full origin-left rounded-full bg-primary transition-transform duration-base ease-standard motion-reduce:transition-none", done === null && "animate-pulse motion-reduce:animate-none")}
         style={done === null ? undefined : { transform: `scaleX(${ratio})` }}
       />
     </ProgressPrimitive.Root>

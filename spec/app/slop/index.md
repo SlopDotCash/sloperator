@@ -3,8 +3,9 @@
 Whether Sloperator may write to slop.cash for the person: record a run and
 store its trace. Reading the funded projects needs no sign-in. slop.cash
 signs a person in through GitHub, on its own page, and what it grants lasts
-ten minutes; Sloperator asks again when it next has something to store, and
-the person, never the agent, approves each time.
+ten minutes; Sloperator asks again on the Contributor screen only when
+contribution traces wait to be stored, and the person, never the agent,
+approves each time.
 Why: [PRD, Traces](../../product/prd.md#traces).
 
 ## Story: Sign in to slop.cash

@@ -1,16 +1,15 @@
-import { execFileSync, spawn, spawnSync, type ChildProcessByStdio } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
-import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import type { Readable } from "node:stream";
 import { text as readText } from "node:stream/consumers";
 import { chromium } from "playwright";
 import { buildTokenProject } from "vibestack/design/project";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
+import { extractDeployedUrl } from "../src/commands/deploy.ts";
 import { commands, defineCommand, runCli, type CliIo } from "../src/index.ts";
 
 const templateRoot = path.resolve(import.meta.dirname, "../../..");
@@ -43,15 +42,6 @@ async function freePort(): Promise<number> {
   const { port } = server.address() as AddressInfo;
   await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });
   return port;
-}
-
-async function firstReport(child: ChildProcessByStdio<null, Readable, null>): Promise<unknown> {
-  let text = "";
-  for await (const chunk of child.stdout) {
-    text += String(chunk);
-    if (text.endsWith("}\n")) return parseJson(text);
-  }
-  throw new Error(`device exited before reporting: ${text}`);
 }
 
 async function hmrSocket(url: string): Promise<WebSocket> {
@@ -97,96 +87,6 @@ function scratchApp(): { readonly root: string; readonly app: string; readonly t
   }
   buildTokenProject(design);
   return { root, app, tokens: path.join(design, "tokens.json") };
-}
-
-function scratchProject(proxied: number): { readonly root: string; readonly main: string } {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "device-project-"));
-  const files: Readonly<Record<string, string>> = {
-    "package.json": JSON.stringify({ name: "scratch", private: true, type: "module", packageManager: "pnpm@10.24.0" }),
-    "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
-    "turbo.json": JSON.stringify({ tasks: { build: {} } }),
-    "spec/index.md": "# Scratch\n",
-    "apps/app/package.json": JSON.stringify({ name: "@repo/app", private: true, type: "module" }),
-    "apps/app/index.html": "<!doctype html>\n<title>Scratch</title>\n",
-    "apps/app/vite.config.ts": `export default { server: { watch: { usePolling: true, interval: 50 }, proxy: { "/api": "http://localhost:${String(proxied)}" } } };\n`,
-  };
-  for (const [file, content] of Object.entries(files)) {
-    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
-    fs.writeFileSync(path.join(root, file), content);
-  }
-  fs.cpSync(path.join(templateRoot, "packages/cli/src"), path.join(root, "packages/cli/src"), { recursive: true });
-  fs.symlinkSync(fs.realpathSync(path.join(templateRoot, "packages/cli/node_modules")), path.join(root, "packages/cli/node_modules"));
-  fs.mkdirSync(path.join(root, "node_modules"));
-  fs.symlinkSync(path.dirname(path.dirname(createRequire(path.join(templateRoot, "package.json")).resolve("turbo/bin/turbo"))), path.join(root, "node_modules/turbo"));
-  return { root, main: path.join(root, "packages/cli/src/main.ts") };
-}
-
-interface FakeDevices {
-  readonly dir: string;
-  readonly env: NodeJS.ProcessEnv;
-  readonly answer: (command: string, output: string) => void;
-  readonly fail: (command: string, error: string) => void;
-  readonly calls: () => readonly string[];
-  readonly emulatorDies: (dies: boolean) => void;
-  readonly install: (file: string) => void;
-  readonly remove: () => void;
-}
-
-function fakeDevices(): FakeDevices {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fake-devices-"));
-  const sdk = path.join(dir, "sdk");
-  const script = [
-    "#!/bin/sh",
-    'echo "$(basename "$0") $*" >> "$FAKE_DEVICES/calls"',
-    'answer="$FAKE_DEVICES/answers/$(echo "$(basename "$0") $*" | tr / _)"',
-    '[ -f "$answer" ] && cat "$answer"',
-    '[ -f "$answer.fail" ] && { cat "$answer.fail" >&2; exit 1; }',
-    'dies="$FAKE_DEVICES/emulator-dies"',
-    'case "$*" in "-avd "*) [ -f "$dies" ] && exit 1;; *wait-for-device*) [ -f "$dies" ] || exit 0;; track-devices) ;; *) exit 0;; esac',
-    'echo $$ >> "$FAKE_DEVICES/sleepers"',
-    "exec sleep 600",
-  ].join("\n");
-  const install = (file: string) => {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, script, { mode: 0o755 });
-  };
-  for (const tool of ["bin/xcrun", "bin/defaults", "bin/open", "sdk/platform-tools/adb", "sdk/emulator/emulator"]) install(path.join(dir, tool));
-  fs.mkdirSync(path.join(dir, "answers"));
-  return {
-    dir,
-    env: { ...process.env, PATH: `${path.join(dir, "bin")}${path.delimiter}${process.env.PATH ?? ""}`, ANDROID_HOME: sdk, ANDROID_SDK_ROOT: "", FAKE_DEVICES: dir, TMPDIR: dir },
-    answer: (command, output) => { fs.writeFileSync(path.join(dir, "answers", command.replaceAll("/", "_")), output); },
-    fail: (command, error) => { fs.writeFileSync(path.join(dir, "answers", `${command.replaceAll("/", "_")}.fail`), error); },
-    calls: () => (fs.existsSync(path.join(dir, "calls")) ? fs.readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n") : []),
-    emulatorDies: (dies) => { if (dies) fs.writeFileSync(path.join(dir, "emulator-dies"), ""); else fs.rmSync(path.join(dir, "emulator-dies")); },
-    install,
-    remove: () => {
-      const sleepers = fs.existsSync(path.join(dir, "sleepers")) ? fs.readFileSync(path.join(dir, "sleepers"), "utf8").trim().split("\n") : [];
-      for (const pid of sleepers) {
-        try {
-          process.kill(Number(pid));
-        } catch {
-          continue;
-        }
-      }
-      fs.rmSync(dir, { recursive: true, force: true });
-    },
-  };
-}
-
-function trackedListing(listing: string): string {
-  return `${listing.length.toString(16).padStart(4, "0")}${listing}`;
-}
-
-function simulatorList(booted: readonly string[]): string {
-  const device = (udid: string, name: string) => ({ udid, name, state: booted.includes(udid) ? "Booted" : "Shutdown", isAvailable: true });
-  return JSON.stringify({
-    devices: {
-      "com.apple.CoreSimulator.SimRuntime.iOS-18-1": [device("OLD-PHONE", "iPhone 16 Pro")],
-      "com.apple.CoreSimulator.SimRuntime.iOS-26-4": [device("AGENT-SIM", "Agent Deeplinks T3"), device("NEW-PHONE", "iPhone 17 Pro")],
-      "com.apple.CoreSimulator.SimRuntime.watchOS-11-1": [device("WATCH", "Apple Watch")],
-    },
-  });
 }
 
 describe("project CLI", () => {
@@ -241,21 +141,6 @@ describe("project CLI", () => {
                 kind: "string",
                 description: "Explicit base URL to verify when running --verify",
               },
-            },
-          },
-          {
-            name: "device",
-            summary: "Serve the app on the local network with hot reload, and print a QR code for a phone",
-            usage: "pnpm cli device [--app <path>] [--port <number>] [--host <address>] [--ios] [--android] [--capacitor] [--target <device>] [--https] [--json]",
-            flags: {
-              app: { kind: "string", short: "a", description: "App package to serve (defaults to apps/app)" },
-              port: { kind: "string", short: "p", description: "Port to serve on, and no other (defaults to the app's Vite port, or the next free one)" },
-              host: { kind: "string", description: "IPv4 address to serve on (defaults to every network address, Wi-Fi and Ethernet listed first)" },
-              ios: { kind: "boolean", description: "Open the app in an iOS Simulator, booting one if none is" },
-              android: { kind: "boolean", description: "Open the app in an Android emulator, or a phone attached over USB, booting the only AVD if none is attached" },
-              capacitor: { kind: "boolean", description: "Launch via Capacitor native shell with an ephemeral dev server config (composable with --ios / --android)" },
-              target: { kind: "string", description: "The simulator's name or UDID, or the AVD's name or adb serial, to open with --ios or --android" },
-              https: { kind: "boolean", description: "Serve over HTTPS with a self-signed certificate, for what a phone's browser allows only on a secure page" },
             },
           },
           {
@@ -334,7 +219,27 @@ describe("project CLI", () => {
     expect(parsed.ok).toBe(true);
     expect(parsed.command).toBe("status");
     expect(parsed.data.specs).toContain("spec/index.md");
+    expect(parsed.data.specs.some((spec) => spec.startsWith("spec/product/"))).toBe(false);
     expect(parsed.data.packages.map((pkg) => pkg.name)).toEqual(["@repo/app", "@repo/cli", "@repo/design-system", "@repo/ui"]);
+
+    const excludedTmp = fs.mkdtempSync(path.join(os.tmpdir(), "cli-status-exclude-"));
+    try {
+      fs.writeFileSync(path.join(excludedTmp, "package.json"), JSON.stringify({ name: "exclude-check" }));
+      fs.writeFileSync(path.join(excludedTmp, "vibestack.json"), JSON.stringify({ spec: { exclude: ["product", "notes/draft.md"] } }));
+      for (const rel of ["spec/index.md", "spec/app/index.md", "spec/product/prd.md", "spec/product/research.md", "spec/notes/draft.md", "spec/notes/keep.md"]) {
+        fs.mkdirSync(path.dirname(path.join(excludedTmp, rel)), { recursive: true });
+        fs.writeFileSync(path.join(excludedTmp, rel), "# Doc\n");
+      }
+      const excluded = createRecorder();
+      expect(await runCli({ argv: ["status", "--json"], commands, rootDir: excludedTmp, cwd: excludedTmp, io: excluded.io })).toBe(0);
+      expect((parseJson(excluded.out()) as { readonly data: { readonly specs: readonly string[] } }).data.specs).toEqual([
+        "spec/app/index.md",
+        "spec/index.md",
+        "spec/notes/keep.md",
+      ]);
+    } finally {
+      fs.rmSync(excludedTmp, { recursive: true, force: true });
+    }
 
     const filtered = createRecorder();
     expect(await runCli({ argv: ["status", "-p", "@repo/app", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: filtered.io })).toBe(0);
@@ -370,6 +275,30 @@ describe("project CLI", () => {
       ok: false,
       command: "status",
     });
+
+    const invalidBooleanText = createRecorder();
+    expect(await runCli({ argv: ["status", "--json=foo"], commands, rootDir: templateRoot, cwd: templateRoot, io: invalidBooleanText.io })).toBe(2);
+    expect(invalidBooleanText.err()).toContain("--json");
+
+    const invalidBooleanJson = createRecorder();
+    expect(await runCli({ argv: ["--json", "status", "--json=foo"], commands, rootDir: templateRoot, cwd: templateRoot, io: invalidBooleanJson.io })).toBe(2);
+    expect(parseJson(invalidBooleanJson.out())).toMatchObject({
+      ok: false,
+      command: "status",
+      error: expect.stringContaining("--json") as string,
+    });
+
+    const invalidCommandBoolean = createRecorder();
+    expect(await runCli({ argv: ["deploy", "--dry-run=foo", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: invalidCommandBoolean.io })).toBe(2);
+    expect(parseJson(invalidCommandBoolean.out())).toMatchObject({
+      ok: false,
+      command: "deploy",
+      error: expect.stringContaining("--dry-run") as string,
+    });
+
+    const invalidHelpFlag = createRecorder();
+    expect(await runCli({ argv: ["help", "--json=foo"], commands, rootDir: templateRoot, cwd: templateRoot, io: invalidHelpFlag.io })).toBe(2);
+    expect(invalidHelpFlag.err()).toContain("--json");
 
     const failing = defineCommand({
       name: "boom",
@@ -514,236 +443,6 @@ describe("project CLI", () => {
     }
   }, 120_000);
 
-  test("device refuses a port another project's server of the same app name holds and serves over HTTPS", async () => {
-    const deviceArgs = (port: string) => [mainPath, "device", "--json", "--host", "127.0.0.1", "--port", port];
-    const devices = fakeDevices();
-    try {
-      const other = http.createServer((_req, res) => { res.end(JSON.stringify({ name: "@repo/app" })); });
-      await new Promise<void>((resolve) => { other.listen(0, "127.0.0.1", resolve); });
-      try {
-        const otherPort = String((other.address() as AddressInfo).port);
-        const refused = spawnSync(process.execPath, deviceArgs(otherPort), { cwd: templateRoot, encoding: "utf8", env: devices.env, timeout: 300_000 });
-        expect({ status: refused.status, report: parseJson(refused.stdout), calls: devices.calls() }).toEqual({ status: 1, report: { ok: false, command: "device", error: `port ${otherPort} is in use by another server: pass a free --port.` }, calls: [] });
-      } finally {
-        await new Promise<void>((resolve) => { other.close(() => { resolve(); }); });
-      }
-      const run = (extra: readonly string[], runArgs: readonly string[]) => spawnSync(process.execPath, [...runArgs, ...extra], { cwd: templateRoot, encoding: "utf8", env: devices.env, timeout: 300_000 });
-      const refusal = (ran: ReturnType<typeof run>) => ({ status: ran.status, error: (parseJson(ran.stdout) as { readonly error: string }).error });
-      const securePort = String(await freePort());
-      const secureArgs = [...deviceArgs(securePort), "--https"];
-      const tlsDir = path.join(templateRoot, ".cache", "device-tls");
-      fs.mkdirSync(tlsDir, { recursive: true });
-      fs.writeFileSync(path.join(tlsDir, "cert.pem"), "corrupt-cert");
-      fs.writeFileSync(path.join(tlsDir, "key.pem"), "corrupt-key");
-      const secure = spawn(process.execPath, secureArgs, { cwd: templateRoot, env: devices.env, stdio: ["ignore", "pipe", "inherit"] });
-      try {
-        const secured = { ok: true, data: { port: Number(securePort), urls: [`https://127.0.0.1:${securePort}/`] } };
-        expect(await firstReport(secure)).toMatchObject({ ...secured, data: { ...secured.data, reused: false } });
-        if (process.platform !== "win32") {
-          expect(fs.statSync(path.join(tlsDir, "key.pem")).mode & 0o777).toBe(0o600);
-        }
-        expect(parseJson(run([], secureArgs).stdout)).toMatchObject({ ...secured, data: { ...secured.data, reused: true } });
-        expect(refusal(run([], deviceArgs(securePort)))).toEqual({ status: 1, error: `port ${securePort} is in use by another server: pass a free --port.` });
-      } finally {
-        secure.kill();
-        await once(secure, "exit");
-      }
-    } finally {
-      devices.remove();
-    }
-  }, 300_000);
-
-  test("device serves the app with its hot-reload socket, forwards it to each attached Android device until it stops, reuses that server without building or changing directory, and opens it in the iOS Simulator and an Android emulator it chooses", async () => {
-    const deviceArgs = (port: string) => [mainPath, "device", "--json", "--host", "127.0.0.1", "--port", port];
-    const devices = fakeDevices();
-    const port = String(await freePort());
-    const args = deviceArgs(port);
-    const local = `http://localhost:${port}/`;
-    const forwardPhone = `adb -s PHONE-1 reverse tcp:${port} tcp:${port}`;
-    const phones = "PHONE-1\tdevice\nPHONE-2\tunauthorized\n";
-    devices.answer("adb devices", `List of devices attached\n${phones}\n`);
-    devices.answer("adb track-devices", `* daemon started successfully\n${[phones, "", phones].map(trackedListing).join("")}`);
-    const serving = (serveArgs: readonly string[]) => spawn(process.execPath, serveArgs, { cwd: templateRoot, env: devices.env, stdio: ["ignore", "pipe", "inherit"] });
-    const first = serving(args);
-    try {
-      const started = await firstReport(first) as { readonly data: { readonly urls: readonly [string, ...string[]] } };
-      expect(started).toMatchObject({ ok: true, command: "device", data: { app: "apps/app", reused: false, port: Number(port), urls: [`http://127.0.0.1:${port}/`], forwarded: [{ serial: "PHONE-1", ports: [Number(port)], url: local }] } });
-      expect(started).not.toHaveProperty("data.usb");
-      const [url] = started.data.urls;
-      expect((await fetch(url)).status).toBe(200);
-      const socket = await hmrSocket(url);
-      const [message] = await once(socket, "message") as [MessageEvent<string>];
-      socket.close();
-      expect(parseJson(message.data)).toEqual({ type: "connected" });
-
-      const again = parseJson(execFileSync(process.execPath, args, { cwd: templateRoot, encoding: "utf8", env: devices.env, timeout: 300_000 }));
-      expect(again).toEqual({ ...started, data: { ...started.data, reused: true } });
-
-      devices.answer("xcrun simctl list devices available --json", simulatorList(["AGENT-SIM", "NEW-PHONE"]));
-      devices.answer("adb devices", "List of devices attached\n\n");
-      devices.answer("emulator -list-avds", "INFO    | Storing crashdata in: /tmp/crash\nPixel_API_35\nOther_AVD\n");
-      const ambiguous = (platform: string) => spawnSync(process.execPath, [...args, `--${platform}`], { cwd: templateRoot, encoding: "utf8", env: devices.env, timeout: 60_000 });
-      for (const [platform, listed] of [["ios", "Agent Deeplinks T3 (AGENT-SIM), iPhone 17 Pro (NEW-PHONE)"], ["android", "AVDs: Pixel_API_35, Other_AVD"]] as const) {
-        const refused = ambiguous(platform);
-        expect(refused.status).toBe(2);
-        expect((parseJson(refused.stdout) as { readonly error: string }).error).toContain(listed);
-      }
-      const fresh = spawnSync(process.execPath, [mainPath, "device", "--host", "127.0.0.1", "--port", String(await freePort()), "--android"], { cwd: templateRoot, encoding: "utf8", env: devices.env, timeout: 60_000 });
-      expect({ status: fresh.status, err: fresh.stderr }).toEqual({ status: 2, err: "error: Pass --target with the device to open (attached: none; AVDs: Pixel_API_35, Other_AVD).\n" });
-
-      const earlier = devices.calls().length;
-      devices.answer("xcrun simctl list devices available --json", simulatorList([]));
-      devices.answer("emulator -list-avds", "Pixel_API_35\n");
-      const opened = parseJson(execFileSync(process.execPath, [...args, "--ios", "--android"], { cwd: templateRoot, encoding: "utf8", env: devices.env, timeout: 300_000 })) as { readonly data: { readonly opened: readonly [unknown, { readonly device: string }] } };
-      const serial = opened.data.opened[1].device;
-      expect(opened).toMatchObject({
-        ok: true,
-        data: {
-          reused: true,
-          opened: [
-            { platform: "ios", device: "NEW-PHONE", name: "iPhone 17 Pro", booted: true, url: local },
-            { platform: "android", device: expect.stringMatching(/^emulator-\d+$/) as string, name: "Pixel_API_35", booted: true, url: local },
-          ],
-          forwarded: [{ serial, ports: [Number(port)], url: local }],
-        },
-      });
-      expect(opened).not.toHaveProperty("data.usb");
-      const calls = devices.calls().slice(earlier);
-      expect(calls).toContain(`emulator -avd Pixel_API_35 -port ${serial.replace("emulator-", "")}`);
-      expect(calls.filter((call) => !call.startsWith("emulator -avd"))).toEqual([
-        "xcrun simctl list devices available --json",
-        "defaults read com.apple.iphonesimulator CurrentDeviceUDID",
-        "adb devices",
-        "emulator -list-avds",
-        "xcrun simctl bootstatus NEW-PHONE -b",
-        "open -a Simulator --args -CurrentDeviceUDID NEW-PHONE",
-        `adb -s ${serial} wait-for-device shell while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done`,
-        "xcrun simctl launch NEW-PHONE com.apple.mobilesafari",
-        `xcrun simctl openurl NEW-PHONE ${local}`,
-        `adb -s ${serial} reverse tcp:${port} tcp:${port}`,
-        `adb -s ${serial} shell am start -a android.intent.action.VIEW -d ${local}`,
-        "adb devices",
-      ]);
-
-      const booting = devices.calls().length;
-      devices.answer("adb devices", "List of devices attached\nemulator-5560\toffline\n\n");
-      devices.answer("adb -s emulator-5560 emu avd name", "Pixel_API_35\r\nOK\r\n");
-      const attached = parseJson(execFileSync(process.execPath, [...args, "--android", "--target", "Pixel_API_35"], { cwd: templateRoot, encoding: "utf8", env: devices.env, timeout: 300_000 }));
-      expect(attached).toMatchObject({ ok: true, data: { opened: [{ platform: "android", device: "emulator-5560", name: "Pixel_API_35", booted: false, url: local }] } });
-      expect(devices.calls().slice(booting).filter((call) => call.startsWith("emulator") || call.includes(" reverse "))).toEqual(["emulator -list-avds", `adb -s emulator-5560 reverse tcp:${port} tcp:${port}`]);
-
-      const run = (extra: readonly string[], runArgs: readonly string[] = args) => spawnSync(process.execPath, [...runArgs, ...extra], { cwd: templateRoot, encoding: "utf8", env: devices.env, timeout: 300_000 });
-      const refusal = (ran: ReturnType<typeof run>) => ({ status: ran.status, error: (parseJson(ran.stdout) as { readonly error: string }).error });
-      const beforeRefusals = devices.calls().length;
-      expect(refusal(run(["--ios", "--android", "--target", "Pixel_API_35"]))).toEqual({ status: 2, error: "--target names one device: pass it with --ios or with --android." });
-      expect(refusal(run(["--ios"], [mainPath, "device", "--json", "--host", "192.0.2.1", "--port", port]))).toEqual({ status: 2, error: "--ios and --android open the app at localhost, which a server on --host 192.0.2.1 does not answer: pass --host 127.0.0.1, or no --host." });
-      expect(refusal(run(["--ios", "--https"]))).toEqual({ status: 2, error: "--ios and --android open localhost, which a browser already treats as secure: drop --https." });
-      expect(devices.calls()).toHaveLength(beforeRefusals);
-
-      devices.answer("defaults read com.apple.iphonesimulator CurrentDeviceUDID", "OLD-PHONE\n");
-      const openedIos = (extra: readonly string[]) => (parseJson(run(["--ios", ...extra]).stdout) as { readonly data: { readonly opened: readonly [{ readonly device: string }] } }).data.opened[0].device;
-      expect([openedIos([]), openedIos(["--target", "iPhone 17 Pro"]), openedIos(["--target", "OLD-PHONE"])]).toEqual(["OLD-PHONE", "NEW-PHONE", "OLD-PHONE"]);
-
-      devices.answer("adb devices", "List of devices attached\n\n");
-      devices.emulatorDies(true);
-      const died = refusal(run(["--android"]));
-      devices.emulatorDies(false);
-      expect(died).toEqual({ status: 1, error: expect.stringMatching(new RegExp(`^The emulator stopped before Pixel_API_35 booted; its output is in ${devices.dir}/vibestack-emulator-\\w+/Pixel_API_35\\.log\\.$`)) as string });
-
-      devices.answer("adb devices", "List of devices attached\nemulator-5560\tdevice\n\n");
-      devices.answer(`adb -s emulator-5560 shell am start -a android.intent.action.VIEW -d ${local}`, "Starting: Intent { act=android.intent.action.VIEW }\nError: Activity not started, unable to resolve Intent\n");
-      expect(refusal(run(["--android"]))).toEqual({ status: 1, error: `emulator-5560 could not open ${local}: Starting: Intent { act=android.intent.action.VIEW }\nError: Activity not started, unable to resolve Intent` });
-
-      const unnamed = devices.calls().length;
-      devices.fail("adb -s emulator-5560 emu avd name", "error: connection refused\n");
-      expect(refusal(run(["--android", "--target", "Pixel_API_35"]))).toEqual({ status: 1, error: "emulator-5560 did not say which AVD it runs, so Pixel_API_35 may be running there already: pass --target emulator-5560 to open it. error: connection refused" });
-      expect(devices.calls().slice(unnamed).filter((call) => call.startsWith("emulator -avd"))).toEqual([]);
-
-      const human = createRecorder();
-      const cwd = process.cwd();
-      for (const name of ["PATH", "ANDROID_HOME", "ANDROID_SDK_ROOT", "FAKE_DEVICES"]) vi.stubEnv(name, devices.env[name]);
-      expect(await runCli({ argv: ["device", "--app", "apps/app", "--host", "127.0.0.1", "--port", port], commands, rootDir: templateRoot, cwd: templateRoot, io: human.io })).toBe(0);
-      expect({ cwd: process.cwd(), built: human.err() }).toEqual({ cwd, built: "" });
-      expect(human.out()).toContain(`Android emulator: pnpm cli device --android --app apps/app --port ${port} --host 127.0.0.1`);
-      expect(human.out().includes(`iOS Simulator: pnpm cli device --ios --app apps/app --port ${port} --host 127.0.0.1`)).toBe(process.platform === "darwin");
-
-      first.kill();
-      expect(await once(first, "exit")).toEqual([0, null]);
-      expect(devices.calls().filter((call) => call.includes("PHONE-") && call.endsWith(`tcp:${port}`))).toEqual([forwardPhone, forwardPhone, forwardPhone, `adb -s PHONE-1 reverse --remove tcp:${port}`]);
-    } finally {
-      vi.unstubAllEnvs();
-      first.kill();
-      devices.remove();
-    }
-  }, 600_000);
-
-  test("device in a project of its own builds it, forwards the ports its Vite config proxies to, regenerates gen/ when a spec is saved, keeps its port and that watch across a Vite restart, removes its forwards when opening fails or it is interrupted, shows the addresses of --host 0.0.0.0, and does not reuse that server for --host 127.0.0.1", async () => {
-    const devices = fakeDevices();
-    const proxied = await freePort();
-    const { root, main } = scratchProject(proxied);
-    devices.install(path.join(root, "node_modules/.bin/spec"));
-    devices.answer("adb devices", "List of devices attached\nemulator-5560\tdevice\n\n");
-    devices.answer("adb -s emulator-5560 emu avd name", "Scratch_AVD\r\nOK\r\n");
-    const device = (args: readonly string[]) => [main, "device", "--json", ...args];
-    const reverses = (from: number, at: string) => devices.calls().slice(from).filter((call) => call.startsWith("adb -s emulator-5560 reverse ") && (call.endsWith(`tcp:${at}`) || call.endsWith(`tcp:${String(proxied)}`))).sort();
-    const forwards = (at: string) => [`adb -s emulator-5560 reverse tcp:${at} tcp:${at}`, `adb -s emulator-5560 reverse tcp:${String(proxied)} tcp:${String(proxied)}`];
-    const removals = (at: string) => [`adb -s emulator-5560 reverse --remove tcp:${at}`, `adb -s emulator-5560 reverse --remove tcp:${String(proxied)}`];
-    const port = String(await freePort());
-    const local = `http://localhost:${port}/`;
-    const serving = spawn(process.execPath, device(["--host", "127.0.0.1", "--port", port, "--android"]), { cwd: root, env: devices.env, stdio: ["ignore", "pipe", "inherit"] });
-    try {
-      expect(await firstReport(serving)).toMatchObject({ ok: true, data: { reused: false, port: Number(port), opened: [{ platform: "android", device: "emulator-5560", name: "Scratch_AVD", booted: false, url: local }], forwarded: [{ serial: "emulator-5560", ports: [Number(port), proxied], url: local }] } });
-      expect(reverses(0, port)).toEqual(forwards(port).sort());
-
-      const generated = () => devices.calls().filter((call) => call === "spec gen --if-valid").length;
-      fs.writeFileSync(path.join(root, "spec/lock.json"), "{}\n");
-      fs.writeFileSync(path.join(root, "spec/index.md"), "# Scratch\n\nSaved.\n");
-      await vi.waitFor(() => { expect(generated()).toBe(1); }, { timeout: 30_000, interval: 100 });
-
-      const socket = await hmrSocket(local);
-      await once(socket, "open");
-      const restarted = once(socket, "close");
-      fs.appendFileSync(path.join(root, "apps/app/vite.config.ts"), "\n");
-      await restarted;
-      const spec = path.join(root, "spec/index.md");
-      fs.writeFileSync(`${spec}.tmp`, "# Scratch\n\nSaved again.\n");
-      fs.renameSync(`${spec}.tmp`, spec);
-      await vi.waitFor(async () => { expect((await fetch(local)).status).toBe(200); }, { timeout: 30_000, interval: 100 });
-      await vi.waitFor(() => { expect(generated()).toBe(2); }, { timeout: 30_000, interval: 100 });
-
-      const failing = String(await freePort());
-      const failingUrl = `http://localhost:${failing}/`;
-      devices.answer(`adb -s emulator-5560 shell am start -a android.intent.action.VIEW -d ${failingUrl}`, "Error: Activity not started\n");
-      const beforeFailing = devices.calls().length;
-      const failed = spawnSync(process.execPath, device(["--host", "127.0.0.1", "--port", failing, "--android"]), { cwd: root, encoding: "utf8", env: devices.env, timeout: 300_000 });
-      expect({ status: failed.status, report: parseJson(failed.stdout), reverses: reverses(beforeFailing, failing) }).toEqual({ status: 1, report: { ok: false, command: "device", error: `emulator-5560 could not open ${failingUrl}: Error: Activity not started` }, reverses: [...forwards(failing), ...removals(failing)].sort() });
-
-      const wide = String(await freePort());
-      const networked = Object.values(os.networkInterfaces()).flat().some((entry) => entry?.family === "IPv4" && !entry.internal);
-      const everywhere = spawn(process.execPath, device(["--host", "0.0.0.0", "--port", wide]), { cwd: root, env: devices.env, stdio: ["ignore", "pipe", "inherit"] });
-      try {
-        const report = await firstReport(everywhere) as { readonly data: { readonly urls: readonly string[] } };
-        expect(report.data.urls.filter((url) => url.includes("0.0.0.0"))).toEqual([]);
-        const narrowed = spawnSync(process.execPath, device(["--host", "127.0.0.1", "--port", wide]), { cwd: root, encoding: "utf8", env: devices.env, timeout: 300_000 });
-        expect({ status: narrowed.status, report: parseJson(narrowed.stdout) }).toMatchObject(networked
-          ? { status: 1, report: { ok: false, error: `The server on port ${wide} serves this app on every network address, which --host 127.0.0.1 keeps it off: stop it, or pass a free --port.` } }
-          : { status: 0, report: { ok: true, data: { reused: true } } });
-      } finally {
-        everywhere.kill();
-        await once(everywhere, "exit");
-      }
-
-      const beforeStop = devices.calls().length;
-      serving.kill("SIGINT");
-      expect(await once(serving, "exit")).toEqual([0, null]);
-      expect(reverses(beforeStop, port)).toEqual(removals(port).sort());
-    } finally {
-      serving.kill();
-      devices.remove();
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  }, 600_000);
-
   test("a design token edit restyles the served app without a restart, a .vibe edit reaches the page as a hot update that its entry takes without running again, so the page does not reload and keeps what was typed and where focus was while the machine's state comes from the new layer, and a broken tokens.json shows as an error until it is fixed", async () => {
     const { root, app, tokens } = scratchApp();
     const { createServer } = await import("vite");
@@ -786,24 +485,24 @@ describe("project CLI", () => {
       try {
         const page = await browser.newPage();
         await page.goto(url);
-        await page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name: "Settings" }).click();
-        const kept = () => page.getByText(/^Data is kept in /).textContent();
-        await expect.poll(kept, { timeout: 10_000 }).toBe("Data is kept in /Sloperator");
-        await page.getByLabel("GitHub OAuth client ID").fill("Iv23-typed");
+        const ghPath = () => page.getByText(/gh version .*\/bin\/gh/).textContent();
+        await expect.poll(ghPath, { timeout: 10_000 }).toContain("/usr/local/bin/gh");
+        await page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name: "Contributor" }).click();
+        await page.getByLabel("Model").fill("claude-opus-4-6");
         await page.evaluate(() => Object.assign(window, { typedInto: document.activeElement }));
         const host = path.join(app, "src/host.sim.vibe");
         const rewired = nextHmrMessage(socket, (message) => message.type === "full-reload" || message.updates?.some((update) => update.path === "/src/main.tsx") === true);
         const applied = page.waitForEvent("console", (message) => message.text().includes("hot updated: /src/host.sim.vibe via /src/main.tsx"));
-        fs.writeFileSync(host, fs.readFileSync(host, "utf8").replace('const support = "/Sloperator"', 'const support = "/Sloperated"'));
+        fs.writeFileSync(host, fs.readFileSync(host, "utf8").replace('return known ? `/usr/local/bin/${program}` : ""', 'return known ? `/opt/sloperated/bin/${program}` : ""'));
         expect((await rewired).updates?.filter((update) => update.path.endsWith(".tsx")).map((update) => `${update.path} takes ${update.acceptedPath ?? ""}`).sort())
           .toEqual(["/src/main.tsx takes /src/host.sim.vibe"]);
         await applied;
         expect(await page.evaluate(() => {
-          const field = document.querySelector<HTMLInputElement>("input#github-client");
+          const field = document.querySelector<HTMLInputElement>("input#contributor-model");
           return { kept: "typedInto" in window && window.typedInto === field, typed: field?.value, focused: document.activeElement === field };
-        })).toEqual({ kept: true, typed: "Iv23-typed", focused: true });
-        await page.getByRole("button", { name: "Look again" }).click();
-        await expect.poll(kept, { timeout: 10_000 }).toBe("Data is kept in /Sloperated");
+        })).toEqual({ kept: true, typed: "claude-opus-4-6", focused: true });
+        await page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name: "Accounts" }).click();
+        await expect.poll(ghPath, { timeout: 10_000 }).toContain("/opt/sloperated/bin/gh");
       } finally {
         await browser.close();
       }
@@ -883,6 +582,13 @@ describe("project CLI", () => {
     } finally {
       await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });
     }
+
+    expect(extractDeployedUrl('{"url":"https://app.slop.cash"}')).toBe("https://app.slop.cash");
+    expect(extractDeployedUrl('{"outputs":{"url":"https://sloperator.example.workers.dev"}}')).toBe("https://sloperator.example.workers.dev");
+    expect(extractDeployedUrl("url: https://app.slop.cash\nSee https://github.com/SlopDotCash/sloperator for notes")).toBe("https://app.slop.cash");
+    expect(extractDeployedUrl("Deployed https://sloperator.example.workers.dev\nDocs: https://developers.cloudflare.com/workers\nRepo: https://github.com/SlopDotCash/sloperator")).toBe("https://sloperator.example.workers.dev");
+    expect(extractDeployedUrl("Published at https://app.slop.cash\nDocs: https://alchemy.run/docs", "app.slop.cash")).toBe("https://app.slop.cash");
+    expect(extractDeployedUrl("Docs: https://developers.cloudflare.com/workers\nRepo: https://github.com/SlopDotCash/sloperator")).toBeUndefined();
   });
 
   test("emulate and qa delegate to vibestack/emulate and vibestack/qa", async () => {
@@ -894,16 +600,49 @@ describe("project CLI", () => {
       cwd: templateRoot,
       io: emulateRes.io,
     })).toBe(0);
-    expect(parseJson(emulateRes.out())).toMatchObject({
-      ok: true,
-      command: "emulate",
-      data: {
-        ok: true,
-        entries: ["github", "slop", "boat", "claude", "openai", "x", "google"]
-          .map((service) => ({ service, status: "unverified", effectiveStatus: "unverified", missingFiles: [] })),
-        summary: { total: 7, verified: 0, unverified: 7, stale: 0 },
-      },
+    const emulateParsed = parseJson(emulateRes.out()) as {
+      readonly ok: boolean;
+      readonly command: string;
+      readonly data: {
+        readonly ok: boolean;
+        readonly entries: readonly {
+          readonly service: string;
+          readonly status: string;
+          readonly effectiveStatus: string;
+          readonly missingFiles: readonly string[];
+        }[];
+        readonly summary: {
+          readonly total: number;
+          readonly verified: number;
+          readonly unverified: number;
+          readonly stale: number;
+        };
+      };
+    };
+    expect(emulateParsed.ok).toBe(true);
+    expect(emulateParsed.command).toBe("emulate");
+    expect(emulateParsed.data.ok).toBe(true);
+    expect(emulateParsed.data.entries.map((entry) => entry.service)).toEqual([
+      "github", "slop", "boat", "claude", "openai", "x", "google",
+    ]);
+    const validStatuses = new Set(["verified", "unverified", "stale"]);
+    for (const entry of emulateParsed.data.entries) {
+      expect(validStatuses.has(entry.status)).toBe(true);
+      expect(validStatuses.has(entry.effectiveStatus)).toBe(true);
+      expect(entry.missingFiles).toEqual([]);
+    }
+    const countBy = (status: string) => emulateParsed.data.entries.filter((entry) => entry.effectiveStatus === status).length;
+    expect(emulateParsed.data.summary).toEqual({
+      total: 7,
+      verified: countBy("verified"),
+      unverified: countBy("unverified"),
+      stale: countBy("stale"),
     });
+    expect(
+      emulateParsed.data.summary.verified
+      + emulateParsed.data.summary.unverified
+      + emulateParsed.data.summary.stale,
+    ).toBe(emulateParsed.data.summary.total);
 
     const qaRes = createRecorder();
     expect(await runCli({

@@ -176,17 +176,12 @@ function registerCommand<F extends FlagSpecs>(
           run: (ctx) => runParsed(parsed, ctx),
         };
       } catch (error: unknown) {
-        const loose = parseArgs({
-          args: [...argv],
-          options: parseConfig,
-          allowPositionals: true,
-          strict: false,
-        });
+        const loose = detectLooseGlobalFlags(parseConfig, argv);
         const message = error instanceof Error ? error.message : String(error);
         return {
           kind: "error",
-          json: loose.values.json === true,
-          help: loose.values.help === true,
+          json: loose.json,
+          help: loose.help,
           message,
         };
       }
@@ -349,21 +344,53 @@ function extractLeadingGlobalFlags(argv: readonly string[]): {
   return { json, help, rest: argv.slice(index) };
 }
 
+function detectLooseGlobalFlags(
+  parseConfig: ParseArgsOptionsConfig,
+  argv: readonly string[],
+): { readonly json: boolean; readonly help: boolean; readonly positionals: readonly string[] } {
+  try {
+    const parsed = parseArgs({
+      args: [...argv],
+      options: parseConfig,
+      allowPositionals: true,
+      strict: false,
+    });
+    return {
+      json: parsed.values.json === true,
+      help: parsed.values.help === true,
+      positionals: parsed.positionals,
+    };
+  } catch {
+    let json = false;
+    let help = false;
+    const positionals: string[] = [];
+    let afterDoubleDash = false;
+    for (const token of argv) {
+      if (afterDoubleDash) {
+        positionals.push(token);
+        continue;
+      }
+      if (token === "--") {
+        afterDoubleDash = true;
+        continue;
+      }
+      if (token === "--json") {
+        json = true;
+      } else if (token === "-h" || token === "--help") {
+        help = true;
+      } else if (!token.startsWith("-")) {
+        positionals.push(token);
+      }
+    }
+    return { json, help, positionals };
+  }
+}
+
 function detectCommandGlobalFlags(
   flags: FlagSpecs,
   argv: readonly string[],
 ): { readonly json: boolean; readonly help: boolean; readonly positionals: readonly string[] } {
-  const parsed = parseArgs({
-    args: [...argv],
-    options: buildParseConfig(flags),
-    allowPositionals: true,
-    strict: false,
-  });
-  return {
-    json: parsed.values.json === true,
-    help: parsed.values.help === true,
-    positionals: parsed.positionals,
-  };
+  return detectLooseGlobalFlags(buildParseConfig(flags), argv);
 }
 
 export async function runCli(options: RunCliOptions): Promise<number> {
@@ -377,20 +404,38 @@ export async function runCli(options: RunCliOptions): Promise<number> {
   }
 
   if (first === "help") {
-    const helpArgs = detectCommandGlobalFlags({}, tail);
-    const json = leading.json || helpArgs.json;
-    const targetName = helpArgs.positionals[0];
-    if (leading.help || helpArgs.help || targetName === undefined) {
-      emitHelp(options.io, json, options.commands);
+    const helpConfig = buildParseConfig({});
+    try {
+      const parsed = parseArgs({
+        args: [...tail],
+        options: helpConfig,
+        allowPositionals: true,
+        strict: true,
+      });
+      const json = leading.json || parsed.values.json === true;
+      const targetName = parsed.positionals[0];
+      if (leading.help || parsed.values.help === true || targetName === undefined) {
+        emitHelp(options.io, json, options.commands);
+        return 0;
+      }
+      const target = byName.get(targetName);
+      if (!target) {
+        emitFailure(options.io, json, "help", `Unknown command "${targetName}". Run "pnpm cli --help" to list commands.`);
+        return 2;
+      }
+      emitHelp(options.io, json, options.commands, target);
       return 0;
-    }
-    const target = byName.get(targetName);
-    if (!target) {
-      emitFailure(options.io, json, "help", `Unknown command "${targetName}". Run "pnpm cli --help" to list commands.`);
+    } catch (error: unknown) {
+      const loose = detectLooseGlobalFlags(helpConfig, tail);
+      const json = leading.json || loose.json;
+      if (leading.help || loose.help) {
+        emitHelp(options.io, json, options.commands);
+        return 0;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      emitFailure(options.io, json, "help", message);
       return 2;
     }
-    emitHelp(options.io, json, options.commands, target);
-    return 0;
   }
 
   const command = byName.get(first);

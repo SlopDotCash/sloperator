@@ -7,6 +7,8 @@ lemma lawTheHighestIsNeverNegative_ensures(pools: seq<int>)
 
 // spec/app/contributor/index.md, "Sloperator takes the best-paid project that still has work"
 lemma take_ensures(q: Queue, id: string, pool: int, pools: seq<int>)
+  ensures (inv(q) ==> canTake(q, id, pool, pools) ==> alwaysNotHeldWhileOff(take(q, id, pool, pools)))
+  ensures (inv(q) ==> canTake(q, id, pool, pools) ==> alwaysTheMarkIsNeverNegative(take(q, id, pool, pools)))
   ensures (inv(q) ==> canTake(q, id, pool, pools) ==> alwaysTheProjectInHandPaysNoLessThanAnyOther(take(q, id, pool, pools)))
   ensures (inv(q) ==> canTake(q, id, pool, pools) ==> alwaysTheProjectInHandHasWorkLeft(take(q, id, pool, pools)))
   ensures (inv(q) ==> canTake(q, id, pool, pools) ==> alwaysNothingInHandWhileOff(take(q, id, pool, pools)))

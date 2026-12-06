@@ -27,31 +27,76 @@ interface DeploySummary {
 
 const MAX_SUMMARY_OUTPUT = 8192;
 
-function isAppUrl(candidate: string): boolean {
-  return !candidate.includes("alchemy.run")
-    && !candidate.includes("cloudflare.com/client/v4")
-    && !candidate.includes("dash.cloudflare.com");
+function parseHttpUrl(raw: string): URL | undefined {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-function extractDeployedUrl(output: string): string | undefined {
+function isExcludedHost(host: string): boolean {
+  const lower = host.toLowerCase();
+  return lower === "alchemy.run"
+    || lower.endsWith(".alchemy.run")
+    || lower === "dash.cloudflare.com"
+    || lower === "developers.cloudflare.com"
+    || lower === "api.cloudflare.com"
+    || lower === "cloudflare.com"
+    || lower === "www.cloudflare.com";
+}
+
+function isWorkerOrAppHost(host: string, appDomain?: string): boolean {
+  const lower = host.toLowerCase();
+  if (isExcludedHost(lower)) return false;
+  if (appDomain !== undefined) {
+    const normalized = appDomain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    if (normalized.length > 0 && lower === normalized) return true;
+  }
+  return lower.endsWith(".workers.dev")
+    || lower.endsWith(".pages.dev")
+    || lower === "localhost"
+    || lower === "127.0.0.1";
+}
+
+function readJsonUrl(parsed: unknown): string | undefined {
+  if (typeof parsed !== "object" || parsed === null) return undefined;
+  if ("url" in parsed && typeof parsed.url === "string") return parsed.url;
+  if ("outputs" in parsed && typeof parsed.outputs === "object" && parsed.outputs !== null && "url" in parsed.outputs && typeof parsed.outputs.url === "string") {
+    return parsed.outputs.url;
+  }
+  return undefined;
+}
+
+export function extractDeployedUrl(output: string, appDomain?: string): string | undefined {
   const clean = stripVTControlCharacters(output);
-  for (const line of clean.split(/\r?\n/).toReversed()) {
+  const lines = clean.split(/\r?\n/).toReversed();
+  for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed.startsWith("{")) continue;
     try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (typeof parsed === "object" && parsed !== null && "url" in parsed && typeof parsed.url === "string" && /^https?:\/\//.test(parsed.url) && isAppUrl(parsed.url)) {
-        return parsed.url;
-      }
+      const candidate = readJsonUrl(JSON.parse(trimmed));
+      if (candidate === undefined) continue;
+      const parsed = parseHttpUrl(candidate);
+      if (parsed && !isExcludedHost(parsed.hostname)) return candidate;
     } catch {
       continue;
     }
   }
+  for (const line of lines) {
+    const labeled = /^\s*["']?url["']?\s*[:=]\s*["']?(https?:\/\/[^\s"'<>]+)/i.exec(line);
+    if (!labeled) continue;
+    const cleaned = labeled[1].replace(/[.,);\]}"']+$/, "");
+    const parsed = parseHttpUrl(cleaned);
+    if (parsed && !isExcludedHost(parsed.hostname)) return cleaned;
+  }
   const matches = clean.match(/https?:\/\/[^\s"'<>]+/g);
   if (!matches) return undefined;
   for (const candidate of matches.toReversed()) {
-    const cleaned = candidate.replace(/[.,);\]}]+$/, "");
-    if (isAppUrl(cleaned)) return cleaned;
+    const cleaned = candidate.replace(/[.,);\]}"']+$/, "");
+    const parsed = parseHttpUrl(cleaned);
+    if (parsed && isWorkerOrAppHost(parsed.hostname, appDomain)) return cleaned;
   }
   return undefined;
 }
@@ -160,7 +205,7 @@ export async function runDeploy(
   }
 
   const exitCode = result.exitCode;
-  const detectedUrl = flags.url ?? extractDeployedUrl(result.output);
+  const detectedUrl = flags.url ?? extractDeployedUrl(result.output, process.env.APP_DOMAIN);
   const output = capture ? summarizeOutput(result.output) : undefined;
 
   if (exitCode !== 0) {

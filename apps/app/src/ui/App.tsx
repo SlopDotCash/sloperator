@@ -1,29 +1,27 @@
-import { Alert, cn } from "@repo/ui";
+import { Alert, Button, cn } from "@repo/ui";
+import { GitPullRequest, KeyRound, ShieldCheck, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { AccountsScreen } from "./AccountsScreen.tsx";
-import { Out } from "./bits.tsx";
-import { ContainersScreen } from "./ContainersScreen.tsx";
+import { Boundary, Dot, Out } from "./bits.tsx";
 import { ContributorScreen } from "./ContributorScreen.tsx";
-import { GitHubScreen } from "./GitHubScreen.tsx";
-import { releases, useSloperator } from "./here.ts";
+import { releases, useDirectory, useSloperator } from "./here.ts";
 import { MaintainerScreen } from "./MaintainerScreen.tsx";
-import { OverviewScreen } from "./OverviewScreen.tsx";
-import { SettingsScreen } from "./SettingsScreen.tsx";
-import { TracesScreen } from "./TracesScreen.tsx";
+import { SlopMark, SlopWordmark } from "./SlopMark.tsx";
 
-const views = ["Overview", "Accounts", "GitHub", "Containers", "Maintainer", "Contributor", "Traces", "Settings"] as const;
-type View = (typeof views)[number];
+const views = ["Accounts", "Maintainer", "Contributor"] as const;
+export type View = (typeof views)[number];
 
-function Shown({ view, go }: { view: View; go: (view: View) => void }) {
+const viewIcon: Record<View, LucideIcon> = {
+  Accounts: KeyRound,
+  Maintainer: ShieldCheck,
+  Contributor: GitPullRequest,
+};
+
+function Shown({ view, project, onPickProject }: { view: View; project: string; onPickProject: (id: string) => void }) {
   switch (view) {
-    case "Overview": return <OverviewScreen go={go} />;
     case "Accounts": return <AccountsScreen />;
-    case "GitHub": return <GitHubScreen go={go} />;
-    case "Containers": return <ContainersScreen />;
-    case "Maintainer": return <MaintainerScreen />;
+    case "Maintainer": return <MaintainerScreen picked={project} onPick={onPickProject} />;
     case "Contributor": return <ContributorScreen />;
-    case "Traces": return <TracesScreen />;
-    case "Settings": return <SettingsScreen />;
     default: {
       const _exhaustive: never = view;
       return _exhaustive;
@@ -32,25 +30,82 @@ function Shown({ view, go }: { view: View; go: (view: View) => void }) {
 }
 
 export function App() {
-  const [view, setView] = useState<View>("Overview");
+  const [view, setView] = useState<View>("Accounts");
+  const [project, setProject] = useState("");
+  const [dismissedUnreadable, setDismissedUnreadable] = useState(false);
   const { simulated, world } = useSloperator();
+  const needs = useDirectory((directory) => directory.needs);
+
+  const go = (next: View, target?: string) => {
+    setView(next);
+    setProject(next === "Maintainer" ? (target ?? "") : "");
+  };
+
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
       {simulated && (
-        <p role="status" className="shrink-0 border-b border-border bg-muted px-4 py-2 text-center text-sm text-muted-foreground">
-          A demonstration: it signs in to nothing, runs nothing and stores nothing. <Out href={releases} className="text-foreground">Download the Mac app</Out>
+        <p role="status" className="shrink-0 border-b border-border bg-muted px-4 py-2 text-center text-xs font-medium text-muted-foreground">
+          A demonstration: it signs in to nothing, runs nothing and stores nothing.{" "}
+          <Out href={releases} className="font-bold text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:text-primary">
+            Download the Mac app
+          </Out>
         </p>
       )}
-      {world.directory.unreadable && <Alert variant="destructive" className="shrink-0 rounded-none">What Sloperator had stored could not be read, so it started empty. The old copy is kept under “directory.unreadable”.</Alert>}
+      {world.directory.unreadable && !dismissedUnreadable && (
+        <Alert variant="destructive" className="flex shrink-0 items-center justify-between gap-4 rounded-none">
+          <span>What Sloperator had stored could not be read, so it started empty. The old copy is kept under “directory.unreadable”.</span>
+          <Button variant="ghost" size="sm" onClick={() => setDismissedUnreadable(true)}>Dismiss</Button>
+        </Alert>
+      )}
       <div className="flex min-h-0 flex-1">
-        <nav aria-label="Areas" className="flex w-48 shrink-0 flex-col gap-1 border-r border-border bg-card p-3 pt-10">
-          {views.map((name) => (
-            <button key={name} type="button" aria-current={name === view ? "page" : undefined} onClick={() => setView(name)} className={cn("rounded-md px-3 py-1.5 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring", name === view ? "bg-accent font-medium text-accent-foreground" : "text-muted-foreground hover:bg-accent/60")}>
-              {name}
-            </button>
-          ))}
-        </nav>
-        <main className="min-w-0 flex-1 overflow-y-auto"><Shown view={view} go={setView} /></main>
+        <aside className="flex w-56 shrink-0 flex-col border-r border-border bg-card">
+          <div className="flex items-center gap-2.5 border-b border-border px-4 py-4">
+            <SlopMark size={28} />
+            <SlopWordmark />
+          </div>
+          <nav aria-label="Areas" className="flex flex-1 flex-col gap-1 overflow-y-auto p-3">
+            {views.map((name) => {
+              const Icon = viewIcon[name];
+              const active = name === view;
+              const waiting = needs.filter((need) => need.area === name).length;
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => go(name)}
+                  className={cn(
+                    "group flex items-center justify-between gap-2 rounded-sm border px-3 py-2 text-left text-sm transition-colors duration-fast ease-standard outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    active
+                      ? "border-primary/40 bg-primary/12 font-bold text-foreground"
+                      : "border-transparent font-medium text-muted-foreground hover:bg-foreground/5 hover:text-foreground",
+                  )}
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <Icon size={16} aria-hidden="true" className={cn("shrink-0 transition-colors duration-fast ease-standard", active ? "text-primary" : "text-faint group-hover:text-muted-foreground")} />
+                    <span className="truncate">{name}</span>
+                  </span>
+                  {waiting > 0 && (
+                    <span className="flex items-center gap-1.5 font-mono text-xs font-bold text-warn tabular-nums">
+                      <Dot tone="Warn" label={`${waiting} waiting in ${name}`} />
+                      {waiting}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+          <footer className="border-t border-border px-4 py-3 text-xs text-muted-foreground">
+            <Out href={releases} className="text-xs font-normal text-muted-foreground no-underline hover:text-foreground">
+              Latest version
+            </Out>
+          </footer>
+        </aside>
+        <main className="min-w-0 flex-1 overflow-y-auto bg-background text-foreground">
+          <Boundary key={view}>
+            <Shown view={view} project={project} onPickProject={setProject} />
+          </Boundary>
+        </main>
       </div>
     </div>
   );

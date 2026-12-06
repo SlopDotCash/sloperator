@@ -13,7 +13,7 @@
         "apps/app/src/sim/funded.ts"
       ],
       "status": "unverified",
-      "contractHash": "205b509cc4404e1f393b4164c04eba725ffc7e2c4ff7a2098f256e18f902bd5e",
+      "contractHash": "2de97bf3de07003effcc15d355d604797ec22319cd0bde86520ddbf58b531284",
       "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
     },
     {
@@ -26,7 +26,7 @@
         "apps/app/src/sim/slop.ts"
       ],
       "status": "unverified",
-      "contractHash": "7901cd4a24293706f35a4a76e6850f3f5e6edb6077dcd8dbbb48666508aae9a0",
+      "contractHash": "64175aa8bb2ba2d0a9a42a5955dc9aee6787c46e89d8452ac08d8a4f0280cf33",
       "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
     },
     {
@@ -39,7 +39,7 @@
         "apps/app/src/sim/boat.ts"
       ],
       "status": "unverified",
-      "contractHash": "163ee84d6b56673233f3ddc461a421719e3ba5003c45d2e789bba672fce29755",
+      "contractHash": "94fd5bb06a4fb8f728411ba28396cc054c1f9c7886ca6573874cd2117c898573",
       "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
     },
     {
@@ -52,7 +52,7 @@
         "apps/app/src/sim/vendors.ts"
       ],
       "status": "unverified",
-      "contractHash": "3aa7de0b25133dcd2476c3de1b1539307b11db793858467eddba055ca49cd414",
+      "contractHash": "3c48e283a8069f7d40eb739107dce4b8ce04da74668c96bd816dc513bb23a819",
       "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
     },
     {
@@ -60,12 +60,12 @@
       "kind": "http",
       "provider": "vibestack-custom",
       "baseUrlEnv": "",
-      "docsUrl": "https://developers.openai.com/codex",
+      "docsUrl": "https://learn.chatgpt.com/docs",
       "files": [
         "apps/app/src/sim/vendors.ts"
       ],
       "status": "unverified",
-      "contractHash": "3aa7de0b25133dcd2476c3de1b1539307b11db793858467eddba055ca49cd414",
+      "contractHash": "3c48e283a8069f7d40eb739107dce4b8ce04da74668c96bd816dc513bb23a819",
       "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
     },
     {
@@ -78,7 +78,7 @@
         "apps/app/src/sim/vendors.ts"
       ],
       "status": "unverified",
-      "contractHash": "3aa7de0b25133dcd2476c3de1b1539307b11db793858467eddba055ca49cd414",
+      "contractHash": "3c48e283a8069f7d40eb739107dce4b8ce04da74668c96bd816dc513bb23a819",
       "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
     },
     {
@@ -91,7 +91,7 @@
         "apps/app/src/sim/vendors.ts"
       ],
       "status": "unverified",
-      "contractHash": "3aa7de0b25133dcd2476c3de1b1539307b11db793858467eddba055ca49cd414",
+      "contractHash": "3c48e283a8069f7d40eb739107dce4b8ce04da74668c96bd816dc513bb23a819",
       "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
     }
   ]

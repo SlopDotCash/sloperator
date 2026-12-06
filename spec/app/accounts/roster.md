@@ -24,10 +24,12 @@ email address.
 ```quint
 type AccountId = str
 type Said = Switched | AskedToSwitch | NothingLeft | Resumed
-type Roster = { held: int, ready: int, active: AccountId, activeSpent: bool, auto: bool, asking: bool }
+type Roster = { held: int, ready: int, active: AccountId, activeSpent: bool, auto: bool, asking: bool,
+  members: Set[AccountId] }
 type Told = { state: Roster, out: List[Said] }
 
-pure val initial: Roster = { held: 0, ready: 0, active: "", activeSpent: false, auto: true, asking: false }
+pure val initial: Roster = { held: 0, ready: 0, active: "", activeSpent: false, auto: true, asking: false,
+  members: Set() }
 
 pure val idValues = Set("a", "b", "c")
 pure val heirValues = Set("", "a", "b", "c")
@@ -35,10 +37,12 @@ pure val heirValues = Set("", "a", "b", "c")
 pure def readyOthers(r: Roster): int = r.ready - (if (r.active != "" and not(r.activeSpent)) 1 else 0)
 pure def spentOthers(r: Roster): int = r.held - r.ready - (if (r.activeSpent) 1 else 0)
 pure def takesOver(r: Roster): bool = r.active == "" or (r.auto and r.activeSpent)
-pure def canAdd(r: Roster, id: AccountId): bool = id != "" and id != r.active
+pure def canAdd(r: Roster, id: AccountId): bool = id != "" and not(r.members.contains(id))
 pure def add(r: Roster, id: AccountId): Roster =
-  if (takesOver(r)) { ...r, held: r.held + 1, ready: r.ready + 1, active: id, activeSpent: false, asking: false }
-  else { ...r, held: r.held + 1, ready: r.ready + 1 }
+  val added = r.members.union(Set(id))
+  if (takesOver(r)) { ...r, held: r.held + 1, ready: r.ready + 1, active: id, activeSpent: false, asking: false,
+    members: added }
+  else { ...r, held: r.held + 1, ready: r.ready + 1, members: added }
 ```
 
 ### The person makes any other account they hold active
@@ -49,7 +53,7 @@ active: work would leave it at once.
 
 ```quint
 pure def canChoose(r: Roster, id: AccountId, spent: bool): bool =
-  id != "" and id != r.active and
+  id != "" and id != r.active and r.members.contains(id) and
   (if (spent) spentOthers(r) > 0 and (r.ready == 0 or not(r.auto)) else readyOthers(r) > 0)
 pure def choose(r: Roster, id: AccountId, spent: bool): Roster =
   { ...r, active: id, activeSpent: spent, asking: r.asking and spent }
@@ -63,16 +67,16 @@ for a sign-in.
 ```quint
 pure def heirFits(r: Roster, heir: AccountId, heirSpent: bool): bool =
   if (r.held == 1) heir == "" and not(heirSpent)
-  else heir != "" and heir != r.active and heirSpent == (readyOthers(r) == 0)
+  else heir != "" and heir != r.active and r.members.contains(heir) and heirSpent == (readyOthers(r) == 0)
 pure def canRemoveActive(r: Roster, heir: AccountId, heirSpent: bool): bool =
   r.active != "" and heirFits(r, heir, heirSpent)
 pure def removeActive(r: Roster, heir: AccountId, heirSpent: bool): Roster =
   { ...r, held: r.held - 1, ready: r.ready - (if (r.activeSpent) 0 else 1), active: heir, activeSpent: heirSpent,
-    asking: false }
+    asking: false, members: r.members.exclude(Set(r.active)) }
 pure def canRemoveOther(r: Roster, id: AccountId, spent: bool): bool =
-  id != "" and id != r.active and (if (spent) spentOthers(r) > 0 else readyOthers(r) > 0)
+  id != "" and id != r.active and r.members.contains(id) and (if (spent) spentOthers(r) > 0 else readyOthers(r) > 0)
 pure def removeOther(r: Roster, id: AccountId, spent: bool): Roster =
-  { ...r, held: r.held - 1, ready: r.ready - (if (spent) 0 else 1) }
+  { ...r, held: r.held - 1, ready: r.ready - (if (spent) 0 else 1), members: r.members.exclude(Set(id)) }
 ```
 
 ### There is an active account whenever the person holds any, and the counts agree with it
@@ -81,7 +85,7 @@ pure def removeOther(r: Roster, id: AccountId, spent: bool): Roster =
 pure def alwaysThereIsAnActiveAccountWheneverOneIsHeld(r: Roster): bool = (r.active == "") iff (r.held == 0)
 pure def alwaysTheCountsAgree(r: Roster): bool =
   0 <= r.ready and r.ready <= r.held and readyOthers(r) >= 0 and spentOthers(r) >= 0 and
-  (r.activeSpent implies r.active != "")
+  (r.activeSpent implies r.active != "") and (r.active != "" implies r.members.contains(r.active))
 ```
 
 ## Story: Keep working when an account runs out
@@ -102,7 +106,7 @@ do: sign in with another account, switch by hand, or wait for the reset.
 pure def switches(r: Roster): bool = r.auto and readyOthers(r) > 0
 pure def canRunOutActive(r: Roster, heir: AccountId): bool =
   r.active != "" and not(r.activeSpent) and
-  (if (switches(r)) heir != "" and heir != r.active else heir == "")
+  (if (switches(r)) heir != "" and heir != r.active and r.members.contains(heir) else heir == "")
 pure def runOutActive(r: Roster, heir: AccountId): Told =
   if (heir != "") { state: { ...r, ready: r.ready - 1, active: heir, asking: false }, out: List(Switched) }
   else { state: { ...r, ready: r.ready - 1, activeSpent: true, asking: true },
@@ -114,7 +118,8 @@ pure def runOutActive(r: Roster, heir: AccountId): Told =
 Its own record says so, and the accounts screen shows it.
 
 ```quint
-pure def canRunOutOther(r: Roster, id: AccountId): bool = id != "" and id != r.active and readyOthers(r) > 0
+pure def canRunOutOther(r: Roster, id: AccountId): bool =
+  id != "" and id != r.active and r.members.contains(id) and readyOthers(r) > 0
 pure def runOutOther(r: Roster, id: AccountId): Roster = { ...r, ready: r.ready - 1 }
 ```
 
@@ -140,7 +145,8 @@ work to it.
 pure def canComeBackActive(r: Roster): bool = r.activeSpent
 pure def comeBackActive(r: Roster): Told =
   { state: { ...r, ready: r.ready + 1, activeSpent: false, asking: false }, out: List(Resumed) }
-pure def canComeBackOther(r: Roster, id: AccountId): bool = id != "" and id != r.active and spentOthers(r) > 0
+pure def canComeBackOther(r: Roster, id: AccountId): bool =
+  id != "" and id != r.active and r.members.contains(id) and spentOthers(r) > 0
 pure def comeBackOther(r: Roster, id: AccountId): Told =
   if (r.auto and r.activeSpent)
     { state: { ...r, ready: r.ready + 1, active: id, activeSpent: false, asking: false }, out: List(Switched) }
@@ -152,7 +158,7 @@ pure def comeBackOther(r: Roster, id: AccountId): Told =
 ```quint
 pure def canSetAuto(r: Roster, on: bool, heir: AccountId): bool =
   on != r.auto and
-  (if (on and r.activeSpent and r.ready > 0) heir != "" and heir != r.active else heir == "")
+  (if (on and r.activeSpent and r.ready > 0) heir != "" and heir != r.active and r.members.contains(heir) else heir == "")
 pure def setAuto(r: Roster, on: bool, heir: AccountId): Told =
   if (heir != "") { state: { ...r, auto: on, active: heir, activeSpent: false, asking: false }, out: List(Switched) }
   else { state: { ...r, auto: on }, out: List() }
