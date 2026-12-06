@@ -67,8 +67,7 @@ jobs:
             fi
           fi
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$notarized" != true ]; then
-            echo "::error::a tagged release needs the APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID secrets: an unsigned or un-notarized DMG is refused by Gatekeeper"
-            exit 1
+            echo "::warning::no APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID secrets: this release is ad-hoc signed and not notarized"
           fi
           echo "notarized=$notarized" >> "$GITHUB_OUTPUT"
           pnpm desktop:build
@@ -96,12 +95,17 @@ jobs:
           name: Sloperator-${{ steps.version.outputs.version }}-universal
           path: release/*.dmg
           if-no-files-found: error
-      - if: github.ref_type == 'tag' && steps.build.outputs.notarized == 'true'
+      - if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release/*.dmg --clobber
           else
-            gh release create "$GITHUB_REF_NAME" release/*.dmg --title "Sloperator $GITHUB_REF_NAME" --generate-notes --verify-tag
+            notes=()
+            if [ "${{ steps.build.outputs.notarized }}" != true ]; then
+              printf '%s\n' "This build is ad-hoc signed and not notarized. After moving Sloperator to Applications, open it once with Control-click, Open, or allow it under System Settings, Privacy & Security." > release/notes.md
+              notes=(--notes-file release/notes.md)
+            fi
+            gh release create "$GITHUB_REF_NAME" release/*.dmg --title "Sloperator $GITHUB_REF_NAME" --generate-notes "${notes[@]}" --verify-tag
           fi

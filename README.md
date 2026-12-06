@@ -37,7 +37,7 @@ Data lives in `~/Library/Application Support/Sloperator`, secrets in the Keychai
 
 ## Release
 
-Set `version` in `desktop/Cargo.toml`, commit, and push the tag `v<version>`. `.github/workflows/release.yml` builds the universal DMG, signs and notarizes it, and attaches it to the GitHub release. A tag build fails unless the repository has the `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` secrets; a manual run without them gives an unsigned DMG as a workflow artifact only.
+Set `version` in `desktop/Cargo.toml`, commit, and push the tag `v<version>`. `.github/workflows/release.yml` builds the universal DMG and attaches it to the GitHub release. With the `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` secrets it is signed with the Developer ID and notarized; without them it is ad-hoc signed and the release notes say how to open it.
 
 ## Deploy the demonstration
 
