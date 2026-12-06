@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The Sloperator window calls the host commands and nothing else",
+  "windows": ["main"],
+  "permissions": [
+    "allow-host-run",
+    "allow-host-request",
+    "allow-host-keep",
+    "allow-host-recall",
+    "allow-host-open",
+    "allow-host-support"
+  ]
+}
