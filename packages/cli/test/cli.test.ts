@@ -780,29 +780,30 @@ describe("project CLI", () => {
       expect(await stylesheet()).toContain("--brand: oklch(0.55 0.2 30);");
       expect(fs.readFileSync(path.join(path.dirname(tokens), "generated/theme.css"), "utf8")).toContain("--color-brand");
 
-      const loaded = await Promise.all(["src/main.tsx", "src/App.tsx", "src/greeter.vibe"].map((module) => fetch(new URL(module, url))));
+      const loaded = await Promise.all(["src/main.tsx", "src/ui/App.tsx", "src/host.sim.vibe"].map((module) => fetch(new URL(module, url))));
       expect(loaded.map((response) => response.status)).toEqual([200, 200, 200]);
       const browser = await chromium.launch();
       try {
         const page = await browser.newPage();
         await page.goto(url);
-        const named = page.getByLabel("Name");
-        const greetings = () => page.getByLabel("Greetings").textContent();
-        await named.fill("Ada");
-        await page.getByRole("button", { name: "Greet" }).click();
-        await expect.poll(greetings, { timeout: 10_000 }).toBe("1");
-        await named.fill("Grace");
+        await page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name: "Settings" }).click();
+        const kept = () => page.getByText(/^Data is kept in /).textContent();
+        await expect.poll(kept, { timeout: 10_000 }).toBe("Data is kept in /Sloperator");
+        await page.getByLabel("GitHub OAuth client ID").fill("Iv23-typed");
         await page.evaluate(() => Object.assign(window, { typedInto: document.activeElement }));
-        const greeter = path.join(app, "src/greeter.vibe");
+        const host = path.join(app, "src/host.sim.vibe");
         const rewired = nextHmrMessage(socket, (message) => message.type === "full-reload" || message.updates?.some((update) => update.path === "/src/main.tsx") === true);
-        fs.writeFileSync(greeter, fs.readFileSync(greeter, "utf8").replace('stored("greeter")', 'stored("greeted")'));
+        const applied = page.waitForEvent("console", (message) => message.text().includes("hot updated: /src/host.sim.vibe via /src/main.tsx"));
+        fs.writeFileSync(host, fs.readFileSync(host, "utf8").replace('const support = "/Sloperator"', 'const support = "/Sloperated"'));
         expect((await rewired).updates?.filter((update) => update.path.endsWith(".tsx")).map((update) => `${update.path} takes ${update.acceptedPath ?? ""}`).sort())
-          .toEqual(["/src/App.tsx takes /src/App.tsx", "/src/main.tsx takes /src/greeter.vibe"]);
-        await expect.poll(greetings, { timeout: 10_000 }).toBe("0");
+          .toEqual(["/src/main.tsx takes /src/host.sim.vibe"]);
+        await applied;
         expect(await page.evaluate(() => {
-          const field = document.querySelector<HTMLInputElement>("input[aria-label=Name]");
+          const field = document.querySelector<HTMLInputElement>("input#github-client");
           return { kept: "typedInto" in window && window.typedInto === field, typed: field?.value, focused: document.activeElement === field };
-        })).toEqual({ kept: true, typed: "Grace", focused: true });
+        })).toEqual({ kept: true, typed: "Iv23-typed", focused: true });
+        await page.getByRole("button", { name: "Look again" }).click();
+        await expect.poll(kept, { timeout: 10_000 }).toBe("Data is kept in /Sloperated");
       } finally {
         await browser.close();
       }
@@ -898,7 +899,11 @@ describe("project CLI", () => {
       command: "emulate",
       data: {
         ok: true,
-        summary: { total: 0, verified: 0, unverified: 0, stale: 0 },
+        entries: [
+          { service: "github", status: "unverified", effectiveStatus: "unverified", missingFiles: [] },
+          { service: "slop", status: "unverified", effectiveStatus: "unverified", missingFiles: [] },
+        ],
+        summary: { total: 2, verified: 0, unverified: 2, stale: 0 },
       },
     });
 
