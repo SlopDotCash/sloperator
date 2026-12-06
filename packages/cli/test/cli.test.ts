@@ -899,11 +899,9 @@ describe("project CLI", () => {
       command: "emulate",
       data: {
         ok: true,
-        entries: [
-          { service: "github", status: "unverified", effectiveStatus: "unverified", missingFiles: [] },
-          { service: "slop", status: "unverified", effectiveStatus: "unverified", missingFiles: [] },
-        ],
-        summary: { total: 2, verified: 0, unverified: 2, stale: 0 },
+        entries: ["github", "slop", "boat", "claude", "openai", "x", "google"]
+          .map((service) => ({ service, status: "unverified", effectiveStatus: "unverified", missingFiles: [] })),
+        summary: { total: 7, verified: 0, unverified: 7, stale: 0 },
       },
     });
 

@@ -28,6 +28,71 @@
       "status": "unverified",
       "contractHash": "7901cd4a24293706f35a4a76e6850f3f5e6edb6077dcd8dbbb48666508aae9a0",
       "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
+    },
+    {
+      "service": "boat",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "",
+      "docsUrl": "https://boat.dev",
+      "files": [
+        "apps/app/src/sim/boat.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "163ee84d6b56673233f3ddc461a421719e3ba5003c45d2e789bba672fce29755",
+      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
+    },
+    {
+      "service": "claude",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "",
+      "docsUrl": "https://docs.anthropic.com/en/docs/claude-code",
+      "files": [
+        "apps/app/src/sim/vendors.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "3aa7de0b25133dcd2476c3de1b1539307b11db793858467eddba055ca49cd414",
+      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
+    },
+    {
+      "service": "openai",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "",
+      "docsUrl": "https://developers.openai.com/codex",
+      "files": [
+        "apps/app/src/sim/vendors.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "3aa7de0b25133dcd2476c3de1b1539307b11db793858467eddba055ca49cd414",
+      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
+    },
+    {
+      "service": "x",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "",
+      "docsUrl": "https://docs.x.ai",
+      "files": [
+        "apps/app/src/sim/vendors.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "3aa7de0b25133dcd2476c3de1b1539307b11db793858467eddba055ca49cd414",
+      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
+    },
+    {
+      "service": "google",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "",
+      "docsUrl": "https://github.com/google-gemini/gemini-cli",
+      "files": [
+        "apps/app/src/sim/vendors.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "3aa7de0b25133dcd2476c3de1b1539307b11db793858467eddba055ca49cd414",
+      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
     }
   ]
 }
