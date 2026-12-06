@@ -1,0 +1,42 @@
+// spec/app/maintainer/index.md, "Story: See that it is running"
+import * as Accounts from "./accounts.vibe"
+import * as Boat from "./boat.vibe"
+import * as Contributor from "./contributor.vibe"
+import { note, stamp } from "./engine.vibe"
+import * as Maintainer from "./maintainer.vibe"
+import * as Slop from "./slop.vibe"
+import * as Traces from "./traces.vibe"
+
+export const paceSeconds = 5
+const accountsEvery = 12
+
+effect function guarded<A, E, R>(name: string, program: A!E!R) {
+  const ended = try exit(program)
+  if (Exit.isFailure(ended)) try note("app", `${name} stopped and will run again`, "Bad")
+}
+
+effect function once<A, E, R>(flying: Set<string>, name: string, program: A!E!R) {
+  if (flying.has(name)) return
+  flying.add(name)
+  try ensuring(guarded(name, program), sync(() => flying.delete(name)))
+}
+
+export effect function pass(flying: Set<string>, turn: number) {
+  try stamp()
+  if (turn % accountsEvery === 0) try guarded("Accounts", Accounts.tick())
+  try guarded("Containers", Boat.tick())
+  try guarded("slop.cash", Slop.tick())
+  try guarded("Traces", Traces.tick())
+  fork once(flying, "Maintainer", Maintainer.tick())
+  fork once(flying, "Contributor", Contributor.tick())
+}
+
+export effect function run() {
+  const flying = new Set<string>()
+  let turn = 0
+  while (true) {
+    try pass(flying, turn)
+    turn += 1
+    try sleep(Duration.seconds(paceSeconds))
+  }
+}

@@ -1,0 +1,326 @@
+// spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose"
+import { defaultNeedGb } from "../gen/app__boat.effect.vibe"
+import type { Ci } from "../gen/app__maintainer__pr.effect.vibe"
+import { parsed } from "./engine.vibe"
+import { GitHubRefused, github, tokenOf } from "./github.vibe"
+import { Host } from "./host.vibe"
+import type { Command } from "./host.vibe"
+import * as Base64 from "effect/encoding/Base64"
+
+export error GitFailed { what: string; why: string }
+export error Unreadable { what: string }
+
+schema Login { login: string }
+schema Permissions { admin?: boolean; maintain?: boolean; push?: boolean }
+schema RepoFound { full_name: string; default_branch: string; private: boolean; permissions?: Permissions }
+schema HeadRepo { full_name: string }
+schema Head { sha: string; ref: string; repo: HeadRepo | null }
+schema Base { ref: string }
+schema PullFound { number: number; title: string; html_url: string; draft?: boolean; user: Login | null; author_association: string; head: Head; base: Base; maintainer_can_modify?: boolean }
+schema PullNow { state: string; merged: boolean; head: Head }
+schema FileFound { filename: string }
+schema CheckRun { status: string; conclusion: string | null }
+schema CheckRuns { check_runs: CheckRun[] }
+schema Combined { state: string; total_count: number }
+schema RunFound { id: number; head_sha: string; status: string; conclusion: string | null; html_url: string }
+schema Runs { workflow_runs: RunFound[] }
+schema JobFound { id: number; name: string; conclusion: string | null }
+schema Jobs { jobs: JobFound[] }
+schema Label { name: string }
+schema IssueFound { number: number; title: string; html_url: string; body?: string | null; user: Login | null; labels: Label[]; pull_request?: Schema.Unknown }
+schema Forked { full_name: string }
+schema Opened { number: number; html_url: string; head: Head }
+schema Refusal { message: string }
+schema Heavy { memoryGb?: number }
+schema Remote { memoryGb?: number; commands?: Record<string, Heavy> }
+schema Vibestack { remote?: Remote }
+
+export interface Repository {
+  readonly id: string
+  readonly base: string
+  readonly isPrivate: boolean
+}
+
+export interface Pull {
+  readonly number: number
+  readonly title: string
+  readonly author: string
+  readonly url: string
+  readonly sha: string
+  readonly branch: string
+  readonly headRepo: string
+  readonly base: string
+  readonly fork: boolean
+  readonly outside: boolean
+  readonly draft: boolean
+  readonly pushable: boolean
+}
+
+export interface PullState {
+  readonly open: boolean
+  readonly merged: boolean
+  readonly sha: string
+}
+
+export interface Merge {
+  readonly merged: boolean
+  readonly why: string
+}
+
+export interface BranchRun {
+  readonly ci: Ci
+  readonly sha: string
+  readonly run: number
+  readonly url: string
+}
+
+export interface Issue {
+  readonly number: number
+  readonly title: string
+  readonly body: string
+  readonly author: string
+  readonly url: string
+  readonly labels: readonly string[]
+}
+
+export interface Proposal {
+  readonly title: string
+  readonly body: string
+  readonly head: string
+  readonly base: string
+}
+
+export interface Opening {
+  readonly number: number
+  readonly url: string
+  readonly sha: string
+}
+
+const insiders = ["OWNER", "MEMBER", "COLLABORATOR"]
+const failed = ["failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"]
+const guardedFiles = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "CONTRIBUTING.md", ".mcp.json", "vibestack.json"]
+const guardedDirectories = [".github/", ".claude/", ".codex/", ".cursor/", ".gemini/", ".grok/", ".agents/"]
+const instructionFiles = ["README.md", "CONTRIBUTING.md", "AGENTS.md"]
+const logTail = 200
+
+export function guards(path: string): boolean {
+  return guardedFiles.includes(path) || guardedDirectories.some((directory) => path.startsWith(directory))
+}
+
+effect function shaped<S extends Schema.ConstraintDecoder<unknown>>(shape: S, value: unknown, what: string) {
+  const found = Schema.decodeUnknownOption(shape)(value)
+  if (Option.isNone(found)) throw new Unreadable({ what })
+  return found.value
+}
+
+const pullOf = (repo: string, found: PullFound): Pull => {
+  const headRepo = found.head.repo?.full_name ?? ""
+  return {
+    number: found.number,
+    title: found.title,
+    author: found.user?.login ?? "ghost",
+    url: found.html_url,
+    sha: found.head.sha,
+    branch: found.head.ref,
+    headRepo,
+    base: found.base.ref,
+    fork: headRepo !== repo,
+    outside: !insiders.includes(found.author_association),
+    draft: found.draft ?? false,
+    pushable: headRepo === repo || (headRepo !== "" && (found.maintainer_can_modify ?? false)),
+  }
+}
+
+export effect function maintainable(handle: string) {
+  const found = try shaped(Schema.Array(RepoFound), try github(handle, "GET", "/user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member"), "repositories")
+  return found
+    .filter((repo) => repo.permissions?.admin || repo.permissions?.maintain || repo.permissions?.push)
+    .map((repo): Repository => ({ id: repo.full_name, base: repo.default_branch, isPrivate: repo.private }))
+}
+
+export effect function openPulls(handle: string, repo: string) {
+  const found = try shaped(Schema.Array(PullFound), try github(handle, "GET", `/repos/${repo}/pulls?state=open&sort=created&direction=asc&per_page=100`), "pull requests")
+  return found.map((pull) => pullOf(repo, pull))
+}
+
+export effect function pullState(handle: string, repo: string, number: number) {
+  const found = try shaped(PullNow, try github(handle, "GET", `/repos/${repo}/pulls/${number}`), "pull request")
+  return { open: found.state === "open", merged: found.merged, sha: found.head.sha } satisfies PullState
+}
+
+export effect function changedFiles(handle: string, repo: string, number: number) {
+  const found = try shaped(Schema.Array(FileFound), try github(handle, "GET", `/repos/${repo}/pulls/${number}/files?per_page=100`), "changed files")
+  return found.map((file) => file.filename)
+}
+
+export effect function checksAt(handle: string, repo: string, sha: string) {
+  const runs = (try shaped(CheckRuns, try github(handle, "GET", `/repos/${repo}/commits/${sha}/check-runs?per_page=100`), "checks")).check_runs
+  const combined = try shaped(Combined, try github(handle, "GET", `/repos/${repo}/commits/${sha}/status`), "statuses")
+  const statuses = combined.total_count > 0 ? combined.state : "none"
+  const ci: Ci = runs.some((run) => failed.includes(run.conclusion ?? "")) || statuses === "failure" || statuses === "error" ? "Failing"
+    : runs.some((run) => run.status !== "completed") || statuses === "pending" ? "Pending"
+    : runs.length === 0 && statuses === "none" ? "NoChecks"
+    : "Passing"
+  return ci
+}
+
+export effect function comment(handle: string, repo: string, number: number, body: string) {
+  try github(handle, "POST", `/repos/${repo}/issues/${number}/comments`, { body })
+}
+
+export effect function review(handle: string, repo: string, number: number, sha: string, body: string) {
+  try github(handle, "POST", `/repos/${repo}/pulls/${number}/reviews`, { commit_id: sha, event: "COMMENT", body })
+}
+
+export effect function mergePinned(handle: string, repo: string, number: number, sha: string) {
+  return github(handle, "PUT", `/repos/${repo}/pulls/${number}/merge`, { sha }) |> Effect.map(%, (): Merge => ({ merged: true, why: "" })) catch effect (error) => match (error) {
+    when GitHubRefused: do {
+      if (error.status !== 405 && error.status !== 409 && error.status !== 422) throw error
+      const refusal = Schema.decodeUnknownOption(Refusal)(parsed(error.body))
+      const answer: Merge = { merged: false, why: Option.isSome(refusal) ? refusal.value.message : `GitHub answered ${error.status}` }
+      answer
+    };
+    default: throw error;
+  }
+}
+
+export effect function branchRun(handle: string, repo: string, branch: string) {
+  const runs = (try shaped(Runs, try github(handle, "GET", `/repos/${repo}/actions/runs?branch=${encodeURIComponent(branch)}&event=push&per_page=1`), "runs")).workflow_runs
+  const latest = runs[0]
+  if (!latest) return { ci: "NoChecks", sha: "", run: 0, url: "" } satisfies BranchRun
+  const ci: Ci = latest.status !== "completed" ? "Pending" : failed.includes(latest.conclusion ?? "") ? "Failing" : "Passing"
+  return { ci, sha: latest.head_sha, run: latest.id, url: latest.html_url } satisfies BranchRun
+}
+
+effect function raw(handle: string, path: string) {
+  const host = try Host
+  const answer = try host.request({
+    method: "GET",
+    url: `https://api.github.com${path}`,
+    headers: { authorization: `Bearer ${try tokenOf(handle)}`, accept: "application/vnd.github.raw+json", "x-github-api-version": "2022-11-28", "user-agent": "sloperator" },
+  })
+  return answer.status === 200 ? answer.body : ""
+}
+
+export effect function failedLog(handle: string, repo: string, run: number) {
+  const jobs = (try shaped(Jobs, try github(handle, "GET", `/repos/${repo}/actions/runs/${run}/jobs?filter=latest&per_page=100`), "jobs")).jobs
+  const job = jobs.find((found) => failed.includes(found.conclusion ?? ""))
+  if (!job) return ""
+  const log = try raw(handle, `/repos/${repo}/actions/jobs/${job.id}/logs`)
+  return `Job "${job.name}" failed.\n${log.split("\n").slice(-logTail).join("\n")}`
+}
+
+export effect function fileAt(handle: string, repo: string, branch: string, path: string) {
+  return try raw(handle, `/repos/${repo}/contents/${path}?ref=${encodeURIComponent(branch)}`)
+}
+
+export effect function instructions(handle: string, repo: string, branch: string) {
+  const read: string[] = []
+  for (const path of instructionFiles) {
+    const text = try fileAt(handle, repo, branch, path)
+    if (text !== "") read.push(`## ${path} (from ${branch})\n\n${text}`)
+  }
+  return read.join("\n\n")
+}
+
+export effect function needGb(handle: string, repo: string, branch: string) {
+  const asked = Schema.decodeUnknownOption(Vibestack)(parsed(try fileAt(handle, repo, branch, "vibestack.json")))
+  const remote = Option.isSome(asked) ? asked.value.remote : undefined
+  const needs = [remote?.memoryGb ?? 0, ...Object.values(remote?.commands ?? {}).map((command) => command.memoryGb ?? 0)].filter((gb) => gb > 0)
+  return needs.length === 0 ? defaultNeedGb : Math.ceil(Math.max(...needs))
+}
+
+export effect function issues(handle: string, repo: string) {
+  const found = try shaped(Schema.Array(IssueFound), try github(handle, "GET", `/repos/${repo}/issues?state=open&per_page=100`), "issues")
+  return found.filter((issue) => issue.pull_request === undefined).map((issue): Issue => ({
+    number: issue.number,
+    title: issue.title,
+    body: issue.body ?? "",
+    author: issue.user?.login ?? "ghost",
+    url: issue.html_url,
+    labels: issue.labels.map((label) => label.name),
+  }))
+}
+
+export effect function fork(handle: string, repo: string) {
+  return (try shaped(Forked, try github(handle, "POST", `/repos/${repo}/forks`, {}), "fork")).full_name
+}
+
+export effect function openPull(handle: string, repo: string, proposal: Proposal) {
+  const opened = try shaped(Opened, try github(handle, "POST", `/repos/${repo}/pulls`, proposal), "opened pull request")
+  return { number: opened.number, url: opened.html_url, sha: opened.head.sha } satisfies Opening
+}
+
+const remote = (repo: string) => `https://github.com/${repo}.git`
+const lastLine = (text: string) => text.trim().split("\n").at(-1) ?? ""
+
+effect function spawned(handle: string, dir: string, args: readonly string[]) {
+  const host = try Host
+  const token = try tokenOf(handle)
+  const who = `${handle}@users.noreply.github.com`
+  const command: Command = {
+    program: "git",
+    args: dir === "" ? args : ["-C", dir, ...args],
+    env: {
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_CONFIG_COUNT: "3",
+      GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+      GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Base64.encode(`x-access-token:${token}`)}`,
+      GIT_CONFIG_KEY_1: "credential.helper",
+      GIT_CONFIG_VALUE_1: "",
+      GIT_CONFIG_KEY_2: "core.hooksPath",
+      GIT_CONFIG_VALUE_2: "/dev/null",
+      GIT_AUTHOR_NAME: handle,
+      GIT_AUTHOR_EMAIL: who,
+      GIT_COMMITTER_NAME: handle,
+      GIT_COMMITTER_EMAIL: who,
+    },
+  }
+  return try host.run(command)
+}
+
+effect function git(handle: string, dir: string, args: readonly string[]) {
+  const ran = try spawned(handle, dir, args)
+  if (ran.code !== 0) throw new GitFailed({ what: `git ${args[0] ?? ""}`, why: lastLine(ran.err) || `exit ${ran.code}` })
+  return ran.out.trim()
+}
+
+export effect function workdir(purpose: string, repo: string) {
+  return `${(try Host).support}/work/${purpose}/${repo}`
+}
+
+export effect function fetched(handle: string, purpose: string, repo: string) {
+  const dir = try workdir(purpose, repo)
+  const there = (try spawned(handle, dir, ["rev-parse", "--is-inside-work-tree"])).code === 0
+  if (there) try git(handle, dir, ["fetch", "--prune", "origin"])
+  else try git(handle, "", ["clone", remote(repo), dir])
+  return dir
+}
+
+effect function landed(handle: string, dir: string, target: readonly string[]) {
+  try git(handle, dir, ["reset", "--hard"])
+  try git(handle, dir, ["clean", "-fdx"])
+  try git(handle, dir, ["checkout", ...target, "FETCH_HEAD"])
+  return try git(handle, dir, ["rev-parse", "HEAD"])
+}
+
+export effect function checkOutPull(handle: string, dir: string, number: number) {
+  try git(handle, dir, ["fetch", "origin", `pull/${number}/head`])
+  return try landed(handle, dir, ["--detach"])
+}
+
+export effect function checkOutBranch(handle: string, dir: string, from: string, branch: string = "") {
+  try git(handle, dir, ["fetch", "origin", from])
+  return try landed(handle, dir, branch === "" ? ["--detach"] : ["-B", branch])
+}
+
+export effect function commitAll(handle: string, dir: string, message: string) {
+  try git(handle, dir, ["add", "-A"])
+  if ((try git(handle, dir, ["status", "--porcelain"])) === "") return ""
+  try git(handle, dir, ["commit", "-m", message])
+  return try git(handle, dir, ["rev-parse", "HEAD"])
+}
+
+export effect function push(handle: string, dir: string, to: string, branch: string) {
+  try git(handle, dir, ["push", remote(to), `HEAD:refs/heads/${branch}`])
+}

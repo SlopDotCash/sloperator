@@ -1,20 +1,27 @@
 import { cn } from "@repo/ui";
 import { useState } from "react";
+import { AccountsScreen } from "./AccountsScreen.tsx";
+import { ContainersScreen } from "./ContainersScreen.tsx";
+import { ContributorScreen } from "./ContributorScreen.tsx";
 import { GitHubScreen } from "./GitHubScreen.tsx";
+import { MaintainerScreen } from "./MaintainerScreen.tsx";
+import { OverviewScreen } from "./OverviewScreen.tsx";
+import { SettingsScreen } from "./SettingsScreen.tsx";
+import { TracesScreen } from "./TracesScreen.tsx";
 
 const views = ["Overview", "Accounts", "GitHub", "Containers", "Maintainer", "Contributor", "Traces", "Settings"] as const;
 type View = (typeof views)[number];
 
-function Shown({ view }: { view: View }) {
+function Shown({ view, go }: { view: View; go: (view: View) => void }) {
   switch (view) {
+    case "Overview": return <OverviewScreen go={go} />;
+    case "Accounts": return <AccountsScreen />;
     case "GitHub": return <GitHubScreen />;
-    case "Overview":
-    case "Accounts":
-    case "Containers":
-    case "Maintainer":
-    case "Contributor":
-    case "Traces":
-    case "Settings": return null;
+    case "Containers": return <ContainersScreen />;
+    case "Maintainer": return <MaintainerScreen />;
+    case "Contributor": return <ContributorScreen />;
+    case "Traces": return <TracesScreen />;
+    case "Settings": return <SettingsScreen />;
     default: {
       const _exhaustive: never = view;
       return _exhaustive;
@@ -33,7 +40,7 @@ export function App() {
           </button>
         ))}
       </nav>
-      <main className="min-w-0 flex-1 overflow-y-auto"><Shown view={view} /></main>
+      <main className="min-w-0 flex-1 overflow-y-auto"><Shown view={view} go={setView} /></main>
     </div>
   );
 }

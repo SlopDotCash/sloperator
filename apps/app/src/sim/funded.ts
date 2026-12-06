@@ -1,0 +1,170 @@
+import type { SimGitHub } from "./github.ts";
+import { answered, bearer, sentJson, type Part } from "./part.ts";
+import { simPull, simRepo, type SimPull, type SimRepo, type SimRepos } from "./repos.ts";
+
+export interface SimGap {
+  readonly slug: string;
+  readonly title: string;
+}
+
+export interface SimFunded {
+  readonly assigned: Map<string, string[]>;
+  readonly drafts: Set<string>;
+  readonly bodies: Map<string, string>;
+  readonly reviews: Map<string, string[]>;
+  readonly gaps: Map<string, SimGap[]>;
+  readonly unprovable: Set<string>;
+  readonly raced: Set<string>;
+}
+
+const outsider = { author: "charles-b", association: "CONTRIBUTOR" } as const;
+const evidence = "Change types: non-ui\nTest results: the required tests pass on the fix (214 passed, 0 failed)\nProof of change: the new test fails on the base branch and passes on this one";
+
+export const refOf = (repo: string, name: number | string): string => `${repo}#${name}`;
+const headOf = (repo: string, owner: string, branch: string): string => `${repo}|${owner}:${branch}`;
+const nextNumber = (repo: SimRepo): number => Math.max(50, ...repo.pulls.map((pull) => pull.number)) + 1;
+const since = (repos: SimRepos, at: number): number => Math.floor((at - (repos.origin ?? at)) / 1000);
+const openPulls = (repo: SimRepo, now: number): SimPull[] => repo.pulls.filter((pull) => pull.arrives <= now && pull.state === "open");
+const said = (sent: unknown, field: string): string | undefined => {
+  if (typeof sent !== "object" || sent === null || !(field in sent)) return undefined;
+  const value: unknown = Reflect.get(sent, field);
+  return typeof value === "string" ? value : undefined;
+};
+
+function bodyOf(funded: SimFunded, repo: SimRepo, pull: SimPull): string {
+  return funded.bodies.get(refOf(repo.id, pull.number)) ?? funded.bodies.get(headOf(repo.id, pull.headRepo.split("/")[0] ?? "", pull.branch)) ?? "";
+}
+
+export function simFunded(repos: SimRepos): SimFunded {
+  const funded: SimFunded = { assigned: new Map(), drafts: new Set(), bodies: new Map(), reviews: new Map(), gaps: new Map(), unprovable: new Set(), raced: new Set() };
+  const asi = simRepo(repos, {
+    id: "SlopDotCash/asi", may: {},
+    files: {
+      "README.md": "# asi\n\nA planner, a memory index and the tools between them. `pnpm check` runs everything.\n",
+      "CONTRIBUTING.md": "One scoped pull request per change. Reproduce on main first. Only maintainers open issues.\n",
+      "AGENTS.md": "Keep the spec true. Never edit gen/. Run `pnpm check` before you finish.\n",
+    },
+    issues: [
+      { number: 41, title: "Retry the planner when a tool call times out", body: "The planner gives up after one timeout.", author: "shaw", labels: ["slop-wanted"] },
+      { number: 57, title: "Property tests for the memory index", body: "Cover insert, evict and lookup.", author: "shaw", labels: ["slop-wanted"] },
+      { number: 58, title: "Planner loops forever on an empty tool list", body: "Seen once in production; no steps to reproduce.", author: "shaw", labels: ["bug"] },
+      { number: 59, title: "Tool results over 1 MB are truncated without a notice", body: "The planner then reasons over half a file.", author: "shaw", labels: ["bug"] },
+      { number: 60, title: "Memory lookups ignore the namespace", body: "Two agents read each other's notes.", author: "shaw", labels: ["bug"] },
+    ],
+  });
+  asi.pulls.push(
+    simPull(repos, { ...outsider, number: 64, title: "Cache embeddings between runs", headRepo: "charles-b/asi", branch: "cache-embeddings", files: ["packages/core/src/embed.ts"] }, asi.id),
+    simPull(repos, { number: 65, title: "Streaming tool results", author: "mary-s", association: "CONTRIBUTOR", headRepo: "mary-s/asi", branch: "streaming", files: ["packages/core/src/tools.ts"] }, asi.id),
+    simPull(repos, { number: 66, title: "Bound the planner's step count", author: "ada-lovelace", association: "CONTRIBUTOR", headRepo: "ada-lovelace/asi", branch: "bound-steps", files: ["packages/core/src/planner.ts"] }, asi.id),
+    simPull(repos, { ...outsider, number: 67, title: "Scope memory lookups to a namespace", headRepo: "charles-b/asi", branch: "namespace", files: ["packages/core/src/memory.ts"] }, asi.id),
+  );
+  funded.assigned.set(refOf(asi.id, 57), ["mary-s"]);
+  funded.drafts.add(refOf(asi.id, 65));
+  funded.bodies.set(refOf(asi.id, 64), "Embeddings are recomputed on every run.\n\n## Evidence\n\nChange types: performance\nTest results: pnpm check passes\nBenchmarks: 41 s to 6 s on the sample corpus");
+  funded.bodies.set(refOf(asi.id, 66), "The planner could run without end.");
+  funded.bodies.set(refOf(asi.id, 67), "Closes #60\n\n## Evidence\n\nChange types: non-ui\nTest results: pnpm check passes\nProof of change: a lookup in another namespace now finds nothing");
+  funded.reviews.set(refOf(asi.id, 67), ["shaw"]);
+  funded.gaps.set(asi.id, [{ slug: "index-evicts-newest", title: "The memory index evicts the newest entry instead of the oldest" }]);
+  funded.unprovable.add(refOf(asi.id, 58));
+  funded.raced.add(refOf(asi.id, 59));
+
+  const eliza = simRepo(repos, {
+    id: "elizaOS/eliza", may: {},
+    files: { "README.md": "# eliza\n\nAgents and their plugins. `bun test` runs the suite.\n", "CONTRIBUTING.md": "No new dependencies. A test for every fix.\n" },
+    issues: [{ number: 3120, title: "Discord plugin drops attachments over 8 MB", body: "Send a link instead of failing.", author: "lalalune", labels: ["slop-wanted"] }],
+  });
+  eliza.pulls.push(simPull(repos, { number: 3125, title: "Telegram plugin: answer in threads", author: "mary-s", association: "CONTRIBUTOR", headRepo: "mary-s/eliza", branch: "telegram-threads", files: ["packages/plugin-telegram/src/index.ts"] }, eliza.id));
+  funded.bodies.set(refOf(eliza.id, 3125), "Replies now stay in the thread they were asked in.");
+
+  simRepo(repos, {
+    id: "analytical-engines/engine", may: {},
+    issues: [{ number: 12, title: "Bernoulli numbers overflow past B(30)", body: "Use exact rationals.", author: "ada-at-work", labels: ["slop-wanted"] }],
+  });
+  simRepo(repos, { id: "ada-lovelace/notes" });
+  simRepo(repos, { id: "SlopDotCash/paleygraph", may: {} });
+  return funded;
+}
+
+export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFunded): Part {
+  return {
+    request: (ask, at) => {
+      const url = new URL(ask.url);
+      if (url.origin !== "https://api.github.com") return undefined;
+      const [, root, owner, name, ...rest] = url.pathname.split("/");
+      const repo = repos.repos.get(`${owner ?? ""}/${name ?? ""}`);
+      const login = github.tokens.get(bearer(ask));
+      if (root !== "repos" || !repo || !login || (repo.isPrivate && !repo.may[login])) return undefined;
+      const now = since(repos, at);
+      const path = rest.join("/");
+      if (path === "" && ask.method === "GET") return answered({ full_name: repo.id, default_branch: repo.base, private: repo.isPrivate });
+      if (path === "issues" && ask.method === "GET") {
+        return answered([
+          ...repo.issues.map((issue) => ({
+            number: issue.number, title: issue.title, body: issue.body, html_url: `https://github.com/${repo.id}/issues/${issue.number}`, user: { login: issue.author },
+            labels: issue.labels.map((label) => ({ name: label })), assignees: (funded.assigned.get(refOf(repo.id, issue.number)) ?? []).map((assignee) => ({ login: assignee })),
+          })),
+          ...openPulls(repo, now).map((pull) => {
+            const page = `https://github.com/${repo.id}/pull/${pull.number}`;
+            return { number: pull.number, title: pull.title, body: bodyOf(funded, repo, pull), html_url: page, user: { login: pull.author }, labels: [], assignees: [], draft: funded.drafts.has(refOf(repo.id, pull.number)), pull_request: { html_url: page } };
+          }),
+        ]);
+      }
+      if (path === "pulls" && ask.method === "POST") {
+        const sent = sentJson(ask);
+        const head = said(sent, "head") ?? "";
+        funded.bodies.set(headOf(repo.id, head.includes(":") ? (head.split(":")[0] ?? "") : (owner ?? ""), head.split(":").at(-1) ?? ""), said(sent, "body") ?? "");
+        return undefined;
+      }
+      const pull = rest[0] === "pulls" ? openPulls(repo, now).find((found) => String(found.number) === rest[1]) : undefined;
+      if (!pull) return undefined;
+      const ref = refOf(repo.id, pull.number);
+      if (rest[2] === "reviews" && ask.method === "GET") return answered((funded.reviews.get(ref) ?? []).map((reviewer) => ({ user: { login: reviewer }, state: "COMMENTED" })));
+      if (rest[2] === "reviews" && ask.method === "POST") {
+        funded.reviews.set(ref, [...(funded.reviews.get(ref) ?? []), login]);
+        return undefined;
+      }
+      if (rest.length === 2 && ask.method === "PATCH") {
+        if (pull.author !== login && !repo.may[login]) return answered({ message: "Must have write access." }, 403);
+        funded.bodies.set(ref, said(sentJson(ask), "body") ?? bodyOf(funded, repo, pull));
+        return answered({ number: pull.number, html_url: `https://github.com/${repo.id}/pull/${pull.number}` });
+      }
+      return undefined;
+    },
+  };
+}
+
+export function contributorAgent(repos: SimRepos, funded: SimFunded): (prompt: string, cwd: string, at: number) => string | undefined {
+  return (prompt, cwd, at) => {
+    const now = since(repos, at);
+    const inventory = /^Take inventory of (\S+) for (\S+)\.$/m.exec(prompt);
+    if (inventory) {
+      const repo = repos.repos.get(inventory[1] ?? "");
+      if (!repo) return undefined;
+      const open = openPulls(repo, now);
+      const listed = {
+        gaps: (funded.gaps.get(repo.id) ?? []).filter((gap) => !repo.pulls.some((pull) => pull.title === gap.title)).map((gap) => ({ ...gap, pull: 0 })),
+        issues: repo.issues.map((issue) => issue.number),
+        reviews: open.filter((pull) => pull.author !== inventory[2]).map((pull) => pull.number),
+        proofs: open.filter((pull) => pull.author === inventory[2] && !/^## Evidence\s*$/m.test(bodyOf(funded, repo, pull))).map((pull) => pull.number),
+      };
+      return `I read the code, ${repo.issues.length} open issues and ${open.length} open pull requests.\n\n${JSON.stringify(listed)}`;
+    }
+    const work = /^Work item: (Gap|Issue|Review|Proof) (\S+) of (\S+) for (\S+)\.$/m.exec(prompt);
+    if (!work) return undefined;
+    const [, kind, name, id] = work;
+    const repo = repos.repos.get(id ?? "");
+    const copy = repos.copies.get(cwd);
+    if (!repo || !copy) return undefined;
+    const ref = refOf(repo.id, (name ?? "").replace(/^#/, ""));
+    if (funded.raced.delete(ref)) {
+      const rival = simPull(repos, { ...outsider, number: nextNumber(repo), title: `Fix ${name ?? ""}`, headRepo: `charles-b/${repo.id.split("/")[1] ?? ""}`, branch: `fix-${(name ?? "").replace(/^#/, "")}`, arrives: now }, repo.id);
+      repo.pulls.push(rival);
+      funded.bodies.set(refOf(repo.id, rival.number), `Closes ${name ?? ""}`);
+    }
+    if (funded.unprovable.has(ref)) return `I could not make it fail on ${repo.base}, so there is nothing to prove.\n\n${JSON.stringify({ proved: false })}`;
+    if (kind === "Gap" || kind === "Issue") copy.dirty = true;
+    const summary = kind === "Review" ? "Checked out and tested." : kind === "Proof" ? "Ran the required tests on the branch." : "Reproduced on the base branch, fixed, and covered with a test.";
+    const text = kind === "Review" ? `Checked out and ran the tests: they pass. The change does what the description says.\n\n${evidence}` : evidence;
+    return `${summary}\n\n${JSON.stringify({ proved: true, summary, evidence: text })}`;
+  };
+}

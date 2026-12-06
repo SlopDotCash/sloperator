@@ -7,6 +7,7 @@ import type { Directory, World } from "../world.ts";
 export interface Sloperator {
   readonly world: World;
   readonly engine: ManagedRuntime.ManagedRuntime<WorldService | Host, unknown>;
+  readonly simulated: boolean;
 }
 
 export type Program<A = unknown> = Effect.Effect<A, unknown, WorldService | Host>;

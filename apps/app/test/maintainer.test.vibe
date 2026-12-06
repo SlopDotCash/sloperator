@@ -1,0 +1,197 @@
+import { assert, it } from "@effect/vitest"
+import { TestClock } from "effect/testing"
+import * as Accounts from "../src/accounts.vibe"
+import * as Boat from "../src/boat.vibe"
+import { World, listed } from "../src/engine.vibe"
+import * as GitHub from "../src/github.vibe"
+import { simulatedHost } from "../src/host.sim.vibe"
+import * as Maintainer from "../src/maintainer.vibe"
+import { simulation, type Sim } from "../src/sim/index.ts"
+import { mint, simPull, simRepo, type SimPull, type SimRepo } from "../src/sim/repos.ts"
+import { memoryStorage } from "../src/sim/storage.ts"
+import { drain } from "../src/sim/vendors.ts"
+import { worldOver } from "../src/world.ts"
+
+const id = "ada-lovelace/engine"
+
+function made(pulls: ReadonlyArray<Partial<SimPull> & Pick<SimPull, "number" | "title">>, arrange: (repo: SimRepo, sim: Sim) => void = () => undefined) {
+  const sim = simulation()
+  sim.repos.repos.clear()
+  sim.repos.origin = 0
+  const repo = simRepo(sim.repos, { id, files: { "README.md": "Run the tests.", "vibestack.json": JSON.stringify({ remote: { commands: { test: { memoryGb: 7 } } } }) } })
+  repo.pulls.push(...pulls.map((pull) => simPull(sim.repos, pull, id)))
+  arrange(repo, sim)
+  simRepo(sim.repos, { id: "babbage/notes", may: { "ada-lovelace": "pull" } })
+  return { sim, repo, layer: Layer.mergeAll(Layer.effect(World, sync(() => worldOver(memoryStorage()))), simulatedHost(sim)) }
+}
+
+effect function begun() {
+  try GitHub.takeFromThisMac("ada-lovelace")
+  const account = try Accounts.add("Claude")
+  const offered = (try Maintainer.candidates()).map((repo) => repo.id)
+  try Maintainer.follow({ id, base: "main", isPrivate: false })
+  try Maintainer.setAgent(id, "Claude", "", "sonnet")
+  try Maintainer.start(id)
+  return { account, offered }
+}
+
+effect function later(time: Duration.Input) {
+  try TestClock.adjust(time)
+  try Maintainer.tick()
+}
+
+effect function pull(number: number) {
+  const { stage, ci, head, approvedHead, attempts, why } = try Maintainer.pullNow(id, number)
+  return `${stage} ${ci} head ${head} approved ${approvedHead} attempts ${attempts} ${why}`
+}
+
+effect function running() {
+  const { phase, hold } = try Maintainer.projectNow(id)
+  return `${phase} ${hold}`
+}
+
+const fate = (sim: Sim, number: number) => {
+  const found = sim.repos.repos.get(id)?.pulls.find((held) => held.number === number)
+  return `${found?.state ?? "missing"} after ${found?.reviewed ?? 0} reviews and ${found?.pushes.length ?? 0} pushes`
+}
+
+it.effect('A followed project reviews a pull request, fixes it once, approves it, waits for CI and merges the approved commits (spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge")', () => effect {
+  const { sim, repo, layer } = made([{ number: 1, title: "Carry the one", rounds: ["fix", "approve"] }])
+  provide layer {
+    const { offered } = try begun()
+    try Maintainer.tick()
+    const waiting = [try pull(1), fate(sim, 1), try running()]
+    try later("61 seconds")
+    const done = [try pull(1), fate(sim, 1), try running()]
+    const said = sim.repos.said.length
+    const landed = repo.branches.main?.length
+    try Effect.try(() => assert.deepStrictEqual([offered, waiting, done, said, landed], [
+      [id],
+      ["Approved Pending head 1 approved 1 attempts 1 NoReason", "open after 2 reviews and 2 pushes", "Watching NotHeld"],
+      ["Merged Passing head 1 approved 1 attempts 1 NoReason", "merged after 2 reviews and 2 pushes", "Watching NotHeld"],
+      3,
+      2,
+    ]))
+  }
+})
+
+it.effect('New commits after an approval are reviewed again before anything merges (spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge")', () => effect {
+  const { sim, layer } = made([{ number: 2, title: "Name the columns" }], (repo, world) => { repo.pulls[0]?.pushes.push({ sha: mint(world.repos), at: 50, fate: "pass" }) })
+  provide layer {
+    try begun()
+    try Maintainer.tick()
+    const approved = [try pull(2), fate(sim, 2)]
+    try later("61 seconds")
+    const again = [try pull(2), fate(sim, 2)]
+    try later("60 seconds")
+    const done = [try pull(2), fate(sim, 2)]
+    try Effect.try(() => assert.deepStrictEqual([approved, again, done], [
+      ["Approved Pending head 0 approved 0 attempts 0 NoReason", "open after 1 reviews and 2 pushes"],
+      ["Approved Pending head 1 approved 1 attempts 0 NoReason", "open after 2 reviews and 2 pushes"],
+      ["Merged Passing head 1 approved 1 attempts 0 NoReason", "merged after 2 reviews and 2 pushes"],
+    ]))
+  }
+})
+
+it.effect('A refused pull request, one out of attempts, and one GitHub will not merge go to the person, who can send one back (spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge")', () => effect {
+  const { sim, layer } = made([
+    { number: 3, title: "Rewrite the mill in COBOL", rounds: ["refuse"] },
+    { number: 4, title: "Tidy the reader", rounds: ["fix", "fix", "fix", "fix"] },
+    { number: 5, title: "Round half to even", refusal: "At least 1 approving review is required." },
+    { number: 6, title: "Cache dependencies in CI", files: [".github/workflows/ci.yml"] },
+  ])
+  provide layer {
+    try begun()
+    try Maintainer.setWaitForCi(id, false)
+    try Maintainer.tick()
+    const handed = [try pull(3), try pull(4), try pull(5), try pull(6), fate(sim, 4), fate(sim, 5)]
+    try Maintainer.retry(id, 3)
+    try Maintainer.tick()
+    const sentBack = [try pull(3), fate(sim, 3), try running()]
+    try Effect.try(() => assert.deepStrictEqual([handed, sentBack], [
+      [
+        "NeedsPerson Pending head 0 approved -1 attempts 0 Refused",
+        "NeedsPerson Pending head 3 approved -1 attempts 3 OutOfAttempts",
+        "NeedsPerson Pending head 0 approved 0 attempts 0 MergeRefused",
+        "NeedsPerson Pending head 0 approved -1 attempts 0 Guarded",
+        "open after 3 reviews and 4 pushes",
+        "open after 1 reviews and 1 pushes",
+      ],
+      ["Merged Pending head 0 approved 0 attempts 0 NoReason", "merged after 2 reviews and 1 pushes", "Watching NotHeld"],
+    ]))
+  }
+})
+
+it.effect('An outside contributor\'s fix waits for a box, runs in one sized to the repository, and the idle box is stopped (spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/boat/index.md, "Story: Connect boat.dev"; spec/app/boat/index.md, "Story: Give each job a machine that fits it"; spec/app/boat/box.md, "Story: Run a job off my Mac")', () => effect {
+  const { sim, layer } = made([{ number: 7, title: "Add a Bernoulli example", author: "charles-b", association: "CONTRIBUTOR", headRepo: "charles-b/engine", branch: "bernoulli", rounds: ["fix", "fix", "approve"] }])
+  provide layer {
+    try begun()
+    try Maintainer.tick()
+    const waits = [try pull(7), fate(sim, 7)]
+    try Boat.signIn()
+    try Maintainer.setInBox(id, true)
+    try Maintainer.retry(id, 7)
+    try Maintainer.tick()
+    const fixedInABox = [try pull(7), fate(sim, 7), try Boat.boxNow(id), [...sim.boat.boxes.values()].map((box) => `${box.name} ${box.type} ${box.state}`)]
+    try TestClock.adjust("601 seconds")
+    try Boat.tick()
+    const stopped = [try Boat.boxNow(id), [...sim.boat.boxes.values()].map((box) => box.state), (try listed()).boat]
+    try Effect.try(() => assert.deepStrictEqual([waits, fixedInABox, stopped], [
+      ["NeedsPerson Pending head 0 approved -1 attempts 0 NeedsABox", "open after 1 reviews and 1 pushes"],
+      [
+        "Approved Pending head 1 approved 1 attempts 1 NoReason",
+        "open after 3 reviews and 2 pushes",
+        { phase: "Idle", size: "Standard", idleFor: 0, upFor: 0, jobs: 1, failedStart: false },
+        ["slop ada-lovelace/engine default running"],
+      ],
+      [{ phase: "NoBox", size: "Standard", idleFor: 0, upFor: 601, jobs: 1, failedStart: false }, ["stopped"], { who: "ada@analytical.engine", missing: false, refused: ["XLarge"] }],
+    ]))
+  }
+})
+
+it.effect('A project is held while its account is out of usage and takes the review up again when the window resets (spec/app/maintainer/index.md, "Story: See that it is running")', () => effect {
+  const { sim, layer } = made([{ number: 8, title: "Loop over a deck" }])
+  provide layer {
+    const { account } = try begun()
+    try sync(() => drain(sim.vendors, account, "session", 5 * 3_600_000))
+    try Maintainer.tick()
+    const held = [try running(), try pull(8)]
+    try later("1 minute")
+    const still = try running()
+    try later("5 hours")
+    const resumed = [try running(), try pull(8)]
+    try GitHub.remove("ada-lovelace")
+    try later("1 minute")
+    const signedOut = try running()
+    try Effect.try(() => assert.deepStrictEqual([held, still, resumed, signedOut], [
+      ["Held OutOfUsage", "Reviewing Pending head 0 approved -1 attempts 0 NoReason"],
+      "Held OutOfUsage",
+      ["Watching NotHeld", "Merged Passing head 0 approved 0 attempts 0 NoReason"],
+      "Held NoGitHub",
+    ]))
+  }
+})
+
+it.effect('A watched branch that goes red gets a fix proposed as a pull request, which merges and turns it green (spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose")', () => effect {
+  const { sim, repo, layer } = made([], (found, world) => { found.branches.main?.push({ sha: mint(world.repos), at: 10, fate: "fail" }) })
+  provide layer {
+    try begun()
+    try Maintainer.setFixCi(id, true)
+    try Maintainer.watchBranch(id, "main")
+    try Maintainer.tick()
+    const green = try Maintainer.watchNow(id, "main")
+    try later("80 seconds")
+    const proposed = [try Maintainer.watchNow(id, "main"), repo.pulls.map((found) => `${found.number} ${found.title} from ${found.branch} ${found.state}`)]
+    try later("30 seconds")
+    try later("61 seconds")
+    const merged = [try pull(51), fate(sim, 51)]
+    try later("61 seconds")
+    const mended = try Maintainer.watchNow(id, "main")
+    try Effect.try(() => assert.deepStrictEqual([green, proposed, merged, mended], [
+      { watching: true, health: "Green", attempts: 0 },
+      [{ watching: true, health: "Proposed", attempts: 1 }, ["51 Fix CI on main from sloperator/fix-ci-main-9001 open"]],
+      ["Merged Passing head 0 approved 0 attempts 0 NoReason", "merged after 1 reviews and 1 pushes"],
+      { watching: true, health: "Green", attempts: 0 },
+    ]))
+  }
+})

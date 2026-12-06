@@ -1,0 +1,182 @@
+// spec/app/traces/index.md, "Story: Store my traces in slop.cash"
+import type { Event } from "../gen/app__traces.effect.vibe"
+import { Machine, waitsForSignIn } from "../gen/app__traces.effect.vibe"
+import { clean } from "./clean.ts"
+import { World, edit, listed, note, seconds, within } from "./engine.vibe"
+import { Host, HostFailed } from "./host.vibe"
+import type { Command } from "./host.vibe"
+import { measured } from "./sha256.ts"
+import * as Slop from "./slop.vibe"
+import type { TraceEntry } from "./world.ts"
+
+export interface Run {
+  readonly project: string
+  readonly pull: number
+  readonly transcript: string
+  readonly share: boolean
+  readonly kind?: TraceEntry["kind"]
+  readonly repo?: string
+  readonly url?: string
+  readonly node?: string
+  readonly provider?: string
+  readonly model?: string
+}
+
+export error NoSuchTrace { id: string }
+export error StaysOnThisMac { id: string }
+export error NotWaiting { id: string }
+
+schema Created { serverRunId: string }
+schema Intended { uploadUrl: string }
+
+const client = "sloperator"
+const clientVersion = "0.1.0"
+const terms = "private-trace-v4"
+const contentType = "text/plain"
+const pullOf = (url: string) => Number(/\/pull\/(\d+)$/.exec(url)?.[1] ?? 0)
+
+effect function cell(id: string) {
+  const world = try World
+  return try sync(() => world.trace(id))
+}
+
+effect function send(id: string, event: Event) {
+  return try within(try cell(id), effect { return try (try Machine).send(event) })
+}
+
+effect function held(id: string) {
+  return try within(try cell(id), effect { return try (try Machine).get() })
+}
+
+effect function entryOf(id: string) {
+  const entry = (try listed()).traces.find((each) => each.id === id)
+  if (!entry) throw new NoSuchTrace({ id })
+  return entry
+}
+
+effect function change(id: string, fields: Partial<TraceEntry>) {
+  try edit((directory) => ({ ...directory, traces: directory.traces.map((each) => (each.id === id ? { ...each, ...fields } : each)) }))
+}
+
+effect function ran(command: Command) {
+  const host = try Host
+  const done = try host.run(command)
+  if (done.code !== 0) throw new HostFailed({ what: command.program, why: done.err.trim() || `exit ${done.code}` })
+  return done.out
+}
+
+export effect function read(id: string) {
+  return try ran({ program: "cat", args: [(try entryOf(id)).path] })
+}
+
+export effect function waiting(id: string) {
+  const entry = try entryOf(id)
+  return entry.kind === "Contributor" && waitsForSignIn(try held(id))
+}
+
+export effect function upload(id: string) {
+  const entry = try entryOf(id)
+  if (entry.kind !== "Contributor") throw new StaysOnThisMac({ id })
+  if (!waitsForSignIn(try held(id))) throw new NotWaiting({ id })
+  const token = try Slop.bearer()
+  const text = try read(id)
+  const size = try sync(() => measured(text))
+  const at = try Clock.currentTimeMillis
+  const occurredAt = try sync(() => new Date(at).toISOString())
+  const post = (path: string, step: string, body: unknown) => Slop.slopAsk({
+    method: "POST",
+    url: `${Slop.slopApi}/api/v1/runs${path}`,
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json", "user-agent": client, "idempotency-key": `${client}-${id}-${step}` },
+    body: JSON.stringify(body),
+  })
+  const why = effect {
+    const revision = try Slop.policyRevision(entry.project)
+    const created = Schema.decodeUnknownOption(Created)(try post("", "run", { clientRunId: `${client}-${id}`, projectId: entry.project, repository: entry.repo, projectPolicyRevision: revision, provider: entry.provider, model: entry.model, client, clientVersion }))
+    if (Option.isNone(created)) throw new Slop.SlopRefused({ status: 502, code: "unreadable", why: "slop.cash did not name the run" })
+    const run = `/${encodeURIComponent(created.value.serverRunId)}`
+    const intended = Schema.decodeUnknownOption(Intended)(try post(`${run}/trace-intents`, "intent", { sha256: size.sha256, sizeBytes: size.bytes, contentType, termsVersion: terms }))
+    if (Option.isNone(intended) || !intended.value.uploadUrl.startsWith(`${Slop.slopApi}/api/v1/trace-uploads/`)) throw new Slop.SlopRefused({ status: 502, code: "unreadable", why: "slop.cash gave no place to put the trace" })
+    try Slop.slopAsk({ method: "PUT", url: intended.value.uploadUrl, headers: { "content-type": contentType, digest: `sha-256=${size.sha256}`, "user-agent": client }, body: text })
+    try post(`${run}/events`, "opened", { kind: "pull_request_opened", occurredAt, source: "agent", githubUrl: entry.url, ...(entry.node === "" ? {} : { githubObjectId: entry.node }) })
+    try post(`${run}/finalize`, "finalize", {})
+    return ""
+  } catch effect (error) => {
+    if (!(error instanceof Slop.SlopRefused) || error.status === 401 || error.status === 408 || error.status === 429 || error.status >= 500) throw error
+    return error.why
+  }
+  if (why !== "") {
+    try send(id, { type: "refuse" })
+    try change(id, { why })
+    try note(entry.project, `slop.cash refused the trace of #${entry.pull}: ${why}`, "Bad")
+    return "Refused" as const
+  }
+  try send(id, { type: "store", mayWrite: try Slop.signedIn() })
+  try note(entry.project, `Trace of #${entry.pull} stored in slop.cash`, "Good")
+  return "Stored" as const
+}
+
+export effect function capture(run: Run): string!HostFailed!(World | Host) {
+  const host = try Host
+  const at = try seconds()
+  const text = try sync(() => clean(run.transcript))
+  const size = try sync(() => measured(text))
+  const directory = try listed()
+  let count = 1
+  while (directory.traces.some((each) => each.id === `run-${at}-${count}-trace`)) count += 1
+  const id = `run-${at}-${count}-trace`
+  const folder = `${host.support}/traces`
+  const kind = run.kind ?? "Maintainer"
+  const url = run.url ?? ""
+  const share = run.share && directory.shareTraces
+  try orDie(send(id, { type: "record", share }))
+  try ran({ program: "mkdir", args: ["-p", folder] })
+  try ran({ program: "tee", args: [`${folder}/${id}.txt`], input: text })
+  try orDie(send(id, { type: "keep" }))
+  if (share) try orDie(send(id, { type: "clean" }))
+  if (kind === "Contributor" && url !== "") try orDie(send(id, { type: "link" }))
+  const entry: TraceEntry = { id, project: run.project, pull: run.pull || pullOf(url), at, bytes: size.bytes, kind, repo: run.repo ?? run.project, url, node: run.node ?? "", path: `${folder}/${id}.txt`, sha256: size.sha256, provider: run.provider ?? "", model: run.model ?? "", why: "" }
+  try edit((listing) => ({ ...listing, traces: [entry, ...listing.traces] }))
+  if ((try Slop.signedIn()) && (waiting(id) catch () => false)) try ignore(upload(id))
+  return id
+}
+
+export effect function link(id: string, pullUrl: string, node: string = "") {
+  const entry = try entryOf(id)
+  if (entry.kind !== "Contributor") throw new StaysOnThisMac({ id })
+  try send(id, { type: "link" })
+  try change(id, { url: pullUrl, node, pull: pullOf(pullUrl) || entry.pull })
+}
+
+export effect function withhold(id: string) {
+  try send(id, { type: "withhold" })
+}
+
+export effect function setShare(on: boolean) {
+  try edit((directory) => ({ ...directory, shareTraces: on }))
+}
+
+export effect function remove(id: string) {
+  const world = try World
+  const entry = try entryOf(id)
+  try ran({ program: "rm", args: ["-f", entry.path] })
+  try promise(() => world.forget(`trace/${id}`))
+  try edit((directory) => ({ ...directory, traces: directory.traces.filter((each) => each.id !== id) }))
+}
+
+export effect function tick() {
+  try Slop.tick()
+  let stored = 0
+  for (const entry of (try listed()).traces) {
+    if (!(try Slop.signedIn())) break
+    if (!(try waiting(entry.id))) continue
+    const outcome = upload(entry.id) catch () => "Waiting" as const
+    if (outcome === "Stored") stored += 1
+  }
+  return stored
+}
+
+export effect function approve() {
+  const until = try Slop.signIn()
+  try tick()
+  return until
+}

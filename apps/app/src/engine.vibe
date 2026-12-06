@@ -30,3 +30,9 @@ export effect function note(log: string, text: string, tone: LogLine["tone"] = "
 export function parsed(text: string): unknown {
   try { return JSON.parse(text) } catch { return undefined }
 }
+
+export effect function stamp() {
+  const at = try seconds()
+  try edit((directory) => ({ ...directory, at }))
+  return at
+}

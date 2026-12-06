@@ -1,0 +1,176 @@
+// spec/app/accounts/roster.md, "Story: Keep working when an account runs out"
+import { room } from "../gen/app__accounts.effect.vibe"
+import * as Accounts from "./accounts.vibe"
+import { World, listed, note, parsed, seconds } from "./engine.vibe"
+import type { Host } from "./host.vibe"
+import { HostFailed } from "./host.vibe"
+import type { AccountEntry, Provider } from "./world.ts"
+import { logLimit } from "./world.ts"
+
+export interface Job {
+  readonly log: string
+  readonly account: string
+  readonly model: string
+  readonly prompt: string
+  readonly cwd: string
+  readonly provider?: Provider
+  readonly readOnly?: boolean
+}
+
+export interface Done {
+  readonly account: string
+  readonly text: string
+  readonly transcript: string
+}
+
+export error NoAccount
+export error OutOfUsage { account: string }
+export error AgentFailed { why: string }
+
+data Outcome {
+  Finished { text: string }
+  Exhausted { window: Accounts.Window | ""; resets: number }
+  SignedOut
+  Broke { why: string }
+}
+
+const modelled = (flag: string, model: string) => (model === "" ? [] : [flag, model])
+
+const headless: Record<Provider, (job: Job) => { args: string[]; input?: string }> = {
+  Claude: (job) => ({ args: ["-p", "--output-format", "stream-json", "--verbose", "--setting-sources", "user", "--strict-mcp-config", "--permission-mode", job.readOnly ? "plan" : "bypassPermissions", ...modelled("--model", job.model)], input: job.prompt }),
+  ChatGPT: (job) => ({ args: ["exec", "--json", "--skip-git-repo-check", "-c", Accounts.keyring, "-s", job.readOnly ? "read-only" : "workspace-write", ...modelled("-m", job.model), "-"], input: job.prompt }),
+  Grok: (job) => ({ args: ["-p", job.prompt, "--output-format", "streaming-json", "--no-auto-update", ...(job.cwd === "" ? [] : ["--cwd", job.cwd]), ...(job.readOnly ? [] : ["--always-approve"]), ...modelled("-m", job.model)] }),
+  Gemini: (job) => ({ args: ["-p", job.prompt, "-o", "stream-json", "--skip-trust", "--approval-mode", job.readOnly ? "plan" : "yolo", ...modelled("-m", job.model)] }),
+}
+
+const limit = /claude:(rate_limit|billing_error)|usage_limit|usage limit|usage_not_included|out of credits|spend cap|hit your .{0,12}limit|QUOTA_EXHAUSTED|TerminalQuotaError|INSUFFICIENT_G1_CREDITS/
+const lapse = /authentication_failed|Login expired|OAuth token revoked|refresh_token_(expired|reused|invalidated)|[Nn]ot (logged|signed) in|sign in again|grok login/
+const resetting = /resets_at\\?"\s*:\s*(\d+)/
+
+function at(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null && key in value ? (value as Record<string, unknown>)[key] : undefined
+}
+
+const worded = (value: unknown) => (typeof value === "string" ? value : "")
+const counted = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : -1)
+const failure = (event: unknown) => worded(at(at(event, "error"), "message")) || worded(at(event, "message"))
+
+function said(event: unknown): string {
+  const content = at(at(event, "message"), "content")
+  if (Array.isArray(content)) return content.map((block: unknown) => worded(at(block, "text")) || (at(block, "type") === "tool_use" ? `→ ${worded(at(block, "name"))}` : "")).filter((text) => text !== "").join("\n")
+  const item = at(event, "item")
+  if (item !== undefined) return at(event, "type") === "item.completed" ? worded(at(item, "text")) || worded(at(item, "command")) : ""
+  if (at(event, "type") === "message") return at(event, "role") === "assistant" ? worded(at(event, "content")) : ""
+  return worded(at(event, "text"))
+}
+
+function shown(line: string): string {
+  const event = parsed(line)
+  if (event === undefined) return line.trim()
+  return worded(at(event, "type")).includes("error") || at(event, "type") === "turn.failed" ? failure(event) : said(event)
+}
+
+function scanned(lines: readonly string[], code: number, err: string): { outcome: Outcome; reading: Accounts.Reading } {
+  let reading: Accounts.Reading = {}
+  let rejected: Accounts.Window | "" = ""
+  let resets = 0
+  let last = ""
+  let result = ""
+  let failed = code !== 0
+  const errors: string[] = []
+  for (const line of lines) {
+    const event = parsed(line)
+    const type = worded(at(event, "type"))
+    if (type === "rate_limit_event") {
+      const info = at(event, "rate_limit_info")
+      const kind = worded(at(info, "rateLimitType"))
+      const window: Accounts.Window | "" = kind === "five_hour" ? "session" : kind.startsWith("seven_day") && !kind.includes("overage") ? "long" : ""
+      const refused = at(info, "status") === "rejected" && at(info, "isUsingOverage") !== true
+      const used = counted(at(info, "utilization"))
+      const reset = counted(at(info, "resetsAt"))
+      const until = reset > 100_000_000_000 ? Math.floor(reset / 1000) : Math.max(0, Math.floor(reset))
+      const percent = refused ? 100 : used < 0 ? -1 : Math.min(99, Math.round(used <= 1 ? used * 100 : used))
+      if (window === "session" && (refused || used >= 0)) reading = { ...reading, session: percent, sessionReset: until }
+      if (window === "long" && (refused || used >= 0)) reading = { ...reading, long: Math.max(percent, reading.long ?? -1), longReset: until }
+      if (refused) {
+        rejected = window
+        resets = until
+        errors.push("claude:rate_limit")
+      }
+    } else if (type === "result") {
+      result = worded(at(event, "result"))
+      failed = failed || at(event, "is_error") === true || at(event, "status") === "error"
+    } else if (type === "turn.failed" || type.includes("error")) {
+      failed = true
+      errors.push(failure(event))
+    } else {
+      const tag = worded(at(event, "error"))
+      if (tag !== "") {
+        failed = true
+        errors.push(`claude:${tag}`)
+      }
+      const text = event === undefined ? line.trim() : said(event)
+      if (text !== "") last = text
+    }
+  }
+  const told = [...errors, failed ? result : "", failed ? err : ""].join("\n")
+  if (limit.test(told)) {
+    const stamp = resetting.exec(told)?.[1]
+    const window: Accounts.Window | "" = rejected !== "" ? rejected : told.includes("session limit") ? "session" : /weekly limit|monthly limit|QUOTA|Quota|Opus limit/.test(told) ? "long" : ""
+    return { reading, outcome: Outcome.Exhausted({ window, resets: resets > 0 ? resets : stamp ? Number(stamp) : 0 }) }
+  }
+  if (code === 41 || lapse.test(told)) return { reading, outcome: Outcome.SignedOut() }
+  if (failed) return { reading, outcome: Outcome.Broke({ why: errors.find((error) => error !== "") || result || err.trim() || `exit ${code}` }) }
+  return { reading, outcome: Outcome.Finished({ text: result || last }) }
+}
+
+effect function chosen(job: Job) {
+  const entries = (try listed()).accounts
+  if (job.account !== "") {
+    const entry = entries.find((held) => held.id === job.account)
+    if (!entry) throw new NoAccount()
+    return entry
+  }
+  let waiting: AccountEntry | undefined = undefined
+  for (const provider of job.provider ? [job.provider] : Accounts.providers) {
+    const roster = try Accounts.rosterOf(provider)
+    const entry = entries.find((held) => held.id === roster.active)
+    if (entry && !roster.activeSpent) return entry
+    waiting = waiting ?? entry
+  }
+  if (!waiting) throw new NoAccount()
+  return waiting
+}
+
+const inner = <A, E extends { readonly _tag: string }, R>(program: A!E!R) =>
+  mapError(program, (error) => (error instanceof HostFailed ? error : new AgentFailed({ why: error._tag })))
+
+effect function attempt(job: Job, tried: readonly string[]): Done!(NoAccount | OutOfUsage | AgentFailed | HostFailed)!(World | Host) {
+  const world = try World
+  const entry = try chosen(job)
+  if (tried.includes(entry.id)) throw new OutOfUsage({ account: entry.id })
+  if (!room(try inner(Accounts.settled(entry)))) throw new OutOfUsage({ account: entry.id })
+  const now = try seconds()
+  const lines: string[] = []
+  const { args, input } = headless[entry.provider](job)
+  const ran = try Accounts.cli(entry, args, { input, cwd: job.cwd === "" ? undefined : job.cwd }, (line) => {
+    lines.push(line)
+    const text = shown(line)
+    if (text !== "") world.directory.edit((directory) => ({ ...directory, logs: { ...directory.logs, [job.log]: [...(directory.logs[job.log] ?? []), { at: now, text, tone: "Plain" as const }].slice(-logLimit) } }))
+  })
+  const { outcome, reading } = scanned(lines.length > 0 ? lines : ran.out.split("\n"), ran.code, ran.err)
+  if (outcome._tag === "Broke") throw new AgentFailed({ why: outcome.why })
+  if (outcome._tag !== "SignedOut" && Object.keys(reading).length > 0) try inner(Accounts.took(entry.id, reading))
+  if (outcome._tag === "Finished") return { account: entry.id, text: outcome.text, transcript: ran.out }
+  if (outcome._tag === "Exhausted") try inner(Accounts.ranOut(entry.id, outcome.window, outcome.resets))
+  else try inner(Accounts.lapsed(entry.id))
+  const roster = try Accounts.rosterOf(entry.provider)
+  if (job.account !== "" || roster.active === entry.id || roster.activeSpent) throw new OutOfUsage({ account: entry.id })
+  const heir = (try listed()).accounts.find((held) => held.id === roster.active)?.label ?? roster.active
+  try note(job.log, `${entry.label} ran out. Running the turn again on ${heir}`, "Good")
+  return try attempt({ ...job, provider: entry.provider }, [...tried, entry.id])
+}
+
+export effect function runAgent(job: Job): Done!(NoAccount | OutOfUsage | AgentFailed | HostFailed)!(World | Host) {
+  return try attempt(job, [])
+}

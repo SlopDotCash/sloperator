@@ -1,0 +1,363 @@
+import type { Ask, Command } from "../host.vibe";
+import type { SimGitHub } from "./github.ts";
+import { answered, bearer, ran, sentJson, type Part } from "./part.ts";
+
+export type Fate = "pass" | "fail";
+export type Round = "approve" | "fix" | "refuse";
+export type May = "admin" | "push" | "pull";
+
+export interface SimCommit {
+  sha: string;
+  at: number;
+  fate: Fate;
+}
+
+export interface SimPull {
+  number: number;
+  title: string;
+  author: string;
+  association: "OWNER" | "MEMBER" | "COLLABORATOR" | "CONTRIBUTOR" | "FIRST_TIME_CONTRIBUTOR" | "NONE";
+  branch: string;
+  headRepo: string;
+  base: string;
+  files: string[];
+  arrives: number;
+  pushes: SimCommit[];
+  rounds: Round[];
+  reviewed: number;
+  fixable: boolean;
+  canModify: boolean;
+  refusal: string;
+  state: "open" | "merged" | "closed";
+}
+
+export interface SimIssue {
+  number: number;
+  title: string;
+  body: string;
+  author: string;
+  labels: string[];
+}
+
+export interface SimRepo {
+  id: string;
+  base: string;
+  isPrivate: boolean;
+  may: Record<string, May>;
+  files: Record<string, string>;
+  pulls: SimPull[];
+  branches: Record<string, SimCommit[]>;
+  issues: SimIssue[];
+  ciSeconds: number;
+  fixable: boolean;
+}
+
+export interface SimCopy {
+  repo: string;
+  fetched: string;
+  head: string;
+  dirty: boolean;
+}
+
+export interface SimSaid {
+  repo: string;
+  number: number;
+  body: string;
+}
+
+export interface SimRepos {
+  origin: number | undefined;
+  minted: number;
+  readonly repos: Map<string, SimRepo>;
+  readonly copies: Map<string, SimCopy>;
+  readonly said: SimSaid[];
+}
+
+export function mint(state: SimRepos): string {
+  state.minted += 1;
+  let seed = state.minted * 2654435761;
+  let sha = "";
+  while (sha.length < 40) {
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+    sha += seed.toString(16).padStart(8, "0");
+  }
+  return sha.slice(0, 40);
+}
+
+export function simPull(state: SimRepos, pull: Partial<SimPull> & Pick<SimPull, "number" | "title">, repo: string): SimPull {
+  const arrives = pull.arrives ?? 0;
+  return {
+    author: "ada-at-work", association: "COLLABORATOR", branch: `change-${pull.number}`, headRepo: repo, base: "main", files: ["src/mill.ts"], arrives,
+    pushes: [{ sha: mint(state), at: arrives, fate: "pass" }], rounds: ["approve"], reviewed: 0, fixable: true, canModify: true, refusal: "", state: "open", ...pull,
+  };
+}
+
+export function simRepo(state: SimRepos, repo: Partial<SimRepo> & Pick<SimRepo, "id">): SimRepo {
+  const made: SimRepo = {
+    base: "main", isPrivate: false, may: { "ada-lovelace": "admin" }, pulls: [], issues: [], ciSeconds: 60, fixable: true,
+    files: { "README.md": `# ${repo.id}\n\nRun \`pnpm test\` before you push.\n`, "CONTRIBUTING.md": "One change per pull request. Tests for every fix.\n" },
+    branches: { main: [{ sha: mint(state), at: -3600, fate: "pass" }] }, ...repo,
+  };
+  state.repos.set(made.id, made);
+  return made;
+}
+
+export function simRepos(): SimRepos {
+  const state: SimRepos = { origin: undefined, minted: 0, repos: new Map(), copies: new Map(), said: [] };
+  const engine = simRepo(state, {
+    id: "ada-lovelace/difference-engine",
+    may: { "ada-lovelace": "admin", "ada-at-work": "push" },
+    files: {
+      "README.md": "# Difference Engine\n\nA mechanical calculator for polynomial tables. `pnpm test` runs the column tests.\n",
+      "CONTRIBUTING.md": "Keep each pull request to one change. Every fix needs a test that fails without it.\n",
+      "AGENTS.md": "Never edit generated tables by hand. Squash before merging.\n",
+      "vibestack.json": JSON.stringify({ remote: { memoryGb: 6, commands: { test: { memoryGb: 7 } } } }),
+    },
+    issues: [
+      { number: 38, title: "Carry is lost past the 31st digit", body: "Adding 1 to thirty-one nines gives zero.", author: "charles-b", labels: ["bug"] },
+      { number: 40, title: "Print tables as CSV", body: "The printer only writes fixed-width text.", author: "mary-s", labels: ["enhancement"] },
+    ],
+  });
+  engine.branches.main?.push({ sha: mint(state), at: 300, fate: "fail" });
+  const stranger = "charles-b/difference-engine";
+  engine.pulls.push(
+    simPull(state, { number: 41, title: "Fix carry propagation in the adder", files: ["src/adder.ts", "test/adder.test.ts"] }, engine.id),
+    simPull(state, { number: 42, title: "Add a Bernoulli number example", author: "charles-b", association: "CONTRIBUTOR", headRepo: stranger, branch: "bernoulli", arrives: 20, rounds: ["fix", "approve"], files: ["examples/bernoulli.ts"] }, engine.id),
+    simPull(state, { number: 43, title: "Cache dependencies in CI", arrives: 45, files: [".github/workflows/ci.yml"] }, engine.id),
+    simPull(state, { number: 44, title: "Rewrite the mill in COBOL", author: "mary-s", association: "FIRST_TIME_CONTRIBUTOR", headRepo: "mary-s/difference-engine", branch: "cobol", arrives: 90, rounds: ["refuse"], files: ["src/mill.cbl"] }, engine.id),
+    simPull(state, { number: 45, title: "Tidy the punch-card reader", arrives: 180, rounds: ["fix", "fix", "fix", "fix"], files: ["src/reader.ts"] }, engine.id),
+    simPull(state, { number: 46, title: "Round half to even in the printer", arrives: 420, files: ["src/printer.ts"], refusal: "At least 1 approving review is required by reviewers with write access." }, engine.id),
+  );
+  const moving = simPull(state, { number: 47, title: "Name the columns", arrives: 600, files: ["src/columns.ts"] }, engine.id);
+  moving.pushes.push({ sha: mint(state), at: 640, fate: "pass" });
+  engine.pulls.push(moving);
+  const mill = simRepo(state, { id: "analytical-engines/mill", may: { "ada-at-work": "admin", "ada-lovelace": "push" }, isPrivate: true });
+  mill.pulls.push(
+    simPull(state, { number: 7, title: "Store variables on cards", author: "ada-lovelace", arrives: 30, rounds: ["fix", "approve"], files: ["src/store.ts"] }, mill.id),
+    simPull(state, { number: 8, title: "Loop over a card deck", author: "ada-lovelace", arrives: 240, files: ["src/loop.ts"] }, mill.id),
+  );
+  simRepo(state, { id: "grace-hopper/flow-matic", may: { "grace-hopper": "admin" } });
+  simRepo(state, { id: "babbage/notes", may: { "ada-lovelace": "pull", "ada-at-work": "pull" } });
+  return state;
+}
+
+const since = (state: SimRepos, at: number): number => {
+  state.origin ??= at;
+  return Math.floor((at - state.origin) / 1000);
+};
+const latest = (commits: readonly SimCommit[], now: number): SimCommit | undefined => commits.filter((commit) => commit.at <= now).at(-1);
+const urlOf = (repo: SimRepo, number: number): string => `https://github.com/${repo.id}/pull/${number}`;
+const arrived = (repo: SimRepo, now: number): SimPull[] => repo.pulls.filter((pull) => pull.arrives <= now);
+const missing = answered({ message: "Not Found" }, 404);
+
+function commitOf(repo: SimRepo, sha: string): SimCommit | undefined {
+  return [...repo.pulls.flatMap((pull) => pull.pushes), ...Object.values(repo.branches).flat()].find((commit) => commit.sha === sha);
+}
+
+function shown(repo: SimRepo, pull: SimPull, now: number): Record<string, unknown> {
+  const head = latest(pull.pushes, now);
+  return {
+    number: pull.number, title: pull.title, html_url: urlOf(repo, pull.number), draft: false, state: pull.state === "open" ? "open" : "closed", merged: pull.state === "merged",
+    user: { login: pull.author }, author_association: pull.association, maintainer_can_modify: pull.canModify,
+    head: { sha: head?.sha ?? "", ref: pull.branch, repo: { full_name: pull.headRepo } }, base: { ref: pull.base },
+  };
+}
+
+function open(state: SimRepos, repo: SimRepo, login: string, now: number, sent: unknown): SimPull | undefined {
+  if (typeof sent !== "object" || sent === null || !("head" in sent) || typeof sent.head !== "string" || !("base" in sent) || typeof sent.base !== "string") return undefined;
+  const [owner, branch] = sent.head.includes(":") ? sent.head.split(":") : [repo.id.split("/")[0], sent.head];
+  const headRepo = `${owner ?? ""}/${repo.id.split("/")[1] ?? ""}`;
+  const head = latest(state.repos.get(headRepo)?.branches[branch ?? ""] ?? [], now);
+  if (!head) return undefined;
+  const pull = simPull(state, {
+    number: Math.max(50, ...repo.pulls.map((found) => found.number)) + 1, title: "title" in sent && typeof sent.title === "string" ? sent.title : "Untitled",
+    author: login, association: repo.may[login] && repo.may[login] !== "pull" ? "COLLABORATOR" : "CONTRIBUTOR", branch: branch ?? "", headRepo, base: sent.base,
+    arrives: now, pushes: [{ ...head, at: now }], files: ["src/fix.ts"],
+  }, repo.id);
+  repo.pulls.push(pull);
+  return pull;
+}
+
+function merge(state: SimRepos, repo: SimRepo, pull: SimPull, now: number, sent: unknown): ReturnType<typeof answered> {
+  const sha = typeof sent === "object" && sent !== null && "sha" in sent ? sent.sha : undefined;
+  if (pull.state !== "open") return answered({ message: "Pull Request is not mergeable" }, 405);
+  if (sha !== latest(pull.pushes, now)?.sha) return answered({ message: "Head branch was modified. Review and try the merge again." }, 409);
+  if (pull.refusal !== "") return answered({ message: pull.refusal }, 405);
+  pull.state = "merged";
+  const landed = mint(state);
+  (repo.branches[pull.base] ??= []).push({ sha: landed, at: now, fate: "pass" });
+  return answered({ merged: true, sha: landed, message: "Pull Request successfully merged" });
+}
+
+export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
+  const answer = (ask: Ask, at: number) => {
+    const url = new URL(ask.url);
+    if (url.origin !== "https://api.github.com") return undefined;
+    const login = github.tokens.get(bearer(ask));
+    const now = since(state, at);
+    if (url.pathname === "/user/repos") {
+      if (!login) return answered({ message: "Bad credentials" }, 401);
+      return answered([...state.repos.values()].filter((repo) => repo.may[login]).map((repo) => ({
+        full_name: repo.id, default_branch: repo.base, private: repo.isPrivate,
+        permissions: { admin: repo.may[login] === "admin", maintain: repo.may[login] === "admin", push: repo.may[login] !== "pull", pull: true },
+      })));
+    }
+    const [, root, owner, name, ...rest] = url.pathname.split("/");
+    if (root !== "repos") return undefined;
+    if (!login) return answered({ message: "Bad credentials" }, 401);
+    const repo = state.repos.get(`${owner ?? ""}/${name ?? ""}`);
+    if (!repo || (repo.isPrivate && !repo.may[login])) return missing;
+    const path = rest.join("/");
+    const writes = repo.may[login] === "admin" || repo.may[login] === "push";
+    const pull = rest[0] === "pulls" || rest[0] === "issues" ? arrived(repo, now).find((found) => String(found.number) === rest[1]) : undefined;
+    if (path === "pulls" && ask.method === "GET") return answered(arrived(repo, now).filter((found) => found.state === "open").map((found) => shown(repo, found, now)));
+    if (path === "pulls" && ask.method === "POST") {
+      const made = open(state, repo, login, now, sentJson(ask));
+      return made ? answered(shown(repo, made, now), 201) : answered({ message: "Validation Failed" }, 422);
+    }
+    if (path === "forks" && ask.method === "POST") {
+      const copy = simRepo(state, { ...repo, id: `${login}/${name ?? ""}`, may: { [login]: "admin" }, pulls: [], issues: [], branches: { ...repo.branches } });
+      return answered({ full_name: copy.id }, 202);
+    }
+    if (path === "issues" && ask.method === "GET") {
+      return answered(repo.issues.map((issue) => ({ number: issue.number, title: issue.title, body: issue.body, html_url: `https://github.com/${repo.id}/issues/${issue.number}`, user: { login: issue.author }, labels: issue.labels.map((label) => ({ name: label })) })));
+    }
+    if (rest[0] === "contents") {
+      const text = repo.files[rest.slice(1).join("/")];
+      return text === undefined ? missing : { status: 200, body: text };
+    }
+    if (rest[0] === "commits" && rest[2] === "check-runs") {
+      const commit = commitOf(repo, rest[1] ?? "");
+      if (!commit || repo.ciSeconds < 0) return answered({ total_count: 0, check_runs: [] });
+      const done = now >= commit.at + repo.ciSeconds;
+      return answered({ total_count: 1, check_runs: [{ name: "test", status: done ? "completed" : "in_progress", conclusion: done ? (commit.fate === "pass" ? "success" : "failure") : null }] });
+    }
+    if (rest[0] === "commits" && rest[2] === "status") return answered({ state: "pending", total_count: 0, statuses: [] });
+    if (path === "actions/runs") {
+      const commits = repo.branches[url.searchParams.get("branch") ?? ""] ?? [];
+      const commit = latest(commits, now);
+      if (!commit || repo.ciSeconds < 0) return answered({ total_count: 0, workflow_runs: [] });
+      const done = now >= commit.at + repo.ciSeconds;
+      return answered({ total_count: 1, workflow_runs: [{ id: 9000 + commits.indexOf(commit), head_sha: commit.sha, status: done ? "completed" : "in_progress", conclusion: done ? (commit.fate === "pass" ? "success" : "failure") : null, html_url: `https://github.com/${repo.id}/actions/runs/${9000 + commits.indexOf(commit)}` }] });
+    }
+    if (rest[0] === "actions" && rest[1] === "runs" && rest[3] === "jobs") return answered({ total_count: 1, jobs: [{ id: Number(rest[2]) * 10, name: "test", conclusion: "failure" }] });
+    if (rest[0] === "actions" && rest[1] === "jobs" && rest[3] === "logs") return { status: 200, body: "test/columns.test.ts\n  x adds two columns with a carry\n    expected 1000 to be 0\nERR_PNPM_RECURSIVE_RUN_FIRST_FAIL exit 1\n" };
+    if (!pull) return undefined;
+    if (rest[0] === "pulls" && rest.length === 2) return answered(shown(repo, pull, now));
+    if (rest[2] === "files") return answered(pull.files.map((filename) => ({ filename, status: "modified" })));
+    if (rest[2] === "merge" && ask.method === "PUT") return writes ? merge(state, repo, pull, now, sentJson(ask)) : answered({ message: "Must have admin rights to Repository." }, 403);
+    if ((rest[2] === "comments" || rest[2] === "reviews") && ask.method === "POST") {
+      const sent = sentJson(ask);
+      state.said.push({ repo: repo.id, number: pull.number, body: typeof sent === "object" && sent !== null && "body" in sent && typeof sent.body === "string" ? sent.body : "" });
+      return answered({ id: state.said.length }, 201);
+    }
+    return undefined;
+  };
+  return { request: answer };
+}
+
+function signedAs(github: SimGitHub, command: Command): string | undefined {
+  const header = command.env?.GIT_CONFIG_VALUE_0 ?? "";
+  const token = atob(header.replace(/^AUTHORIZATION: basic /, "")).replace(/^x-access-token:/, "");
+  return github.tokens.get(token);
+}
+
+const fatal = (why: string) => ran("", 128, `fatal: ${why}`);
+const named = (url: string): string => url.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "");
+
+export function git(github: SimGitHub, state: SimRepos): Part {
+  return {
+    run: (command, at) => {
+      if (command.program !== "git") return undefined;
+      const within = command.args[0] === "-C";
+      const dir = within ? (command.args[1] ?? "") : (command.cwd ?? "");
+      const [verb, ...rest] = within ? command.args.slice(2) : command.args;
+      const login = signedAs(github, command);
+      const now = since(state, at);
+      if (verb === "clone") {
+        const repo = state.repos.get(named(rest[0] ?? ""));
+        if (!repo || (repo.isPrivate && !(login && repo.may[login]))) return fatal("repository not found");
+        const head = latest(repo.branches[repo.base] ?? [], now)?.sha ?? "";
+        state.copies.set(rest[1] ?? "", { repo: repo.id, fetched: head, head, dirty: false });
+        return ran();
+      }
+      const copy = state.copies.get(dir);
+      const repo = copy && state.repos.get(copy.repo);
+      if (!copy || !repo) return fatal("not a git repository");
+      switch (verb) {
+        case "rev-parse": return ran(rest[0] === "HEAD" ? `${copy.head}\n` : "true\n");
+        case "fetch": {
+          const wanted = rest.filter((word) => !word.startsWith("-"))[1];
+          if (wanted === undefined) return ran();
+          const asked = /^pull\/(\d+)\/head$/.exec(wanted);
+          const found = asked ? latest(arrived(repo, now).find((pull) => String(pull.number) === asked[1])?.pushes ?? [], now) : latest(repo.branches[wanted] ?? [], now);
+          if (!found) return fatal(`couldn't find remote ref ${wanted}`);
+          copy.fetched = found.sha;
+          return ran();
+        }
+        case "reset":
+        case "clean":
+          copy.dirty = false;
+          return ran();
+        case "checkout":
+          copy.head = copy.fetched;
+          copy.dirty = false;
+          return ran();
+        case "add": return ran();
+        case "status": return ran(copy.dirty ? " M src/columns.ts\n" : "");
+        case "commit":
+          if (!copy.dirty) return ran("nothing to commit, working tree clean\n", 1);
+          copy.head = mint(state);
+          copy.dirty = false;
+          return ran();
+        case "push": {
+          const to = named(rest[0] ?? "");
+          const branch = (rest[1] ?? "").replace(/^HEAD:refs\/heads\//, "");
+          const pull = [...state.repos.values()].flatMap((found) => found.pulls.map((held) => ({ held, home: found }))).find(({ held }) => held.state === "open" && held.headRepo === to && held.branch === branch);
+          const target = state.repos.get(to);
+          const mayPush = (found: SimRepo | undefined) => login !== undefined && (found?.may[login] === "admin" || found?.may[login] === "push");
+          if (!(mayPush(target) || (pull?.held.canModify && mayPush(pull.home)))) return fatal(`unable to access 'https://github.com/${to}.git/': The requested URL returned error: 403`);
+          const pushed: SimCommit = { sha: copy.head, at: now, fate: "pass" };
+          if (pull) pull.held.pushes = [...pull.held.pushes, pushed].sort((first, second) => first.at - second.at);
+          if (target) (target.branches[branch] ??= []).push(pushed);
+          return ran();
+        }
+        default: return fatal(`unknown command ${verb ?? ""}`);
+      }
+    },
+  };
+}
+
+export type Reply = (prompt: string, cwd: string, at: number) => string | undefined;
+
+export function maintainerAgent(state: SimRepos): Reply {
+  return (prompt, cwd) => {
+    const review = /^Review pull request #(\d+) of (\S+)\.$/m.exec(prompt);
+    const fix = /^Fix pull request #(\d+) of (\S+)\.$/m.exec(prompt);
+    const ci = /^Fix the failing CI of branch (\S+) of (\S+)\.$/m.exec(prompt);
+    const copy = state.copies.get(cwd);
+    if (review) {
+      const pull = state.repos.get(review[2] ?? "")?.pulls.find((found) => String(found.number) === review[1]);
+      if (!pull) return undefined;
+      const round = pull.rounds[pull.reviewed] ?? "approve";
+      pull.reviewed += 1;
+      const reasons = round === "approve" ? ["One change, with a test that fails without it."] : round === "fix" ? [`${pull.files[0] ?? "The change"} has no test that fails without the fix.`] : ["It replaces working code with a rewrite nobody asked for."];
+      return `I read the diff against the repository's rules.\n\n${reasons.join("\n")}\n\n${JSON.stringify({ verdict: round, reasons })}`;
+    }
+    if (fix) {
+      const pull = state.repos.get(fix[2] ?? "")?.pulls.find((found) => String(found.number) === fix[1]);
+      if (!pull || !copy) return undefined;
+      if (!pull.fixable) return "I could not find a change that makes the tests pass.";
+      copy.dirty = true;
+      return `Added the missing test and made it pass in ${pull.files[0] ?? "the change"}.`;
+    }
+    if (ci) {
+      const repo = state.repos.get(ci[2] ?? "");
+      if (!repo || !copy) return undefined;
+      if (!repo.fixable) return "The failure is not in the code: the runner has no network.";
+      copy.dirty = true;
+      return "The carry test failed because the adder dropped the last column. Restored it.";
+    }
+    return undefined;
+  };
+}
