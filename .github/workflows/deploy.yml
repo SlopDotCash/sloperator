@@ -67,5 +67,5 @@ jobs:
         run: pnpm cli deploy --stage production --verify
         env:
           VIBESTACK_PREBUILT: "1"
-          GITHUB_OAUTH_CLIENT_ID: ${{ secrets.GITHUB_OAUTH_CLIENT_ID }}
-          GITHUB_OAUTH_CLIENT_SECRET: ${{ secrets.GITHUB_OAUTH_CLIENT_SECRET }}
+          GITHUB_OAUTH_CLIENT_ID: ${{ vars.SLOP_GITHUB_OAUTH_CLIENT_ID }}
+          GITHUB_OAUTH_CLIENT_SECRET: ${{ secrets.SLOP_GITHUB_OAUTH_CLIENT_SECRET }}
