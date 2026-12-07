@@ -3,9 +3,10 @@ import { defaultNeedGb } from "../gen/app__boat.effect.vibe"
 import type { Ci } from "../gen/app__maintainer__pr.effect.vibe"
 import { parsed } from "./engine.vibe"
 import { GitHubRefused, github, tokenOf } from "./github.vibe"
-import { Host } from "./host.vibe"
+import { Host, HostFailed, reasonOf } from "./host.vibe"
 import type { Command } from "./host.vibe"
 import * as Base64 from "effect/encoding/Base64"
+import * as Semaphore from "effect/Semaphore"
 
 export error GitFailed { what: string; why: string }
 export error Unreadable { what: string }
@@ -17,7 +18,7 @@ schema HeadRepo { full_name: string }
 schema Head { sha: string; ref: string; repo: HeadRepo | null }
 schema Base { ref: string }
 schema Merging { allow_merge_commit?: boolean | null; allow_squash_merge?: boolean | null; allow_rebase_merge?: boolean | null }
-schema PullFound { number: number; title: string; html_url: string; draft?: boolean; user: Login | null; author_association: string; head: Head; base: Base }
+schema PullFound { number: number; title: string; body?: string | null; html_url: string; draft?: boolean; user: Login | null; author_association: string; head: Head; base: Base }
 schema PullNow { state: string; merged: boolean; head: Head; maintainer_can_modify?: boolean }
 schema PullReview { user: Login | null; state: string }
 schema CommitHead { sha: string }
@@ -47,6 +48,7 @@ export interface Repository {
 export interface Pull {
   readonly number: number
   readonly title: string
+  readonly body: string
   readonly author: string
   readonly url: string
   readonly sha: string
@@ -115,7 +117,11 @@ const listPages = 10
 const repoListPages = 50
 const longestTitle = 256
 const longestBody = 65536
+const reviewDiffLimit = 120_000
 const gitSeconds = 1800
+const fetchSeconds = 300
+const diffSeconds = 120
+const repoLocks = new WeakMap<object, Map<string, Semaphore.Semaphore>>()
 
 function isValidRepo(repo: string): boolean {
   return repoPattern.test(repo) && !repo.split("/").some((part) => part === "." || part === "..")
@@ -160,6 +166,7 @@ const pullOf = (repo: string, found: PullFound): Pull => {
   return {
     number: found.number,
     title: found.title,
+    body: found.body ?? "",
     author: found.user?.login ?? "ghost",
     url: found.html_url,
     sha: found.head.sha,
@@ -283,16 +290,29 @@ export effect function failedRunForSha(handle: string, repo: string, sha: string
   return try failedLog(handle, repo, broken.id)
 }
 
-effect function raw(handle: string, path: string) {
+const transientHttp = (error: unknown) =>
+  error instanceof HostFailed && reasonOf(error) !== "Offline" && reasonOf(error) !== "Stopped"
+
+effect function raw(handle: string, path: string, accept: string = "application/vnd.github.raw+json") {
   const host = try Host
-  const answer = try host.request({
-    method: "GET",
-    url: `https://api.github.com${path}`,
-    headers: { authorization: `Bearer ${try tokenOf(handle)}`, accept: "application/vnd.github.raw+json", "x-github-api-version": "2022-11-28", "user-agent": "sloperator" },
-  })
+  const token = try tokenOf(handle)
+  const request = effect {
+    return try host.request({
+      method: "GET",
+      url: `https://api.github.com${path}`,
+      headers: { authorization: `Bearer ${token}`, accept, "x-github-api-version": "2022-11-28", "user-agent": "sloperator" },
+    })
+  }
+  const answer = try retry(request, { schedule: Schedule.spaced("1 second"), times: 1, while: transientHttp })
   if (answer.status === 200) return answer.body
-  if (answer.status === 404 || answer.status === 410) return ""
+  if (answer.status === 404 || answer.status === 406 || answer.status === 410) return ""
   throw new GitHubRefused({ status: answer.status, body: answer.body })
+}
+
+export effect function diffOf(handle: string, repo: string, number: number) {
+  try validRepo(repo)
+  const body = try raw(handle, `/repos/${repo}/pulls/${number}`, "application/vnd.github.diff")
+  return body.length > reviewDiffLimit ? `${body.slice(0, reviewDiffLimit)}\n[diff truncated at ${reviewDiffLimit} characters]` : body
 }
 
 export effect function failedLog(handle: string, repo: string, run: number) {
@@ -355,15 +375,38 @@ export effect function openPull(handle: string, repo: string, proposal: Proposal
 
 const remote = (repo: string) => `https://github.com/${repo}.git`
 const lastLine = (text: string) => text.trim().split("\n").at(-1) ?? ""
+const safeSlot = (slot: string) => slot.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "slot"
+const filterUnsupported = (error: unknown) =>
+  error instanceof GitFailed && /filter|partial clone|not supported|invalid option|unknown option/i.test(error.why)
+const transientGit = (error: unknown) =>
+  (error instanceof GitFailed && /fetch-pack|index-pack|RPC failed|early EOF|Connection reset|Recv failure|TLS|SSL|unable to access|timed out|HTTP\/2|stream|packfile|broken pipe/i.test(error.why) && !/\b40[134]\b|not found|couldn't find remote ref|authentication failed/i.test(error.why))
+  || (error instanceof HostFailed && reasonOf(error) === "TimedOut")
 
-effect function spawned(handle: string, dir: string, args: readonly string[]) {
+effect function repoLock<A, E, R>(key: string, work: A!E!R) {
+  const host = try Host
+  const gate = try sync(() => {
+    let map = repoLocks.get(host)
+    if (!map) {
+      map = new Map()
+      repoLocks.set(host, map)
+    }
+    const existing = map.get(key)
+    if (existing) return existing
+    const made = Semaphore.makeUnsafe(1)
+    map.set(key, made)
+    return made
+  })
+  return try gate.withPermit(work)
+}
+
+effect function spawned(handle: string, dir: string, args: readonly string[], timeout: number = gitSeconds) {
   const host = try Host
   const token = try tokenOf(handle)
   const who = `${handle}@users.noreply.github.com`
   const command: Command = {
     program: "git",
     args: dir === "" ? args : ["-C", dir, ...args],
-    timeout: gitSeconds,
+    timeout,
     env: {
       GIT_TERMINAL_PROMPT: "0",
       GIT_CONFIG_GLOBAL: "/dev/null",
@@ -386,10 +429,39 @@ effect function spawned(handle: string, dir: string, args: readonly string[]) {
   return try host.run(command)
 }
 
-effect function git(handle: string, dir: string, args: readonly string[]) {
-  const ran = try spawned(handle, dir, args)
+effect function git(handle: string, dir: string, args: readonly string[], timeout: number = gitSeconds) {
+  const ran = try spawned(handle, dir, args, timeout)
   if (ran.code !== 0) throw new GitFailed({ what: `git ${args[0] ?? ""}`, why: lastLine(ran.err) || `exit ${ran.code}` })
   return ran.out.trim()
+}
+
+effect function gitRaw(handle: string, dir: string, args: readonly string[], timeout: number = diffSeconds) {
+  const ran = try spawned(handle, dir, args, timeout)
+  if (ran.code !== 0) throw new GitFailed({ what: `git ${args[0] ?? ""}`, why: lastLine(ran.err) || `exit ${ran.code}` })
+  return ran.out
+}
+
+effect function gitFetch(handle: string, dir: string, fetchArgs: readonly string[]) {
+  const once = effect {
+    return git(handle, dir, ["fetch", "--no-tags", "--filter=blob:none", ...fetchArgs], fetchSeconds) catch effect (error) => {
+      if (!filterUnsupported(error)) throw error
+      return try git(handle, dir, ["fetch", "--no-tags", ...fetchArgs], fetchSeconds)
+    }
+  }
+  return try retry(once, { schedule: Schedule.spaced("2 seconds"), times: 1, while: transientGit })
+}
+
+effect function gitClone(handle: string, repo: string, dir: string) {
+  const host = try Host
+  const once = effect {
+    try ignore(host.remove(dir))
+    return git(handle, "", ["clone", "--no-tags", "--filter=blob:none", remote(repo), dir], fetchSeconds) catch effect (error) => {
+      if (!filterUnsupported(error)) throw error
+      try ignore(host.remove(dir))
+      return try git(handle, "", ["clone", "--no-tags", remote(repo), dir], fetchSeconds)
+    }
+  }
+  return try retry(once, { schedule: Schedule.spaced("2 seconds"), times: 1, while: transientGit })
 }
 
 export effect function workdir(purpose: string, repo: string) {
@@ -397,16 +469,113 @@ export effect function workdir(purpose: string, repo: string) {
   return `${(try Host).support}/work/${purpose}/${repo}`
 }
 
-export effect function fetched(handle: string, purpose: string, repo: string) {
-  const host = try Host
-  const dir = try workdir(purpose, repo)
-  const there = (try spawned(handle, dir, ["rev-parse", "--is-inside-work-tree"])).code === 0
-  if (there) try git(handle, dir, ["fetch", "--prune", "origin"])
-  else {
-    try ignore(host.remove(dir))
-    try git(handle, "", ["clone", remote(repo), dir])
-  }
+export effect function baseDir(purpose: string, repo: string) {
+  return `${try workdir(purpose, repo)}/base`
+}
+
+export effect function worktreeDir(purpose: string, repo: string, slot: string) {
+  return `${try workdir(purpose, repo)}/${safeSlot(slot)}`
+}
+
+effect function ensureBaseUnlocked(handle: string, purpose: string, repo: string) {
+  const dir = try baseDir(purpose, repo)
+  const there = (try spawned(handle, dir, ["rev-parse", "--is-inside-work-tree"], diffSeconds)).code === 0
+  if (!there) try gitClone(handle, repo, dir)
   return dir
+}
+
+export effect function fetchPullRefs(handle: string, purpose: string, repo: string, number: number, baseBranch: string, defaultBranch: string) {
+  return try repoLock(`${purpose}/${repo}`, effect {
+    const base = try ensureBaseUnlocked(handle, purpose, repo)
+    try gitFetch(handle, base, ["origin", `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`])
+    if (defaultBranch !== baseBranch) try ignore(gitFetch(handle, base, ["origin", `+refs/heads/${defaultBranch}:refs/remotes/origin/${defaultBranch}`]))
+    try gitFetch(handle, base, ["origin", `+refs/pull/${number}/head:refs/remotes/origin/pr/${number}`])
+    const pullSha = git(handle, base, ["rev-parse", `refs/remotes/origin/pr/${number}`], diffSeconds) catch effect () => {
+      return try git(handle, base, ["rev-parse", "FETCH_HEAD"], diffSeconds)
+    }
+    return { base, pullSha }
+  })
+}
+
+export effect function fetchBranchRef(handle: string, purpose: string, repo: string, branch: string, sha: string = "") {
+  return try repoLock(`${purpose}/${repo}`, effect {
+    const base = try ensureBaseUnlocked(handle, purpose, repo)
+    try gitFetch(handle, base, ["origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`])
+    if (sha !== "") {
+      const has = (try spawned(handle, base, ["cat-file", "-e", `${sha}^{commit}`], diffSeconds)).code === 0
+      if (!has) try ignore(gitFetch(handle, base, ["origin", sha]))
+      const nowHas = has || (try spawned(handle, base, ["cat-file", "-e", `${sha}^{commit}`], diffSeconds)).code === 0
+      if (nowHas) return { base, ref: sha }
+    }
+    return { base, ref: `refs/remotes/origin/${branch}` }
+  })
+}
+
+export effect function openWorktree(handle: string, purpose: string, repo: string, slot: string, ref: string, branch: string = "") {
+  return try repoLock(`${purpose}/${repo}`, effect {
+    const host = try Host
+    const base = try ensureBaseUnlocked(handle, purpose, repo)
+    const dir = try worktreeDir(purpose, repo, slot)
+    try ignore(git(handle, base, ["worktree", "remove", "--force", dir], diffSeconds))
+    try ignore(host.remove(dir))
+    try ignore(git(handle, base, ["worktree", "prune"], diffSeconds))
+    const args = branch === "" ? ["worktree", "add", "--detach", "--force", dir, ref] : ["worktree", "add", "-B", branch, "--force", dir, ref]
+    try git(handle, base, args, diffSeconds)
+    const sha = try git(handle, dir, ["rev-parse", "HEAD"], diffSeconds)
+    return { dir, sha }
+  })
+}
+
+export effect function closeWorktree(handle: string, purpose: string, repo: string, slot: string) {
+  return try repoLock(`${purpose}/${repo}`, effect {
+    const host = try Host
+    const base = try baseDir(purpose, repo)
+    const dir = try worktreeDir(purpose, repo, slot)
+    try ignore(git(handle, base, ["worktree", "remove", "--force", dir], diffSeconds))
+    try ignore(host.remove(dir))
+    try ignore(git(handle, base, ["worktree", "prune"], diffSeconds))
+  })
+}
+
+export effect function pruneWorktrees(handle: string, purpose: string, repo: string) {
+  return try repoLock(`${purpose}/${repo}`, effect {
+    const host = try Host
+    const root = try workdir(purpose, repo)
+    const base = try baseDir(purpose, repo)
+    const entries = host.list(root) catch (): readonly string[] => []
+    for (const name of entries) {
+      if (!name.startsWith("pr-") && !name.startsWith("ci-")) continue
+      const dir = `${root}/${name}`
+      try ignore(git(handle, base, ["worktree", "remove", "--force", dir], diffSeconds))
+      try ignore(host.remove(dir))
+    }
+    const there = (try spawned(handle, base, ["rev-parse", "--is-inside-work-tree"], diffSeconds)).code === 0
+    if (there) try ignore(git(handle, base, ["worktree", "prune"], diffSeconds))
+  })
+}
+
+export effect function pullCommits(handle: string, base: string, baseBranch: string, sha: string) {
+  return git(handle, base, ["log", "--format=%h %an %s", "--max-count=50", `origin/${baseBranch}..${sha}`], diffSeconds) catch () => ""
+}
+
+export effect function pullDiffStat(handle: string, base: string, baseBranch: string, sha: string) {
+  return git(handle, base, ["diff", "--stat", `origin/${baseBranch}...${sha}`], diffSeconds) catch () => ""
+}
+
+export effect function pullDiff(handle: string, base: string, repo: string, number: number, baseBranch: string, sha: string) {
+  const fromGit = gitRaw(handle, base, ["diff", `origin/${baseBranch}...${sha}`], diffSeconds) catch () => ""
+  const text = fromGit.trim() !== "" ? fromGit : (diffOf(handle, repo, number) catch () => "")
+  return text.length > reviewDiffLimit ? `${text.slice(0, reviewDiffLimit)}\n[diff truncated at ${reviewDiffLimit} characters]` : text
+}
+
+export effect function fetched(handle: string, purpose: string, repo: string) {
+  return try repoLock(`${purpose}/${repo}`, effect {
+    const dir = try workdir(purpose, repo)
+    const there = (try spawned(handle, dir, ["rev-parse", "--is-inside-work-tree"], diffSeconds)).code === 0
+    if (there) try gitFetch(handle, dir, ["--prune", "origin"])
+    else try gitClone(handle, repo, dir)
+    return dir
+  })
 }
 
 effect function landed(handle: string, dir: string, target: readonly string[], ref: string = "FETCH_HEAD") {
@@ -417,18 +586,18 @@ effect function landed(handle: string, dir: string, target: readonly string[], r
 }
 
 export effect function checkOutPull(handle: string, dir: string, number: number) {
-  try git(handle, dir, ["fetch", "origin", `pull/${number}/head`])
+  try gitFetch(handle, dir, ["origin", `pull/${number}/head`])
   return try landed(handle, dir, ["--detach"])
 }
 
 export effect function checkOutBranch(handle: string, dir: string, from: string, branch: string = "") {
-  try git(handle, dir, ["fetch", "origin", from])
+  try gitFetch(handle, dir, ["origin", from])
   return try landed(handle, dir, branch === "" ? ["--detach"] : ["-B", branch])
 }
 
 export effect function checkOutCommit(handle: string, dir: string, sha: string, branch: string = "") {
   const has = (try spawned(handle, dir, ["cat-file", "-e", `${sha}^{commit}`])).code === 0
-  if (!has) try ignore(git(handle, dir, ["fetch", "origin", sha]))
+  if (!has) try ignore(gitFetch(handle, dir, ["origin", sha]))
   return try landed(handle, dir, branch === "" ? ["--detach"] : ["-B", branch], sha)
 }
 

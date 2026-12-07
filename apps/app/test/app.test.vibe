@@ -15,7 +15,7 @@ import { clean, leaks } from "../src/clean.ts"
 import * as Contributor from "../src/contributor.vibe"
 import { World, checkCli, edit, installCli, installed, listed, note, parsed, told, within } from "../src/engine.vibe"
 import * as GitHub from "../src/github.vibe"
-import { Host, reasonOf, type Answer, type Ask, type Command, type Ran } from "../src/host.vibe"
+import { Host, HostFailed, reasonOf, type Answer, type Ask, type Command, type Ran } from "../src/host.vibe"
 import { simulatedHost } from "../src/host.sim.vibe"
 import { run } from "../src/loop.vibe"
 import * as Maintainer from "../src/maintainer.vibe"
@@ -276,7 +276,7 @@ it.effect('Hold accounts of each provider, switch the active one by hand, and re
         return (try machine.get()).account
       })
     }
-    try edit((directory) => ({ ...directory, contributor: { ...directory.contributor, account: other }, projects: [{ id: "ada-lovelace/difference-engine", handle: "ada-lovelace", base: "main", pulls: [], proposed: {}, doing: "" }] }))
+    try edit((directory) => ({ ...directory, contributor: { ...directory.contributor, account: other }, projects: [{ id: "ada-lovelace/difference-engine", handle: "ada-lovelace", base: "main", pulls: [], proposed: {}, branchShas: {}, doing: "" }] }))
     try project([{ type: "follow" }, { type: "setAgent", provider: "Claude", account: other, model: "sonnet" }])
     try Accounts.remove(other)
     const unassigned = [(try listed()).contributor.account, try project([])]
@@ -1722,5 +1722,238 @@ it.effect('Setting up Claude releases a held Maintainer project without Rejected
     const stoppedCleanly = try running()
     const racedRejected = ((try listed()).logs[id] ?? []).filter((line) => line.text.includes("Rejected")).map((line) => line.text)
     try Effect.try(() => assert.deepStrictEqual([stoppedCleanly, racedRejected], ["Stopped NotHeld", []]))
+  }
+})
+
+it.effect('Read-only review receives full PR diff, commits, description and CI status inline without shell access; fix prompts require synchronous commands; and transient fetch/decode errors retry or isolate to one PR (spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/index.md, "Story: Follow a repository I maintain")', () => effect {
+  const { sim } = following([
+    { number: 1, title: "Add parser guard", body: "Prevents null deref on empty token.", files: ["src/parser.ts", "test/parser.test.ts"], rounds: ["fix", "approve"] },
+    { number: 2, title: "Clean up helper", body: "Removes unused helper.", files: ["src/helper.ts"], rounds: ["approve"] },
+  ], (repo, world) => {
+    world.vendors.spends.Claude = { session: 2, long: 0 }
+    repo.ciSeconds = 0
+  })
+  const reviewPrompts: string[] = []
+  const fixPrompts: string[] = []
+  sim.scripts.unshift((prompt) => {
+    if (/^Review pull request #1 /m.test(prompt)) reviewPrompts.push(prompt)
+    if (/^Fix pull request #1 /m.test(prompt)) fixPrompts.push(prompt)
+    return undefined
+  })
+  let fetchFlake = 1
+  spawning(sim, (command) => {
+    if (command.program === "git" && command.args.includes("fetch") && fetchFlake > 0) {
+      fetchFlake -= 1
+      return ran("", 128, "fatal: fetch-pack: invalid index-pack output\n")
+    }
+    return undefined
+  })
+  let decodeFails = 0
+  const wrappedLayer = Layer.mergeAll(
+    Layer.effect(World, sync(() => worldOver(memoryStorage()))),
+    Layer.provide(
+      Layer.effect(Host, effect {
+        const base = try Host
+        return Host.of({
+          ...base,
+          request: (ask) => {
+            if (ask.url.includes("/pulls/2/files")) {
+              decodeFails += 1
+              return Effect.fail(new HostFailed({ what: ask.url, why: "error decoding response body", reason: "Failed" }))
+            }
+            return base.request(ask)
+          },
+        })
+      }),
+      simulatedHost(sim),
+    ),
+  )
+  provide wrappedLayer {
+    try begun()
+    try Maintainer.setWaitForCi(id, false)
+    const passing = fork Maintainer.tick()
+    for (let step = 0; step < 6; step += 1) try TestClock.adjust("1 second")
+    try join passing
+    const prompt = reviewPrompts[0] ?? ""
+    const fixPrompt = fixPrompts[0] ?? ""
+    const hasInlinePacket = [
+      prompt.includes("Prevents null deref on empty token."),
+      prompt.includes("diff --git a/src/parser.ts b/src/parser.ts"),
+      prompt.includes("src/parser.ts | 2 ++"),
+      prompt.includes("# CI status"),
+      prompt.includes("Do NOT try to run shell or git commands to read the diff"),
+      !prompt.includes("Read the change with: git diff"),
+    ]
+    const hasSyncFixRule = fixPrompt.includes("Run all install, build, and test commands synchronously")
+    const backoffLogged = ((try listed()).logs[id] ?? []).some((line) => line.text.includes("Trying again in 5 minutes"))
+    const afterPass = [
+      (try Maintainer.pullNow(id, 1)).stage,
+      simPullOf(sim, 1)?.state,
+      (try Maintainer.pullNow(id, 2)).stage,
+      (try Maintainer.projectNow(id)).phase,
+      fetchFlake,
+      decodeFails >= 2,
+      backoffLogged,
+    ]
+    try Effect.try(() => assert.deepStrictEqual(
+      [hasInlinePacket, hasSyncFixRule, afterPass],
+      [
+        [true, true, true, true, true, true],
+        true,
+        ["Merged", "merged", "Unseen", "Watching", 0, true, false],
+      ],
+    ))
+  }
+})
+
+it.effect('Maintainer runs up to 10 PR reviews, fixes and merges in parallel locally with isolated worktrees and in parallel boat.dev boxes without serializing on one account or one box (spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/boat/box.md, "Story: Run a job off my Mac")', () => effect {
+  const ten = Array.from({ length: 10 }, (_, index) => ({
+    number: index + 1,
+    title: `Parallel change ${index + 1}`,
+    files: [`src/mod-${index + 1}.ts`],
+    rounds: ["approve" as const],
+  }))
+  const { sim, layer } = following(ten, (repo, world) => {
+    world.vendors.spends.Claude = { session: 1, long: 0 }
+    repo.ciSeconds = 0
+  })
+  let inFlight = 0
+  let peakInFlight = 0
+  const seenCwds = new Set<string>()
+  sim.parts.unshift({
+    run: (command) => {
+      if (command.program !== "claude" || !command.args.includes("-p")) return undefined
+      inFlight += 1
+      if (inFlight > peakInFlight) peakInFlight = inFlight
+      if (command.cwd) seenCwds.add(command.cwd)
+      const prompt = command.input ?? ""
+      const match = /^Review pull request #(\d+) of (\S+)\./m.exec(prompt)
+      const body = match ? JSON.stringify({ verdict: "approve", reasons: [`Reviewed #${match[1]} cleanly.`] }) : "Done."
+      const out = `${JSON.stringify({ type: "system", subtype: "init", model: "sonnet" })}\n${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: body })}\n`
+      return waits([], {
+        ends: { after: 2000, ran: ran(out, 0) },
+        stopped: () => { inFlight = Math.max(0, inFlight - 1) },
+      })
+    },
+  })
+  provide layer {
+    try begun()
+    try Maintainer.setWaitForCi(id, false)
+    const defaultParallel = (try Maintainer.projectNow(id)).parallel
+    const pass = fork Maintainer.tick()
+    for (let step = 0; step < 6; step += 1) try TestClock.adjust("1 second")
+    try join pass
+    const mergedCount = ten.filter((item) => simPullOf(sim, item.number)?.state === "merged").length
+    const leftoverWorktrees = [...sim.repos.copies.keys()].filter((dir) => dir.includes("/pr-"))
+    try Effect.try(() => assert.deepStrictEqual(
+      [defaultParallel, peakInFlight, seenCwds.size, mergedCount, leftoverWorktrees],
+      [10, 10, 10, 10, []],
+    ))
+  }
+  const boxed = following(
+    Array.from({ length: 4 }, (_, index) => ({
+      number: 20 + index,
+      title: `Outside parallel fix ${index + 1}`,
+      author: `ext-${index + 1}`,
+      association: "CONTRIBUTOR" as const,
+      headRepo: `ext-${index + 1}/engine`,
+      branch: `ext-branch-${index + 1}`,
+      files: [`src/ext-${index + 1}.ts`],
+      rounds: ["fix" as const, "approve" as const],
+    })),
+    (repo, world) => {
+      world.vendors.spends.Claude = { session: 1, long: 0 }
+      repo.ciSeconds = 0
+    },
+  )
+  let boxInFlight = 0
+  let peakBoxInFlight = 0
+  const usedBoxes = new Set<string>()
+  boxed.sim.parts.unshift({
+    run: (command) => {
+      if (command.program !== "claude" || !command.args.includes("-p")) return undefined
+      const prompt = command.input ?? ""
+      if (!prompt.startsWith("Fix pull request #")) return undefined
+      boxInFlight += 1
+      if (boxInFlight > peakBoxInFlight) peakBoxInFlight = boxInFlight
+      const boxMatch = /boat ssh (\S+) --/.exec(prompt)
+      if (boxMatch?.[1]) usedBoxes.add(boxMatch[1])
+      const copy = boxed.sim.repos.copies.get(command.cwd ?? "")
+      if (copy) copy.dirty = true
+      const out = `${JSON.stringify({ type: "system", subtype: "init", model: "sonnet" })}\n${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "Fixed in box." })}\n`
+      return waits([], {
+        ends: { after: 2000, ran: ran(out, 0) },
+      })
+    },
+  })
+  provide boxed.layer {
+    try begun()
+    try Boat.signIn()
+    try Maintainer.setInBox(id, true)
+    try Maintainer.setWaitForCi(id, false)
+    const pass = fork Maintainer.tick()
+    for (let step = 0; step < 6; step += 1) try TestClock.adjust("1 second")
+    try join pass
+    const boxPhases = (try listed()).boxes.map((entry) => entry.id).sort()
+    const allMerged = [20, 21, 22, 23].every((num) => simPullOf(boxed.sim, num)?.state === "merged")
+    const idleCount = (try Effect.forEach(boxPhases, (boxId) => Boat.boxNow(boxId))).filter((state) => state.phase === "Idle").length
+    try Effect.try(() => assert.deepStrictEqual(
+      [peakBoxInFlight, usedBoxes.size, boxPhases, idleCount, allMerged],
+      [4, 4, [id, `${id}#2`, `${id}#3`, `${id}#4`], 4, true],
+    ))
+  }
+})
+
+it.effect('Maintainer watches and fixes CI on multiple branches simultaneously in isolated worktrees (spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose")', () => effect {
+  const { sim, repo, layer } = following([], (found, world) => {
+    world.vendors.spends.Claude = { session: 2, long: 0 }
+    found.branches.main?.push({ sha: mint(world.repos), at: 10, fate: "fail" })
+    found.branches.develop = [
+      { sha: mint(world.repos), at: -3600, fate: "pass" },
+      { sha: mint(world.repos), at: 10, fate: "fail" },
+    ]
+    found.branches.release = [
+      { sha: mint(world.repos), at: -3600, fate: "pass" },
+    ]
+  })
+  const ciCwds: string[] = []
+  sim.scripts.unshift((prompt, cwd) => {
+    if (/^Fix the failing CI of branch /m.test(prompt)) ciCwds.push(cwd)
+    return undefined
+  })
+  provide layer {
+    try begun()
+    try Maintainer.setFixCi(id, true)
+    try Maintainer.watchBranches(id, ["main", "develop", "release"])
+    const watched = (try Maintainer.projectNow(id)).branches
+    try later("80 seconds")
+    const afterPropose = [
+      (try Maintainer.watchNow(id, "main")).health,
+      (try Maintainer.watchNow(id, "develop")).health,
+      (try Maintainer.watchNow(id, "release")).health,
+      repo.pulls.map((each) => `${each.base}:${each.title}`).sort(),
+      ciCwds.length,
+      new Set(ciCwds).size,
+      Object.keys((try listed()).projects.find((entry) => entry.id === id)?.branchShas ?? {}).sort(),
+    ]
+    try later("30 seconds")
+    try later("61 seconds")
+    try later("61 seconds")
+    const afterMerge = [
+      (try Maintainer.watchNow(id, "main")).health,
+      (try Maintainer.watchNow(id, "develop")).health,
+      (try Maintainer.watchNow(id, "release")).health,
+    ]
+    try Maintainer.setParallel(id, 4)
+    const updatedParallel = (try Maintainer.projectNow(id)).parallel
+    try Effect.try(() => assert.deepStrictEqual(
+      [watched, afterPropose, afterMerge, updatedParallel],
+      [
+        ["main", "develop", "release"],
+        ["Proposed", "Proposed", "Green", ["develop:Fix CI on develop", "main:Fix CI on main"], 2, 2, ["develop", "main", "release"]],
+        ["Green", "Green", "Green"],
+        4,
+      ],
+    ))
   }
 })

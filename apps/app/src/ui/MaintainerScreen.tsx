@@ -9,14 +9,15 @@ import { costCents } from "../../gen/app__boat__box.ts";
 import { useMachine as useBox } from "../../gen/app__boat__box.react.ts";
 import { useMachine as useGitHub } from "../../gen/app__github.react.ts";
 import { useMachine as useProject } from "../../gen/app__maintainer.react.ts";
-import { type Project, type Shown, shown } from "../../gen/app__maintainer.ts";
+import { type Project, type Shown, maxParallel, minParallel, shown } from "../../gen/app__maintainer.ts";
 import { useMachine as useWatch } from "../../gen/app__maintainer__ci.react.ts";
-import type { Health } from "../../gen/app__maintainer__ci.ts";
+import { type Health, maxAttempts as maxCiAttempts } from "../../gen/app__maintainer__ci.ts";
 import { Machine as PrMachine } from "../../gen/app__maintainer__pr.effect.vibe";
 import { useMachine as usePull } from "../../gen/app__maintainer__pr.react.ts";
 import { type Ci, type Pr, type Stage, type Why, maxAttempts } from "../../gen/app__maintainer__pr.ts";
 import * as Accounts from "../accounts.vibe";
 import { confines } from "../agent.vibe";
+import * as Boat from "../boat.vibe";
 import * as Maintainer from "../maintainer.vibe";
 import type { Repository } from "../repo.vibe";
 import type { ProjectEntry, Provider, PullEntry } from "../world.ts";
@@ -194,15 +195,18 @@ function PullRow({ id, pull, project, boxed, acting }: { id: string; pull: PullE
   );
 }
 
-function Branch({ id, branch, acting }: { id: string; branch: string; acting: Acting }) {
+function Branch({ id, branch, sha, acting }: { id: string; branch: string; sha: string; acting: Acting }) {
   const { world } = useSloperator();
   const { state, can } = useWatch(world.ci(id, branch));
   const { tone, label } = healths[state?.health ?? "Green"];
+  const shortSha = sha.slice(0, 7);
   return (
     <li className="flex items-center gap-2 rounded-sm border border-border-strong bg-surface-well py-1 pr-1 pl-2.5 text-xs">
       <Dot tone={state?.watching ? tone : "Idle"} label={`${branch} is ${state?.watching ? label : "not watched"}`} />
       <span className="font-mono font-medium text-foreground">{branch}</span>
-      {state?.watching && state.health !== "Green" && <span className={cn("inline-flex items-center rounded-sm border px-1.5 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>}
+      {state?.watching && <span className={cn("inline-flex items-center rounded-sm border px-1.5 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>}
+      {shortSha !== "" && <span className="font-mono text-muted-foreground tabular-nums">{shortSha}</span>}
+      {state && state.attempts > 0 && <span className="font-mono text-muted-foreground tabular-nums">{state.attempts}/{maxCiAttempts}</span>}
       {state?.health === "GaveUp" && can({ type: "retry" }) && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Maintainer.retryCi(id, branch))}>Retry</Button>}
       <Button variant="ghost" size="sm" disabled={acting.busy} aria-label={`Stop watching ${branch}`} onClick={() => void acting.act(Maintainer.unwatchBranch(id, branch))}>×</Button>
     </li>
@@ -303,9 +307,11 @@ function Instructions({ id, project, acting }: { id: string; project: Project; a
 
 function BoxPlacement({ id, boxed, inBox }: { id: string; boxed: boolean; inBox: boolean }) {
   const { world } = useSloperator();
-  const boxEntry = useDirectory((directory) => directory.boxes.find((entry) => entry.id === id));
-  const box = useBox(world.box(id)).state;
+  const matching = useDirectory((directory) => directory.boxes.filter((entry) => Boat.belongsToProject(entry.id, id)));
+  const boxEntry = matching.find((entry) => entry.id === id) ?? matching[0];
+  const box = useBox(world.box(boxEntry?.id ?? id)).state;
   if (!boxed) return <span>{inBox ? "on this Mac: boat.dev is signed out" : "on this Mac"}</span>;
+  if (matching.length > 1) return <span>{matching.length} boat.dev boxes</span>;
   if (!box || box.phase === "NoBox") return <span>in a boat.dev box</span>;
   return <span>{[boxEntry?.name || "boat.dev box", `${box.size} ${memoryOf(box.size)} GB`, box.phase.toLowerCase(), lasting(box.upFor), dollars(costCents(box))].join(" · ")}</span>;
 }
@@ -326,6 +332,7 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
   const acting = useAct();
   const [branch, setBranch] = useState("");
   const [confirmUnfollow, setConfirmUnfollow] = useState(false);
+  const parallelId = useId();
   if (!state || !boat.state) return null;
   const { id } = entry;
   const { tone, label } = shownAs[shown(state, at)];
@@ -333,10 +340,14 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
   const visiblePulls = entry.pulls
     .filter((pull) => pullStages.get(pull.number) !== "Unseen")
     .toSorted((one, other) => stageRank(pullStages.get(one.number)) - stageRank(pullStages.get(other.number)) || one.number - other.number);
-  const watch = async (name: string) => {
-    const trimmed = name.trim();
-    if (trimmed === "" || !can({ type: "watchBranch", branch: trimmed })) return;
-    await acting.act(Maintainer.watchBranch(id, trimmed));
+  const watchInput = branch.trim();
+  const defaultSuggested = !state.branches.includes(entry.base);
+  const candidateBranches = (watchInput !== "" ? watchInput.split(",") : defaultSuggested ? [entry.base] : [])
+    .map((part) => part.trim())
+    .filter((part, index, list) => part !== "" && !state.branches.includes(part) && list.indexOf(part) === index);
+  const watch = async () => {
+    if (candidateBranches.length === 0) return;
+    await acting.act(Maintainer.watchBranches(id, candidateBranches));
     setBranch("");
   };
   const unfollow = async () => {
@@ -379,17 +390,41 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
           <Toggle label="Run in a container" on={state.inBox} offered={can({ type: "setInBox", on: !state.inBox }) && (boat.state.offered || state.inBox)} busy={acting.busy} set={(on) => void acting.act(Maintainer.setInBox(id, on))} />
           <Toggle label="Watch CI and fix" on={state.fixCi} offered={can({ type: "setFixCi", on: !state.fixCi })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setFixCi(id, on))} />
           <Toggle label="Allow outside code on this Mac" on={state.runsOutsideCode} offered={can({ type: "setRunsOutsideCode", on: !state.runsOutsideCode })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setRunsOutsideCode(id, on))} />
+          <div className="flex items-center gap-2.5 sm:col-span-2">
+            <Label htmlFor={parallelId} className="text-sm">Parallel jobs</Label>
+            <Select
+              id={parallelId}
+              className="h-8 w-24 font-mono text-xs"
+              value={String(state.parallel)}
+              disabled={acting.busy}
+              onChange={(event) => void acting.act(Maintainer.setParallel(id, Number(event.target.value)))}
+            >
+              {Array.from({ length: maxParallel - minParallel + 1 }, (_, index) => minParallel + index).map((count) => (
+                <option key={count} value={String(count)}>{count}</option>
+              ))}
+            </Select>
+            <span className="text-xs text-muted-foreground">Concurrent PR reviews, fixes, merges, and CI branch fixes</span>
+          </div>
         </div>
         {state.fixCi && (
-          <ul aria-label="Watched branches" className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
-            {state.branches.map((name) => <Branch key={name} id={id} branch={name} acting={acting} />)}
-            <li>
-              <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); void watch(branch || entry.base); }}>
-                <Input aria-label="Branch to watch" placeholder={entry.base} value={branch} className="h-8 w-36 font-mono text-xs" onChange={(event) => setBranch(event.target.value)} />
-                <Button type="submit" variant="outline" size="sm" disabled={acting.busy || !can({ type: "watchBranch", branch: (branch || entry.base).trim() })}>Watch</Button>
-              </form>
-            </li>
-          </ul>
+          <div className="flex flex-col gap-2.5 border-t border-border pt-4">
+            <span className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Watched branches ({state.branches.length})</span>
+            <ul aria-label="Watched branches" className="flex flex-wrap items-center gap-2">
+              {state.branches.map((name) => <Branch key={name} id={id} branch={name} sha={entry.branchShas[name] ?? ""} acting={acting} />)}
+              <li>
+                <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); void watch(); }}>
+                  <Input
+                    aria-label="Branch to watch"
+                    placeholder={defaultSuggested ? entry.base : "develop, release…"}
+                    value={branch}
+                    className="h-8 w-44 font-mono text-xs"
+                    onChange={(event) => setBranch(event.target.value)}
+                  />
+                  <Button type="submit" variant="outline" size="sm" disabled={acting.busy || candidateBranches.length === 0}>Add branch</Button>
+                </form>
+              </li>
+            </ul>
+          </div>
         )}
       </section>
       {visiblePulls.length === 0 ? <EmptyState title="No pull requests yet" /> : <ul aria-label="Pull requests" className="flex flex-col divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">{visiblePulls.map((pull) => <PullRow key={pull.number} id={id} pull={pull} project={state} boxed={boxed} acting={acting} />)}</ul>}

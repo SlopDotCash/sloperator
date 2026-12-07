@@ -67,15 +67,18 @@ interface Here {
   signing: boolean
   readonly lastRead: Map<string, number>
   readonly locks: Map<string, Semaphore.Semaphore>
+  readonly agentLocks: Map<string, Semaphore.Semaphore>
+  readonly activeRuns: Map<string, number>
   readonly claimed: Set<string>
 }
 
 const memory = new WeakMap<WorldShape, Here>()
+const maxAccountConcurrency = 10
 
 effect function here() {
   const world = try World
   return try sync(() => {
-    const found: Here = memory.get(world) ?? { signing: false, lastRead: new Map(), locks: new Map(), claimed: new Set() }
+    const found: Here = memory.get(world) ?? { signing: false, lastRead: new Map(), locks: new Map(), agentLocks: new Map(), activeRuns: new Map(), claimed: new Set() }
     memory.set(world, found)
     return found
   })
@@ -91,6 +94,25 @@ effect function locked<A, E, R>(id: string, work: A!E!R) {
     return made
   })
   return try gate.withPermit(work)
+}
+
+effect function agentLocked<A, E, R>(id: string, work: A!E!R) {
+  const memo = try here()
+  const gate = try sync(() => {
+    const existing = memo.agentLocks.get(id)
+    if (existing) return existing
+    const made = Semaphore.makeUnsafe(maxAccountConcurrency)
+    memo.agentLocks.set(id, made)
+    return made
+  })
+  return try gate.withPermit(effect {
+    try sync(() => { memo.activeRuns.set(id, (memo.activeRuns.get(id) ?? 0) + 1) })
+    return try ensuring(work, sync(() => {
+      const left = (memo.activeRuns.get(id) ?? 1) - 1
+      if (left <= 0) memo.activeRuns.delete(id)
+      else memo.activeRuns.set(id, left)
+    }))
+  })
 }
 
 const log = "accounts"
@@ -201,6 +223,11 @@ export effect function cli(entry: Pick<AccountEntry, "id" | "provider" | "local"
   return entry.id === "" ? try work : try locked(entry.id, work)
 }
 
+export effect function agentCli(entry: Pick<AccountEntry, "id" | "provider" | "local">, args: readonly string[], more: More = {}, heard?: (line: string) => void) {
+  const work = runCli(entry, args, more, heard)
+  return entry.id === "" ? try work : try agentLocked(entry.id, work)
+}
+
 effect function asked(entry: AccountEntry, args: readonly string[], methods: readonly string[]) {
   const first = { jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "sloperator", title: "Sloperator", version: "0.1.1" } } }
   const calls = [first, { jsonrpc: "2.0", method: "initialized" }, ...methods.map((method, index) => ({ jsonrpc: "2.0", id: index + 1, method, params: {} }))]
@@ -227,26 +254,28 @@ effect function heirOf(provider: Provider, except: string) {
 }
 
 effect function change(entry: AccountEntry, event: One.Event) {
-  const before = try stateOf(entry.id)
-  const told = try send(entry.id, event)
-  if (One.room(before) === One.room(told.state)) return told.state
-  try locked(`roster/${entry.provider}`, effect {
-    const roster = try rosterOf(entry.provider)
-    if (!roster.members.includes(entry.id)) return
-    if (One.room(told.state)) {
-      if (roster.active === entry.id) {
-        if (Many.canComeBackActive(roster)) try tell(entry.provider, { type: "comeBackActive" })
-      } else if (Many.canComeBackOther(roster, entry.id)) {
-        try tell(entry.provider, { type: "comeBackOther", id: entry.id })
+  return try locked(`state/${entry.id}`, effect {
+    const before = try stateOf(entry.id)
+    const told = try send(entry.id, event)
+    if (One.room(before) === One.room(told.state)) return told.state
+    try locked(`roster/${entry.provider}`, effect {
+      const roster = try rosterOf(entry.provider)
+      if (!roster.members.includes(entry.id)) return
+      if (One.room(told.state)) {
+        if (roster.active === entry.id) {
+          if (Many.canComeBackActive(roster)) try tell(entry.provider, { type: "comeBackActive" })
+        } else if (Many.canComeBackOther(roster, entry.id)) {
+          try tell(entry.provider, { type: "comeBackOther", id: entry.id })
+        }
+      } else if (roster.active !== entry.id) {
+        if (Many.canRunOutOther(roster, entry.id)) try tell(entry.provider, { type: "runOutOther", id: entry.id })
+      } else {
+        const heir = Many.switches(roster) ? try heirOf(entry.provider, entry.id) : ""
+        if (Many.canRunOutActive(roster, heir)) try tell(entry.provider, { type: "runOutActive", heir })
       }
-    } else if (roster.active !== entry.id) {
-      if (Many.canRunOutOther(roster, entry.id)) try tell(entry.provider, { type: "runOutOther", id: entry.id })
-    } else {
-      const heir = Many.switches(roster) ? try heirOf(entry.provider, entry.id) : ""
-      if (Many.canRunOutActive(roster, heir)) try tell(entry.provider, { type: "runOutActive", heir })
-    }
+    })
+    return told.state
   })
-  return told.state
 }
 
 export effect function settled(entry: AccountEntry) {
@@ -639,6 +668,7 @@ effect function kept(entry: AccountEntry) {
   const now = try seconds()
   const state = try settled(entry)
   if (state.login !== "SignedIn") return
+  if ((memo.activeRuns.get(entry.id) ?? 0) > 0) return
   if (One.renewDue(state, now)) {
     const seen = try who(entry)
     if (!seen.alive || (seen.ends > 0 && now >= seen.ends)) {

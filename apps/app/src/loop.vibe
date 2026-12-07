@@ -148,6 +148,7 @@ export effect function recovered() {
     if ((try machine.get()).link === "SigningIn") try machine.send({ type: "abandonSignIn" })
   }))
   try ignore(Boat.releaseAllBusy())
+  try ignore(Maintainer.recoverWorktrees())
   try ignore(Contributor.recoverSubmitted())
   const accounts = (try listed()).accounts
   if (world.directory.unreadable || accounts.length === 0) return

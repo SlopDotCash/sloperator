@@ -447,34 +447,39 @@
         "d85aaa735206"
       ],
       "Story: Follow a repository I maintain / A project is its settings and what its loop is doing": [
-        "c8143c232cd0",
-        "9b14c49af70b",
+        "9573cde997dc",
+        "d2c731872dd6",
         "d08073b5fd58"
       ],
       "Story: Follow a repository I maintain / The person chooses the subscription and the model for each project": [
         "635412b2d58b",
         "84a037f430fd",
-        "d8d790531032"
+        "a5724e20aae3"
       ],
       "Story: Follow a repository I maintain / The person's own instructions for the project are added after the repository's": [
         "e3b0c44298fc",
         "1001092d2289",
-        "d8d790531032"
+        "a5724e20aae3"
       ],
       "Story: Follow a repository I maintain / The person chooses whether a merge waits for CI, and whether work runs in a container": [
         "3a401711d2fd",
         "b2f854530958",
-        "d8d790531032"
+        "a5724e20aae3"
       ],
       "Story: Follow a repository I maintain / The person chooses whether CI is watched and fixed, and on which branches": [
-        "e3b0c44298fc",
+        "70dc79fb418a",
         "d087e153960a",
-        "d8d790531032"
+        "a5724e20aae3"
+      ],
+      "Story: Follow a repository I maintain / The person chooses how many pull-request and CI jobs run in parallel": [
+        "86cbe07bce4d",
+        "193bec7c6a6e",
+        "a5724e20aae3"
       ],
       "Story: Follow a repository I maintain / Unfollowing stops the project and forgets nothing on GitHub": [
         "cb47522b4935",
         "1e4749bffb28",
-        "d8d790531032"
+        "a5724e20aae3"
       ],
       "## Story: See that it is running": [
         "624c0e9f4700"
@@ -482,27 +487,27 @@
       "Story: See that it is running / A project runs only once it is followed and has a model, and the person can stop it": [
         "e3b0c44298fc",
         "3f323576940b",
-        "d8d790531032"
+        "a5724e20aae3"
       ],
-      "Story: See that it is running / It watches until there is something to do, works on one thing, then watches again": [
+      "Story: See that it is running / It watches until there is something to do, works on up to its parallel limit at once, then watches again": [
         "e3b0c44298fc",
         "fadd5d3c4f36",
-        "d8d790531032"
+        "a5724e20aae3"
       ],
       "Story: See that it is running / When it cannot work it is held, and says why": [
         "ab91de0deb49",
         "7e348dc7d22d",
-        "d8d790531032"
+        "a5724e20aae3"
       ],
       "Story: See that it is running / The loop marks each pass, and a project whose loop went quiet is shown as stalled, never as running": [
         "7067d5306f40",
         "5e19d1d49c39",
-        "cb6e67146683"
+        "8379230304df"
       ],
-      "Story: See that it is running / A project can be working, and can be held for usage": [
+      "Story: See that it is running / A project can be working, watching multiple branches in parallel, and held for usage": [
         "e3b0c44298fc",
-        "65374707da57",
-        "d8d790531032"
+        "e8ff6d4a5fa3",
+        "a5724e20aae3"
       ]
     },
     "spec/app/maintainer/pr.md": {

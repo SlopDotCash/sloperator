@@ -278,7 +278,7 @@ effect function attempt(job: Job, tried: readonly string[]): Turn!(NoAccount | O
   if (!room(try inner(Accounts.settled(entry)))) throw new OutOfUsage({ account: entry.id })
   const startedAt = try seconds()
   const { args, input } = headless[entry.provider](job, entry)
-  const ran = try Accounts.cli(entry, args, { input, cwd: job.cwd === "" ? undefined : job.cwd, timeout: runTimeoutSeconds }, (line) => {
+  const ran = try Accounts.agentCli(entry, args, { input, cwd: job.cwd === "" ? undefined : job.cwd, timeout: runTimeoutSeconds }, (line) => {
     const text = clean(shown(line))
     if (text !== "") world.directory.edit((directory) => appended(directory, job.log, { at: Math.max(startedAt, directory.at), text, tone: "Plain" }))
   })

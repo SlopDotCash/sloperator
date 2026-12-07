@@ -19,8 +19,9 @@ Why: [PRD, Maintainer](../../product/prd.md#maintainer).
 Sloperator offers only repositories where the active GitHub account may
 merge. A project starts unfollowed and stopped, with no model or
 instructions of its own and no branch watched: waiting for CI before it
-merges, not fixing CI, working on this Mac, and never running an outsider's
-code here. A maintainer run's trace always stays on this Mac, cleaned
+merges, not fixing CI, working on this Mac, never running an outsider's
+code here, and running up to ten pull-request and CI jobs in parallel. A
+maintainer run's trace always stays on this Mac, cleaned
 ([Traces](../traces/index.md)). Following it changes nothing else.
 
 ```quint
@@ -30,17 +31,21 @@ type Phase = Stopped | Watching | Working | Held
 type Hold = NotHeld | NoAccount | OutOfUsage | NoGitHub | Offline | ModelUnavailable
 type Project = { followed: bool, phase: Phase, hold: Hold, provider: A::Provider, account: str, model: str,
   prompt: str, waitForCi: bool, fixCi: bool, branches: Set[str], inBox: bool, runsOutsideCode: bool,
-  beat: int }
+  parallel: int, beat: int }
+
+pure val minParallel = 1
+pure val maxParallel = 10
 
 pure val initial: Project = { followed: false, phase: Stopped, hold: NotHeld, provider: A::Claude, account: "",
   model: "", prompt: "", waitForCi: true, fixCi: false, branches: Set(), inBox: false, runsOutsideCode: false,
-  beat: 0 }
+  parallel: maxParallel, beat: 0 }
 
 pure val modelValues = Set("", "opus", "sonnet")
 pure val accountValues = Set("", "a")
 pure val promptValues = Set("", "Squash everything.")
 pure val branchValues = Set("main", "develop")
 pure val providerValues = Set(A::Claude, A::ChatGPT)
+pure val parallelValues = Set(1, 4, 10)
 pure val atValues = Set(5, 60, 300)
 pure val holdValues = Set(NotHeld, NoAccount, OutOfUsage, ModelUnavailable)
 
@@ -86,6 +91,8 @@ pure def setRunsOutsideCode(p: Project, on: bool): Project = { ...p, runsOutside
 
 ### The person chooses whether CI is watched and fixed, and on which branches
 
+Multiple branches may be watched and kept green at once.
+
 ```quint
 pure def canSetFixCi(p: Project, on: bool): bool = p.followed and on != p.fixCi
 pure def setFixCi(p: Project, on: bool): Project = { ...p, fixCi: on }
@@ -94,6 +101,19 @@ pure def watchBranch(p: Project, branch: str): Project = { ...p, branches: p.bra
 pure def canUnwatchBranch(p: Project, branch: str): bool = p.followed and p.branches.contains(branch)
 pure def unwatchBranch(p: Project, branch: str): Project = { ...p, branches: p.branches.exclude(Set(branch)) }
 pure def watches(p: Project, branch: str): bool = p.fixCi and p.branches.contains(branch)
+```
+
+### The person chooses how many pull-request and CI jobs run in parallel
+
+Up to ten reviews, fixes, merges, and branch CI fixes may run at the same
+time, each in its own isolated checkout or boat.dev container.
+
+```quint
+pure def canSetParallel(p: Project, parallel: int): bool =
+  p.followed and minParallel <= parallel and parallel <= maxParallel and parallel != p.parallel
+pure def setParallel(p: Project, parallel: int): Project = { ...p, parallel: parallel }
+pure def alwaysParallelIsWithinBounds(p: Project): bool =
+  minParallel <= p.parallel and p.parallel <= maxParallel
 ```
 
 ### Unfollowing stops the project and forgets nothing on GitHub
@@ -122,7 +142,7 @@ pure def alwaysOnlyAFollowedProjectWithAModelRuns(p: Project): bool =
   p.phase != Stopped implies (p.followed and p.model != "")
 ```
 
-### It watches until there is something to do, works on one thing, then watches again
+### It watches until there is something to do, works on up to its parallel limit at once, then watches again
 
 ```quint
 pure def canTake(p: Project): bool = p.phase == Watching
@@ -167,9 +187,11 @@ pure def lawRunningIsShownOnlyAfterARecentMark(p: Project, at: int): bool =
 pure def alwaysTheMarkIsNeverNegative(p: Project): bool = p.beat >= 0
 ```
 
-### A project can be working, and can be held for usage
+### A project can be working, watching multiple branches in parallel, and held for usage
 
 ```quint
 pure def sometimesWorking(p: Project): bool = p.phase == Working and p.fixCi and p.branches.size() > 0
+pure def sometimesWatchingMultipleBranches(p: Project): bool = p.fixCi and p.branches.size() > 1
+pure def sometimesParallel(p: Project): bool = p.phase == Working and p.parallel == maxParallel
 pure def sometimesHeldForUsage(p: Project): bool = p.phase == Held and p.hold == OutOfUsage
 ```

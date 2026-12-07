@@ -377,6 +377,7 @@ function workAsk(project: FundedEntry, entry: ItemEntry, handle: string, branch:
     `Work item: ${entry.kind} ${entry.number > 0 ? `#${entry.number}` : entry.id.split("/").at(-1) ?? ""} of ${project.repo} for ${handle}.`,
     entry.kind === "Review" ? "" : doing[entry.kind],
     "Do not commit, push, open a pull request, comment, or open or claim an issue: Sloperator submits your work once it is proved. If an open pull request by someone else already does this, stop and give its number as takenBy.",
+    "Run all install, build, and test commands synchronously and wait for them to finish before outputting your final summary. Never spawn background jobs or exit while commands are still running.",
     `Nothing is submitted without proof. Set proved to false when you could not reproduce the failure or the required tests do not pass; never invent a result. The evidence is plain text, one line per field:\n${evidenceForm}`,
     `End with one JSON object and nothing after it: {"proved":true,"summary":"What changed and why, for the description","evidence":"…","takenBy":0}`,
     workPlace(place),

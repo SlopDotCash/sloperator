@@ -22,6 +22,7 @@ export interface SimReview {
 export interface SimPull {
   number: number;
   title: string;
+  body: string;
   author: string;
   association: "OWNER" | "MEMBER" | "COLLABORATOR" | "CONTRIBUTOR" | "FIRST_TIME_CONTRIBUTOR" | "NONE";
   branch: string;
@@ -123,7 +124,7 @@ export function mint(state: SimRepos): string {
 export function simPull(state: SimRepos, pull: Partial<SimPull> & Pick<SimPull, "number" | "title">, repo: string): SimPull {
   const arrives = pull.arrives ?? 0;
   return {
-    author: "ada-at-work", association: "COLLABORATOR", branch: `change-${pull.number}`, headRepo: repo, base: "main", draft: false, files: ["src/mill.ts"], renamed: {}, held: false, arrives,
+    body: "", author: "ada-at-work", association: "COLLABORATOR", branch: `change-${pull.number}`, headRepo: repo, base: "main", draft: false, files: ["src/mill.ts"], renamed: {}, held: false, arrives,
     pushes: [{ sha: mint(state), at: arrives, fate: "pass" }], reviews: [], rounds: ["approve"], reviewed: 0, fixable: true, canModify: true, refusal: "", state: "open", ...pull,
   };
 }
@@ -247,10 +248,14 @@ function fateOfRun(repo: SimRepo, runId: number): Fate {
 function shown(repo: SimRepo, pull: SimPull, now: number): Record<string, unknown> {
   const head = latest(pull.pushes, now);
   return {
-    number: pull.number, title: pull.title, html_url: urlOf(repo, pull.number), draft: pull.draft, state: pull.state === "open" ? "open" : "closed",
+    number: pull.number, title: pull.title, body: pull.body, html_url: urlOf(repo, pull.number), draft: pull.draft, state: pull.state === "open" ? "open" : "closed",
     user: { login: pull.author, type: "User" }, author_association: pull.association,
     head: { sha: head?.sha ?? "", ref: pull.branch, repo: { full_name: pull.headRepo } }, base: { ref: pull.base },
   };
+}
+
+function diffForPull(pull: SimPull): string {
+  return pull.files.map((file) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1,2 @@\n+// PR #${pull.number}: ${pull.title}\n`).join("");
 }
 
 const shownAlone = (repo: SimRepo, pull: SimPull, now: number): Record<string, unknown> => ({ ...shown(repo, pull, now), merged: pull.state === "merged", maintainer_can_modify: pull.headRepo !== repo.id && pull.canModify });
@@ -416,7 +421,10 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
       return { status: 200, body: Number(rest[2]) % 10 === 0 ? "test/columns.test.ts\n  x adds two columns with a carry\n    expected 1000 to be 0\nERR_PNPM_RECURSIVE_RUN_FIRST_FAIL exit 1\n" : "##[error]The operation was canceled.\n" };
     }
     if (!pull) return undefined;
-    if (rest[0] === "pulls" && rest.length === 2) return answered(shownAlone(repo, pull, now));
+    if (rest[0] === "pulls" && rest.length === 2) {
+      if (ask.headers?.accept === "application/vnd.github.diff") return { status: 200, body: diffForPull(pull) };
+      return answered(shownAlone(repo, pull, now));
+    }
     if (rest[2] === "files") {
       return answered(paged(pull.files.map((filename) => {
         const before = pull.renamed[filename];
@@ -449,9 +457,10 @@ const named = (url: string): string => url.replace(/^https:\/\/github\.com\//, "
 
 function resolvedStart(copy: SimCopy, repo: SimRepo, ref: string, now: number): SimBranch | undefined {
   if (ref === "" || ref === "FETCH_HEAD") return { head: copy.fetched, lineage: [...copy.reached] };
-  const local = copy.branches[ref];
+  const local = copy.branches[ref] ?? copy.branches[ref.replace(/^refs\/remotes\//, "")] ?? copy.branches[ref.replace(/^origin\//, "")];
   if (local) return { head: local.head, lineage: [...local.lineage] };
-  const remote = repo.branches[ref];
+  const branchName = ref.replace(/^refs\/remotes\/origin\//, "").replace(/^origin\//, "").replace(/^refs\/heads\//, "");
+  const remote = repo.branches[branchName];
   if (remote) {
     const found = latest(remote, now);
     if (found) return { head: found.sha, lineage: upTo(remote, found.sha, now) };
@@ -459,6 +468,10 @@ function resolvedStart(copy: SimCopy, repo: SimRepo, ref: string, now: number): 
   const commit = commitOf(repo, ref);
   if (commit) return { head: commit.sha, lineage: [commit.sha] };
   return undefined;
+}
+
+function pullForSha(repo: SimRepo, sha: string): SimPull | undefined {
+  return repo.pulls.find((pull) => pull.pushes.some((commit) => commit.sha === sha));
 }
 
 export function git(github: SimGitHub, state: SimRepos): Part {
@@ -472,12 +485,19 @@ export function git(github: SimGitHub, state: SimRepos): Part {
       const login = signedAs(github, command);
       const now = since(state, at);
       if (verb === "clone") {
-        const repo = repoNamed(state, named(rest[0] ?? ""));
-        if (!repo || (repo.isPrivate && !(login && repo.may[login]))) return ran("", 128, `Cloning into '${rest[1] ?? ""}'...\nremote: Repository not found.\nfatal: repository '${rest[0] ?? ""}/' not found\n`);
+        const positional = rest.filter((word) => !word.startsWith("-"));
+        const url = positional[0] ?? "";
+        const target = positional[1] ?? "";
+        const repo = repoNamed(state, named(url));
+        if (!repo || (repo.isPrivate && !(login && repo.may[login]))) return ran("", 128, `Cloning into '${target}'...\nremote: Repository not found.\nfatal: repository '${url}/' not found\n`);
         const commits = repo.branches[repo.base] ?? [];
         const head = latest(commits, now)?.sha ?? "";
         const lineage = upTo(commits, head, now);
-        state.copies.set(rest[1] ?? "", { repo: repo.id, fetched: head, head, branch: repo.base, dirty: false, reached: lineage, lineage, branches: { [repo.base]: { head, lineage: [...lineage] } } });
+        const baseRef: SimBranch = { head, lineage: [...lineage] };
+        state.copies.set(target, {
+          repo: repo.id, fetched: head, head, branch: repo.base, dirty: false, reached: lineage, lineage,
+          branches: { [repo.base]: baseRef, [`origin/${repo.base}`]: { ...baseRef }, [`refs/remotes/origin/${repo.base}`]: { ...baseRef } },
+        });
         return ran();
       }
       const copy = state.copies.get(dir);
@@ -488,9 +508,13 @@ export function git(github: SimGitHub, state: SimRepos): Part {
           const target = rest[0] ?? "";
           if (target === "HEAD") return ran(`${copy.head}\n`);
           if (target === "--is-inside-work-tree") return ran("true\n");
-          const branch = target.replace(/^refs\/heads\//, "");
-          const local = copy.branches[branch];
-          return local ? ran(`${local.head}\n`) : ran("true\n");
+          if (target === "FETCH_HEAD") return ran(`${copy.fetched}\n`);
+          const found = copy.branches[target] ?? copy.branches[target.replace(/^refs\/heads\//, "")];
+          return found ? ran(`${found.head}\n`) : ran("true\n");
+        }
+        case "cat-file": {
+          const target = (rest.at(-1) ?? "").replace(/\^\{commit\}$/, "");
+          return commitOf(repo, target) ? ran() : fatal(`Not a valid object name ${target}`);
         }
         case "ls-files": {
           const others = rest.includes("-o") || rest.includes("--others");
@@ -502,13 +526,92 @@ export function git(github: SimGitHub, state: SimRepos): Part {
         case "fetch": {
           const wanted = rest.filter((word) => !word.startsWith("-"))[1];
           if (wanted === undefined) return ran();
-          const asked = /^pull\/(\d+)\/head$/.exec(wanted);
-          const commits = asked ? arrived(repo, now).find((pull) => String(pull.number) === asked[1])?.pushes ?? [] : repo.branches[wanted] ?? [];
-          const found = latest(commits, now);
-          if (!found) return fatal(`couldn't find remote ref ${wanted}`);
+          const plain = wanted.replace(/^\+/, "");
+          const [srcSpec, dstSpec] = plain.includes(":") ? plain.split(":") : [plain, ""];
+          const src = srcSpec ?? "";
+          const dst = dstSpec ?? "";
+          const askedPull = /^(?:refs\/)?pull\/(\d+)\/head$/.exec(src);
+          const askedBranch = /^refs\/heads\/(.+)$/.exec(src);
+          let found: SimCommit | undefined;
+          let reached: string[] = [];
+          if (askedPull) {
+            const commits = arrived(repo, now).find((pull) => String(pull.number) === askedPull[1])?.pushes ?? [];
+            found = latest(commits, now);
+            if (found) reached = upTo(commits, found.sha, now);
+          } else if (askedBranch) {
+            const commits = repo.branches[askedBranch[1] ?? ""] ?? [];
+            found = latest(commits, now);
+            if (found) reached = upTo(commits, found.sha, now);
+          } else if (repo.branches[src]) {
+            const commits = repo.branches[src] ?? [];
+            found = latest(commits, now);
+            if (found) reached = upTo(commits, found.sha, now);
+          } else {
+            const commit = commitOf(repo, src);
+            if (commit) {
+              found = commit;
+              reached = [commit.sha];
+            }
+          }
+          if (!found) return fatal(`couldn't find remote ref ${src}`);
           copy.fetched = found.sha;
-          copy.reached = upTo(commits, found.sha, now);
+          copy.reached = reached;
+          if (dst !== "") {
+            const entry: SimBranch = { head: found.sha, lineage: [...reached] };
+            copy.branches[dst] = entry;
+            if (dst.startsWith("refs/remotes/")) copy.branches[dst.slice("refs/remotes/".length)] = { ...entry };
+          }
           return ran();
+        }
+        case "worktree": {
+          const sub = rest[0] ?? "";
+          if (sub === "prune") return ran();
+          if (sub === "remove") {
+            const target = rest.filter((word, index) => index > 0 && !word.startsWith("-"))[0] ?? "";
+            state.copies.delete(target);
+            return ran();
+          }
+          if (sub === "add") {
+            let branch = "";
+            const positional: string[] = [];
+            for (let i = 1; i < rest.length; i += 1) {
+              const word = rest[i] ?? "";
+              if (word === "-B" || word === "-b") {
+                branch = rest[i + 1] ?? "";
+                i += 1;
+              } else if (!word.startsWith("-")) {
+                positional.push(word);
+              }
+            }
+            const target = positional[0] ?? "";
+            const ref = positional[1] ?? "HEAD";
+            const start = resolvedStart(copy, repo, ref, now);
+            if (!start || target === "") return fatal(`invalid reference: ${ref}`);
+            const branches: Record<string, SimBranch> = { ...copy.branches };
+            if (branch !== "") branches[branch] = { head: start.head, lineage: [...start.lineage] };
+            state.copies.set(target, {
+              repo: copy.repo, fetched: start.head, head: start.head, branch, dirty: false,
+              reached: [...start.lineage], lineage: [...start.lineage], branches,
+            });
+            return ran();
+          }
+          return fatal(`unknown worktree command ${sub}`);
+        }
+        case "log": {
+          const range = rest.at(-1) ?? "";
+          const sha = range.includes("..") ? (range.split("..").at(-1) ?? "") : range;
+          const pull = pullForSha(repo, sha);
+          if (!pull) return ran("");
+          return ran(`${sha.slice(0, 7)} ${pull.author} ${pull.title}\n`);
+        }
+        case "diff": {
+          const isStat = rest.includes("--stat");
+          const range = rest.filter((word) => !word.startsWith("-")).at(-1) ?? "";
+          const sha = range.includes("...") ? (range.split("...").at(-1) ?? "") : range;
+          const pull = pullForSha(repo, sha);
+          if (!pull) return ran("");
+          if (isStat) return ran(`${pull.files.map((file) => ` ${file} | 2 ++`).join("\n")}\n ${pull.files.length} file(s) changed\n`);
+          return ran(diffForPull(pull));
         }
         case "reset":
         case "clean":

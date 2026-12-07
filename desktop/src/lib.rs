@@ -1438,7 +1438,19 @@ fn build_http_client() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .redirect(redirect)
         .connect_timeout(Duration::from_secs(20))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .tcp_keepalive(Duration::from_secs(30))
         .build()
+}
+
+fn should_retry_http_get(method: &reqwest::Method, has_body: bool) -> bool {
+    *method == reqwest::Method::GET && !has_body
+}
+
+fn is_transient_http_body_error(error: &reqwest::Error) -> bool {
+    !error.is_timeout()
+        && !error.is_connect()
+        && (error.is_body() || error.is_decode() || error.is_request())
 }
 
 #[tauri::command]
@@ -1450,68 +1462,103 @@ async fn host_request(app: AppHandle, host: State<'_, Host>, ask: Ask) -> Result
         .await
         .map_err(failed)?;
     let method = reqwest::Method::from_bytes(ask.method.as_bytes()).map_err(failed)?;
-    let mut request = client
-        .request(method, url)
-        .timeout(Duration::from_secs(ask.timeout.unwrap_or(60)));
-    for (name, value) in &ask.headers {
-        request = request.header(name, value);
-    }
-    if let Some(file) = &ask.file {
+    let body_bytes: Option<Vec<u8>> = if let Some(file) = &ask.file {
         let bytes = read_bytes_in(&support(&app)?, file, MAX_READ_BYTES, false)
             .await?
             .ok_or_else(|| failed(format!("{file} was not found")))?;
-        request = request.body(bytes);
+        Some(bytes)
     } else if let Some(encoded) = &ask.base64 {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(encoded)
             .map_err(failed)?;
-        request = request.body(bytes);
-    } else if let Some(body) = ask.body {
-        request = request.body(body);
-    }
+        Some(bytes)
+    } else {
+        ask.body.map(String::into_bytes)
+    };
+    let retryable = should_retry_http_get(&method, body_bytes.is_some());
+    let timeout = Duration::from_secs(ask.timeout.unwrap_or(60));
     let unreachable = |error: reqwest::Error| Failure {
         reason: request_error_reason(error.is_timeout(), error.is_connect()),
         why: error.to_string(),
     };
-    let mut response = request.send().await.map_err(unreachable)?;
-    let status = response.status().as_u16();
-    let mut headers: HashMap<String, String> = HashMap::new();
-    for (name, value) in response.headers() {
-        let text = String::from_utf8_lossy(value.as_bytes()).into_owned();
-        headers
-            .entry(name.as_str().to_owned())
-            .and_modify(|held| {
-                held.push_str(", ");
-                held.push_str(&text);
-            })
-            .or_insert(text);
-    }
-    if let Some(length) = response.content_length() {
-        if length > MAX_RESPONSE_BYTES as u64 {
-            return Err(failed(format!(
-                "response exceeds the {MAX_RESPONSE_BYTES} byte limit"
-            )));
+    let attempts = if retryable { 2 } else { 1 };
+    let mut last_error: Option<Failure> = None;
+    for attempt in 0..attempts {
+        let mut request = client.request(method.clone(), url.clone()).timeout(timeout);
+        for (name, value) in &ask.headers {
+            request = request.header(name, value);
         }
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(unreachable)? {
-        if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-            return Err(failed(format!(
-                "response exceeds the {MAX_RESPONSE_BYTES} byte limit"
-            )));
+        if let Some(bytes) = &body_bytes {
+            request = request.body(bytes.clone());
         }
-        bytes.extend_from_slice(&chunk);
+        let mut response = match request.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                if attempt + 1 < attempts && is_transient_http_body_error(&error) {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    continue;
+                }
+                return Err(unreachable(error));
+            }
+        };
+        let status = response.status().as_u16();
+        let mut headers: HashMap<String, String> = HashMap::new();
+        for (name, value) in response.headers() {
+            let text = String::from_utf8_lossy(value.as_bytes()).into_owned();
+            headers
+                .entry(name.as_str().to_owned())
+                .and_modify(|held| {
+                    held.push_str(", ");
+                    held.push_str(&text);
+                })
+                .or_insert(text);
+        }
+        if let Some(length) = response.content_length() {
+            if length > MAX_RESPONSE_BYTES as u64 {
+                return Err(failed(format!(
+                    "response exceeds the {MAX_RESPONSE_BYTES} byte limit"
+                )));
+            }
+        }
+        let mut bytes = Vec::new();
+        let mut retry_body = false;
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+                        return Err(failed(format!(
+                            "response exceeds the {MAX_RESPONSE_BYTES} byte limit"
+                        )));
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    if attempt + 1 < attempts && is_transient_http_body_error(&error) {
+                        retry_body = true;
+                        break;
+                    }
+                    return Err(unreachable(error));
+                }
+            }
+        }
+        if retry_body {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            last_error = Some(failed("transient response body decode error"));
+            continue;
+        }
+        let body = if ask.binary {
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        } else {
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        return Ok(Answer {
+            status,
+            body,
+            headers,
+        });
     }
-    let body = if ask.binary {
-        base64::engine::general_purpose::STANDARD.encode(&bytes)
-    } else {
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
-    Ok(Answer {
-        status,
-        body,
-        headers,
-    })
+    Err(last_error.unwrap_or_else(|| failed("request failed")))
 }
 
 fn keychain_match_pairs(service: &str, name: &str) -> Vec<(CFString, CFType)> {
@@ -1979,6 +2026,10 @@ mod tests {
         assert_eq!(request_error_reason(true, true), "TimedOut");
         assert_eq!(request_error_reason(false, true), "Offline");
         assert_eq!(request_error_reason(false, false), "Failed");
+        assert!(should_retry_http_get(&reqwest::Method::GET, false));
+        assert!(!should_retry_http_get(&reqwest::Method::GET, true));
+        assert!(!should_retry_http_get(&reqwest::Method::POST, false));
+        assert!(!should_retry_http_get(&reqwest::Method::PUT, false));
     }
 
     #[test]

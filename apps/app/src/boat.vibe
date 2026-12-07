@@ -1,4 +1,5 @@
 // spec/app/boat/index.md, "Story: Connect boat.dev"; spec/app/boat/index.md, "Story: Give each job a machine that fits it"; spec/app/boat/box.md, "Story: Run a job off my Mac"; spec/app/boat/box.md, "A start cut short is abandoned, and the box can be started again"
+import * as Semaphore from "effect/Semaphore"
 import type { Event as LinkEvent, Size } from "../gen/app__boat.effect.vibe"
 import { Machine as Link, memoryOf, sizeFor } from "../gen/app__boat.effect.vibe"
 import type { Event as BoxEvent } from "../gen/app__boat__box.effect.vibe"
@@ -29,6 +30,8 @@ interface Here {
   signing: Fiber.Fiber<unknown, unknown> | undefined
   readonly starting: Set<string>
   readonly liveBusy: Set<string>
+  readonly claimed: Set<string>
+  readonly poolLocks: Map<string, Semaphore.Semaphore>
   readonly probed: Map<string, number>
 }
 
@@ -46,7 +49,10 @@ const slowVerbs: Readonly<Record<string, number>> = { new: 1800, resume: 1800, p
 const codeOf: Record<Reason, number> = { Missing: 127, TimedOut: 124, Stopped: 1, Offline: 1, Failed: 1 }
 const boatLog = "boat"
 const safeRemotePath = /^\/[A-Za-z0-9._/-]+$/
+const maxPoolBoxes = 10
 const labelOf = (id: string) => `slop ${id}`
+export const boxSlotId = (projectId: string, slot: number) => (slot === 0 ? projectId : `${projectId}#${slot + 1}`)
+export const belongsToProject = (boxId: string, projectId: string) => boxId === projectId || boxId.startsWith(`${projectId}#`)
 const lines = (text: string) => text.trim().split("\n").map(parsed)
 const awake = /running|ready|idle|cloning/i
 const gone = (there: There) => there === "Off" || there === "Gone"
@@ -55,10 +61,22 @@ const memory = new WeakMap<WorldShape, Here>()
 effect function here() {
   const world = try World
   return try sync(() => {
-    const found: Here = memory.get(world) ?? { refreshedAt: -refreshEvery, signing: undefined, starting: new Set<string>(), liveBusy: new Set<string>(), probed: new Map<string, number>() }
+    const found: Here = memory.get(world) ?? { refreshedAt: -refreshEvery, signing: undefined, starting: new Set<string>(), liveBusy: new Set<string>(), claimed: new Set<string>(), poolLocks: new Map<string, Semaphore.Semaphore>(), probed: new Map<string, number>() }
     memory.set(world, found)
     return found
   })
+}
+
+effect function poolLocked<A, E, R>(projectId: string, work: A!E!R) {
+  const memo = try here()
+  const gate = try sync(() => {
+    const existing = memo.poolLocks.get(projectId)
+    if (existing) return existing
+    const made = Semaphore.makeUnsafe(1)
+    memo.poolLocks.set(projectId, made)
+    return made
+  })
+  return try gate.withPermit(work)
 }
 
 function limitOf(args: readonly string[]): { timeout?: number } {
@@ -326,10 +344,45 @@ export effect function ensureBox(id: string, needGb: number): string!(NoBox | Ho
   }
 }
 
+export effect function acquireBox(projectId: string, needGb: number, limit: number = maxPoolBoxes): { readonly boxId: string; readonly name: string }!(NoBox | HostFailed)!(World | Host) {
+  if ((try linkNow()).link !== "SignedIn") throw new NoBox({ why: "boat.dev is not signed in" })
+  const memo = try here()
+  const cap = Math.max(1, Math.min(maxPoolBoxes, limit))
+  const slotId = try poolLocked(projectId, effect {
+    const slots = Array.from({ length: cap }, (_, index) => boxSlotId(projectId, index))
+    const free = (candidate: string) => !memo.claimed.has(candidate) && !memo.liveBusy.has(candidate) && !memo.starting.has(candidate)
+    for (const candidate of slots) {
+      if (free(candidate) && (try boxNow(candidate)).phase === "Idle") {
+        memo.claimed.add(candidate)
+        return candidate
+      }
+    }
+    for (const candidate of slots) {
+      if (!free(candidate)) continue
+      const phase = (try boxNow(candidate)).phase
+      if (phase === "NoBox" || phase === "Busy" || phase === "Starting") {
+        memo.claimed.add(candidate)
+        return candidate
+      }
+    }
+    throw new NoBox({ why: `all ${cap} boxes for ${projectId} are busy` })
+  })
+  const name = try ensuring(ensureBox(slotId, needGb), sync(() => { memo.claimed.delete(slotId) }))
+  return { boxId: slotId, name }
+}
+
 export effect function releaseBox(id: string): void!HostFailed!(World | Host) {
   const memo = try here()
   try sync(() => { memo.liveBusy.delete(id) })
   if (canFinish(try boxNow(id))) try ignore(box(id, { type: "finish" }))
+}
+
+export effect function releaseProjectBoxes(projectId: string): void!HostFailed!(World | Host) {
+  const memo = try here()
+  for (const entry of (try listed()).boxes) {
+    if (!belongsToProject(entry.id, projectId)) continue
+    if (!memo.liveBusy.has(entry.id) && (try boxNow(entry.id)).phase === "Busy") try releaseBox(entry.id)
+  }
 }
 
 export effect function releaseAllBusy(): void!HostFailed!(World | Host) {

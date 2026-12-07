@@ -81,14 +81,22 @@ export effect function tokenOf(handle: string) {
   return token
 }
 
+const transientGetError = (error: unknown) =>
+  error instanceof HostFailed && reasonOf(error) !== "Offline" && reasonOf(error) !== "Stopped"
+
 effect function asked(token: string, ask: Pick<Ask, "method" | "body"> & { path: string }) {
   const host = try Host
-  const answer: Answer = try host.request({
-    method: ask.method,
-    url: `https://api.github.com${ask.path}`,
-    headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "sloperator" },
-    body: ask.body,
-  })
+  const request = effect {
+    return try host.request({
+      method: ask.method,
+      url: `https://api.github.com${ask.path}`,
+      headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "sloperator" },
+      body: ask.body,
+    })
+  }
+  const answer: Answer = ask.method === "GET"
+    ? try retry(request, { schedule: Schedule.spaced("1 second"), times: 1, while: transientGetError })
+    : try request
   if (answer.status >= 400) throw new GitHubRefused({ status: answer.status, body: answer.body })
   return parsed(answer.body)
 }
