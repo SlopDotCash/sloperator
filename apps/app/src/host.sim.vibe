@@ -3,7 +3,7 @@ import { openedGitHubOAuth } from "./sim/github.ts"
 import type { Sim } from "./sim/index.ts"
 import type { Waits } from "./sim/part.ts"
 
-const installable = new Set(["claude", "codex", "grok", "gemini", "gh", "git", "boat"])
+const installable = new Set(["claude", "codex", "grok", "agy", "gh", "git", "boat"])
 
 export function simulatedHost(sim: Sim, latency: number = 0) {
   const talks = new Map<string, (text: string) => void!!>()

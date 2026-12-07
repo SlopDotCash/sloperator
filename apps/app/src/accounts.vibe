@@ -21,12 +21,20 @@ export interface Vendor {
 }
 
 export const keyring = 'cli_auth_credentials_store="keyring"'
-export const providers: readonly Provider[] = ["Claude", "ChatGPT", "Grok", "Gemini"]
+export const providers: readonly Provider[] = ["Claude", "ChatGPT", "Grok", "Antigravity"]
+export const localProviders: readonly Provider[] = ["Antigravity", "Claude", "ChatGPT"]
 export const vendors: Record<Provider, Vendor> = {
   Claude: { program: "claude", home: "CLAUDE_CONFIG_DIR", login: ["auth", "login", "--claudeai"], logout: ["auth", "logout"], longDays: 7 },
   ChatGPT: { program: "codex", home: "CODEX_HOME", login: ["login", "-c", keyring], logout: ["logout", "-c", keyring], longDays: 7 },
   Grok: { program: "grok", home: "GROK_HOME", login: ["login"], logout: ["logout"], longDays: 7 },
-  Gemini: { program: "gemini", home: "GEMINI_CLI_HOME", login: [], logout: [], longDays: 1 },
+  Antigravity: { program: "agy", home: "HOME", login: [], logout: [], longDays: 7 },
+}
+
+export interface LocalAccount {
+  readonly provider: Provider
+  readonly label: string
+  readonly plan: string
+  readonly ends: number
 }
 
 export type Window = "session" | "long"
@@ -41,7 +49,11 @@ schema CodexLimits { rateLimits: RateLimits }
 schema GrokPeriod { type?: string; start?: string; end?: string }
 schema GrokConfig { creditUsagePercent: number; currentPeriod?: GrokPeriod }
 schema GrokBilling { config: GrokConfig; subscriptionTier?: string | null }
-schema GeminiAccounts { active?: string | null }
+schema AgyBucket { id?: string; window?: string; remaining_fraction?: number; reset_time?: string | null; disabled?: boolean }
+schema AgyGroup { name?: string; buckets?: AgyBucket[] }
+schema AgyUsageData { groups?: AgyGroup[] }
+schema AgyUsageCommand { name?: string; data?: AgyUsageData }
+schema AgyUsageOutput { status?: string; command?: AgyUsageCommand }
 schema GrokSignIn { email?: string | null }
 
 interface Seen {
@@ -55,6 +67,7 @@ interface Here {
   signing: boolean
   readonly lastRead: Map<string, number>
   readonly locks: Map<string, Semaphore.Semaphore>
+  readonly claimed: Set<string>
 }
 
 const memory = new WeakMap<WorldShape, Here>()
@@ -62,7 +75,7 @@ const memory = new WeakMap<WorldShape, Here>()
 effect function here() {
   const world = try World
   return try sync(() => {
-    const found: Here = memory.get(world) ?? { signing: false, lastRead: new Map(), locks: new Map() }
+    const found: Here = memory.get(world) ?? { signing: false, lastRead: new Map(), locks: new Map(), claimed: new Set() }
     memory.set(world, found)
     return found
   })
@@ -86,9 +99,11 @@ const daySeconds = 86400
 const readEverySeconds = 300
 const probeSeconds = 30
 const signInSeconds = 600
-const geminiSettings = { security: { auth: { selectedType: "oauth-personal" } } }
 const gone: Seen = { alive: false, label: "", plan: "", ends: 0 }
 const codexLoggedOut = /not logged in|logged out|not signed in|no credentials|sign in/i
+const codexConfigError = /error loading configuration|unknown variant/i
+const agyLoggedOut = /please sign in|not signed in|not logged in|authentication required|launch the cli without arguments/i
+const codexFallbackEffort = "model_reasoning_effort=high"
 
 const inSeconds = (stamp: number) => (Number.isFinite(stamp) && stamp > 0 ? Math.floor(stamp > 100_000_000_000 ? stamp / 1000 : stamp) : 0)
 const dated = (text: string) => { const stamp = Date.parse(text); return Number.isNaN(stamp) ? 0 : Math.floor(stamp / 1000) }
@@ -165,10 +180,25 @@ effect function tell(provider: Provider, event: Many.Event, syncDirectory?: (dir
 
 type More = Pick<Command, "input" | "cwd" | "id" | "until" | "timeout" | "tty" | "mixed">
 
-export effect function cli(entry: Pick<AccountEntry, "id" | "provider">, args: readonly string[], more: More = {}, heard?: (line: string) => void) {
+export function codexConfigArgs(entry: Pick<AccountEntry, "local">): readonly string[] {
+  return entry.local ? [] : ["-c", keyring]
+}
+
+effect function runCli(entry: Pick<AccountEntry, "id" | "provider" | "local">, args: readonly string[], more: More = {}, heard?: (line: string) => void) {
   const host = try Host
   const vendor = vendors[entry.provider]
-  return try locked(entry.id, host.run({ program: vendor.program, args, env: { [vendor.home]: homeOf(host.support, entry) }, ...more }, heard))
+  const env = entry.local ? {} : { [vendor.home]: homeOf(host.support, entry) }
+  const run = (passArgs: readonly string[]) => host.run({ program: vendor.program, args: passArgs, env, ...more }, heard)
+  const first = try run(args)
+  if (entry.local && entry.provider === "ChatGPT" && first.code !== 0 && codexConfigError.test(`${first.out}\n${first.err}`)) {
+    return try run(["-c", codexFallbackEffort, ...args])
+  }
+  return first
+}
+
+export effect function cli(entry: Pick<AccountEntry, "id" | "provider" | "local">, args: readonly string[], more: More = {}, heard?: (line: string) => void) {
+  const work = runCli(entry, args, more, heard)
+  return entry.id === "" ? try work : try locked(entry.id, work)
 }
 
 effect function asked(entry: AccountEntry, args: readonly string[], methods: readonly string[]) {
@@ -200,10 +230,22 @@ effect function change(entry: AccountEntry, event: One.Event) {
   const before = try stateOf(entry.id)
   const told = try send(entry.id, event)
   if (One.room(before) === One.room(told.state)) return told.state
-  const roster = try rosterOf(entry.provider)
-  if (One.room(told.state)) try tell(entry.provider, roster.active === entry.id ? { type: "comeBackActive" } : { type: "comeBackOther", id: entry.id })
-  else if (roster.active !== entry.id) try tell(entry.provider, { type: "runOutOther", id: entry.id })
-  else try tell(entry.provider, { type: "runOutActive", heir: Many.switches(roster) ? try heirOf(entry.provider, entry.id) : "" })
+  try locked(`roster/${entry.provider}`, effect {
+    const roster = try rosterOf(entry.provider)
+    if (!roster.members.includes(entry.id)) return
+    if (One.room(told.state)) {
+      if (roster.active === entry.id) {
+        if (Many.canComeBackActive(roster)) try tell(entry.provider, { type: "comeBackActive" })
+      } else if (Many.canComeBackOther(roster, entry.id)) {
+        try tell(entry.provider, { type: "comeBackOther", id: entry.id })
+      }
+    } else if (roster.active !== entry.id) {
+      if (Many.canRunOutOther(roster, entry.id)) try tell(entry.provider, { type: "runOutOther", id: entry.id })
+    } else {
+      const heir = Many.switches(roster) ? try heirOf(entry.provider, entry.id) : ""
+      if (Many.canRunOutActive(roster, heir)) try tell(entry.provider, { type: "runOutActive", heir })
+    }
+  })
   return told.state
 }
 
@@ -235,12 +277,30 @@ export effect function took(id: string, reading: Reading) {
   })
 }
 
+function agyReading(output: AgyUsageOutput): Reading | undefined {
+  if (output.status !== "SUCCESS") return undefined
+  const groups = output.command?.data?.groups ?? []
+  const group = groups.find((each) => (each.name ?? "").toLowerCase().includes("gemini")) ?? groups[0]
+  const buckets = group?.buckets ?? []
+  if (buckets.length === 0) return undefined
+  let reading: Reading = { session: One.unknown, sessionReset: 0, longDays: vendors.Antigravity.longDays }
+  for (const bucket of buckets) {
+    if (bucket.disabled || typeof bucket.remaining_fraction !== "number" || !Number.isFinite(bucket.remaining_fraction)) continue
+    const used = Math.round((1 - bucket.remaining_fraction) * 100)
+    const resets = dated(bucket.reset_time ?? "")
+    if (bucket.window === "5h") reading = { ...reading, session: used, sessionReset: resets }
+    else if (bucket.window === "weekly") reading = { ...reading, long: used, longReset: resets, longDays: 7 }
+    else if (bucket.window === "daily") reading = { ...reading, long: used, longReset: resets, longDays: 1 }
+  }
+  return reading
+}
+
 effect function usage(entry: AccountEntry) {
   if (entry.provider === "ChatGPT") {
-    const [limits] = try asked(entry, ["app-server", "-c", keyring], ["account/rateLimits/read"])
+    const [limits] = try asked(entry, ["app-server", ...codexConfigArgs(entry)], ["account/rateLimits/read"])
     const read = Schema.decodeUnknownOption(CodexLimits)(limits)
     if (Option.isNone(read)) return undefined
-    let reading: Reading = {}
+    let reading: Reading = { session: One.unknown, sessionReset: 0 }
     for (const window of [read.value.rateLimits.primary, read.value.rateLimits.secondary]) {
       if (!window) continue
       const minutes = window.windowDurationMins ?? 0
@@ -260,6 +320,12 @@ effect function usage(entry: AccountEntry) {
     const end = dated(period?.end ?? "")
     return { long: read.value.config.creditUsagePercent, longReset: end, longDays: start > 0 && end > start ? (end - start) / daySeconds : vendors.Grok.longDays }
   }
+  if (entry.provider === "Antigravity") {
+    const ran = try cli(entry, ["usage", "--json"], { timeout: probeSeconds })
+    if (ran.code !== 0) return undefined
+    const decoded = Schema.decodeUnknownOption(AgyUsageOutput)(parsed(ran.out))
+    return Option.isSome(decoded) ? agyReading(decoded.value) : undefined
+  }
   return undefined
 }
 
@@ -276,18 +342,19 @@ effect function who(entry: AccountEntry) {
     return { alive: true, label: status.value.email ?? "", plan: status.value.subscriptionType ?? "", ends: typeof ends === "number" ? inSeconds(ends) : dated(ends ?? "") }
   }
   if (entry.provider === "ChatGPT") {
-    const ran = try cli(entry, ["login", "status", "-c", keyring], { timeout: probeSeconds })
+    const ran = try cli(entry, ["login", "status", ...codexConfigArgs(entry)], { timeout: probeSeconds })
     if (ran.code !== 0) {
       const text = `${ran.out}\n${ran.err}`.trim()
       if (text === "" || codexLoggedOut.test(text)) return gone
       throw new HostFailed({ what: "codex login status", why: text })
     }
-    const [account] = asked(entry, ["app-server", "-c", keyring], ["account/read"]) catch () => [undefined]
+    const [account] = asked(entry, ["app-server", ...codexConfigArgs(entry)], ["account/read"]) catch () => [undefined]
     const read = Option.getOrUndefined(Schema.decodeUnknownOption(CodexRead)(account))?.account
     return { alive: true, label: read?.email ?? "", plan: read?.planType ?? "", ends: 0 }
   }
-  const host = try Host
   if (entry.provider === "Grok") {
+    const host = try Host
+    if (entry.local) return gone
     const held = Schema.decodeUnknownOption(Schema.Record(Schema.String, GrokSignIn))(parsed(try host.read(`${homeOf(host.support, entry)}/auth.json`)))
     const emails = Option.isSome(held) ? Object.values(held.value).map((one) => one.email ?? "") : []
     if (emails.length === 0) return gone
@@ -295,12 +362,15 @@ effect function who(entry: AccountEntry) {
     const plan = Option.getOrUndefined(Schema.decodeUnknownOption(GrokBilling)(billing))?.subscriptionTier ?? ""
     return { alive: true, label: emails.find((email) => email !== "") ?? "", plan, ends: 0 }
   }
-  const home = homeOf(host.support, entry)
-  const creds = try host.read(`${home}/.gemini/oauth_creds.json`)
-  if (creds.trim() === "") return gone
-  const found = try host.read(`${home}/.gemini/google_accounts.json`)
-  const active = Option.getOrUndefined(Schema.decodeUnknownOption(GeminiAccounts)(parsed(found)))?.active ?? ""
-  return active === "" ? gone : { alive: true, label: active, plan: "", ends: 0 }
+  const ran = try cli(entry, ["usage", "--json"], { timeout: probeSeconds })
+  if (ran.code !== 0) {
+    const text = `${ran.out}\n${ran.err}`.trim()
+    if (text === "" || agyLoggedOut.test(text)) return gone
+    throw new HostFailed({ what: "agy usage --json", why: text })
+  }
+  const decoded = Schema.decodeUnknownOption(AgyUsageOutput)(parsed(ran.out))
+  if (Option.isNone(decoded) || decoded.value.status !== "SUCCESS") return gone
+  return { alive: true, label: entry.local ? "Google account (local)" : "Google account", plan: "", ends: 0 }
 }
 
 const lapsesAt = (seen: Seen, now: number) => (seen.ends > 0 ? Math.min(seen.ends, now + keepAlive) : now + keepAlive)
@@ -314,7 +384,8 @@ const lastWords = (ran: { out: string; err: string }) =>
 effect function loggedIn(entry: AccountEntry, heard: (line: string) => void) {
   const host = try Host
   const vendor = vendors[entry.provider]
-  const ran = cli(entry, vendor.login, { id: loginOf(entry.id), tty: true, timeout: signInSeconds, cwd: homeOf(host.support, entry) }, heard) catch effect (error) => {
+  const loginArgs = entry.local && entry.provider === "ChatGPT" ? ["login"] : vendor.login
+  const ran = runCli(entry, loginArgs, { id: loginOf(entry.id), tty: true, timeout: signInSeconds, ...(entry.local ? {} : { cwd: homeOf(host.support, entry) }) }, heard) catch effect (error) => {
     if (reasonOf(error) === "Missing") throw new NotInstalled({ program: vendor.program })
     if (reasonOf(error) === "TimedOut") throw new SignInFailed({ why: `the sign-in was not finished within ${signInSeconds / 60} minutes` })
     throw error
@@ -324,29 +395,24 @@ effect function loggedIn(entry: AccountEntry, heard: (line: string) => void) {
 }
 
 effect function arrived(entry: AccountEntry) {
-  let seen = try who(entry)
+  const probe = effect () => who(entry) catch effect (error) => {
+    if (reasonOf(error) === "Missing") throw new NotInstalled({ program: vendors[entry.provider].program })
+    throw error
+  }
+  let seen = try probe()
   while (!seen.alive) {
     try sleep(Duration.seconds(2))
-    seen = try who(entry)
+    seen = try probe()
   }
   return seen
 }
 
-effect function signedIn(entry: AccountEntry, again: boolean) {
-  const host = try Host
+effect function signedIn(entry: AccountEntry) {
   const world = try World
   const memo = try here()
   if (memo.signing) throw new SignInFailed({ why: "another account sign-in is already running" })
   try sync(() => { memo.signing = true })
-  const home = homeOf(host.support, entry)
   return try onExit(effect {
-    if (entry.provider === "Gemini") {
-      if (again) {
-        try host.remove(`${home}/.gemini/google_accounts.json`)
-        try host.remove(`${home}/.gemini/oauth_creds.json`)
-      }
-      try host.write(`${home}/.gemini/settings.json`, JSON.stringify(geminiSettings))
-    }
     const heard = (line: string) => {
       const url = /https?:\/\/\S+/.exec(line)?.[0]
       const now = world.directory.get().pairing.vendor
@@ -354,7 +420,7 @@ effect function signedIn(entry: AccountEntry, again: boolean) {
       else if (url === undefined && /code|paste|press|enter|select/i.test(line)) world.directory.edit(paired({ code: line.trim() }))
     }
     try edit((directory) => ({ ...paired(nothingPaired)(directory), signing: entry.id }))
-    const seen = entry.provider === "Gemini" ? try Effect.raceFirst(loggedIn(entry, heard), arrived(entry)) : try loggedIn(entry, heard)
+    const seen = entry.provider === "Antigravity" ? try Effect.raceFirst(loggedIn(entry, heard), arrived(entry)) : try loggedIn(entry, heard)
     const now = try seconds()
     if (!seen.alive || (seen.ends > 0 && seen.ends <= now)) throw new SignInFailed({ why: `${vendors[entry.provider].program} did not say who signed in` })
     return { seen, expires: lapsesAt(seen, now) }
@@ -374,17 +440,71 @@ export effect function answer(text: string) {
 effect function discard(entry: AccountEntry) {
   const host = try Host
   const world = try World
-  try edit((directory) => ({ ...directory, accounts: directory.accounts.filter((held) => held.id !== entry.id) }))
   try promise(() => world.forget(`account/${entry.id}`))
-  try host.remove(homeOf(host.support, entry))
+  if (!entry.local) try host.remove(homeOf(host.support, entry))
 }
 
 effect function minted(provider: Provider) {
+  const memo = try here()
   const held = (try listed()).accounts
   let stamp = try seconds()
   const named = () => `${provider.toLowerCase()}-${stamp.toString(36).padStart(8, "0")}`
-  while (held.some((entry) => entry.id === named())) stamp += 1
-  return named()
+  while (held.some((entry) => entry.id === named()) || memo.claimed.has(named())) stamp += 1
+  const id = named()
+  try sync(() => { memo.claimed.add(id) })
+  return id
+}
+
+export effect function onThisMac(): LocalAccount[]!!(World | Host) {
+  const held = (try listed()).accounts
+  const found: LocalAccount[] = []
+  for concurrent (const provider of localProviders) {
+    if (held.some((entry) => entry.provider === provider && entry.local)) continue
+    const probe: AccountEntry = { id: "", provider, label: "", plan: "", ends: 0, local: true }
+    const seen = who(probe) catch () => gone
+    if (seen.alive) {
+      found.push({ provider, label: seen.label || `${provider} (local)`, plan: seen.plan, ends: seen.ends })
+    }
+  }
+  return localProviders.flatMap((provider) => found.filter((item) => item.provider === provider))
+}
+
+export effect function takeLocal(provider: Provider) {
+  if (!localProviders.includes(provider)) throw new SignInFailed({ why: `local account retrieval is not supported for ${provider}` })
+  if ((try listed()).accounts.some((entry) => entry.provider === provider && entry.local)) {
+    throw new SignInFailed({ why: `the local ${provider} account is already added` })
+  }
+  const probe: AccountEntry = { id: "", provider, label: "", plan: "", ends: 0, local: true }
+  const seen = who(probe) catch effect (error) => {
+    if (reasonOf(error) === "Missing") throw new NotInstalled({ program: vendors[provider].program })
+    throw new SignInFailed({ why: "why" in error && typeof error.why === "string" ? error.why : `${vendors[provider].program} is not signed in locally` })
+  }
+  const now = try seconds()
+  if (!seen.alive || (seen.ends > 0 && seen.ends <= now)) {
+    throw new SignInFailed({ why: `${vendors[provider].program} is not signed in on this Mac` })
+  }
+  const id = try minted(provider)
+  const expires = lapsesAt(seen, now)
+  const entry: AccountEntry = { id, provider, label: seen.label || `${provider} (local)`, plan: seen.plan, ends: seen.ends, local: true }
+  let committed = false
+  const added = try onExit(effect {
+    try send(id, { type: "signIn", provider, expires })
+    try locked(`roster/${provider}`, effect {
+      if ((try listed()).accounts.some((held) => held.provider === provider && held.local)) {
+        throw new SignInFailed({ why: `the local ${provider} account is already added` })
+      }
+      try tell(provider, { type: "add", id }, (directory) => ({
+        ...directory,
+        accounts: [...directory.accounts, entry],
+      }))
+      committed = true
+    })
+    return id
+  }, (exit) => effect {
+    if (Exit.isFailure(exit) && !committed) try ignore(discard(entry))
+  })
+  try ignore(readUsage(added))
+  return added
 }
 
 export effect function add(provider: Provider) {
@@ -392,8 +512,9 @@ export effect function add(provider: Provider) {
   const id = try minted(provider)
   const blank: AccountEntry = { id, provider, label: "", plan: "", ends: 0 }
   try host.write(`${homeOf(host.support, blank)}/.sloperator`, id)
+  let committed = false
   return try onExit(effect {
-    const { seen, expires } = try signedIn(blank, false)
+    const { seen, expires } = try signedIn(blank)
     try send(id, { type: "signIn", provider, expires })
     try locked(`roster/${provider}`, effect {
       const ordinal = (try listed()).accounts.filter((held) => held.provider === provider).length + 1
@@ -401,16 +522,21 @@ export effect function add(provider: Provider) {
         ...directory,
         accounts: [...directory.accounts, { ...blank, label: seen.label || `${provider} ${ordinal}`, plan: seen.plan, ends: seen.ends }],
       }))
+      committed = true
     })
     return id
   }, (exit) => effect {
-    if (Exit.isFailure(exit)) try ignore(discard(blank))
+    if (Exit.isFailure(exit) && !committed) try ignore(discard(blank))
   })
 }
 
 export effect function signInAgain(id: string) {
   const entry = try entryOf(id)
-  const { seen, expires } = try signedIn(entry, true)
+  const existing = entry.local ? (who(entry) catch () => gone) : gone
+  const now = try seconds()
+  const { seen, expires } = existing.alive && (existing.ends === 0 || existing.ends > now)
+    ? { seen: existing, expires: lapsesAt(existing, now) }
+    : try signedIn(entry)
   try edit((directory) => ({ ...directory, accounts: directory.accounts.map((held) => held.id === id ? { ...held, label: seen.label || held.label, plan: seen.plan || held.plan, ends: seen.ends } : held) }))
   const state = try stateOf(id)
   if (state.login === "SignedIn") {
@@ -449,17 +575,28 @@ export effect function lapsed(id: string) {
 export effect function choose(id: string) {
   const entry = try entryOf(id)
   const state = try settled(entry)
-  if ((try rosterOf(entry.provider)).active === id) return
-  try tell(entry.provider, { type: "choose", id, spent: !One.room(state) })
+  try locked(`roster/${entry.provider}`, effect {
+    const roster = try rosterOf(entry.provider)
+    if (roster.active === id || !Many.canChoose(roster, id, !One.room(state))) return
+    try tell(entry.provider, { type: "choose", id, spent: !One.room(state) })
+  })
 }
 
 export effect function setAuto(provider: Provider, on: boolean) {
-  const roster = try rosterOf(provider)
-  try tell(provider, { type: "setAuto", on, heir: on && roster.activeSpent && roster.ready > 0 ? try heirOf(provider, roster.active) : "" })
+  try locked(`roster/${provider}`, effect {
+    const roster = try rosterOf(provider)
+    const heir = on && roster.activeSpent && roster.ready > 0 ? try heirOf(provider, roster.active) : ""
+    if (!Many.canSetAuto(roster, on, heir)) return
+    try tell(provider, { type: "setAuto", on, heir })
+  })
 }
 
 export effect function dismiss(provider: Provider) {
-  try tell(provider, { type: "dismiss" })
+  try locked(`roster/${provider}`, effect {
+    const roster = try rosterOf(provider)
+    if (!Many.canDismiss(roster)) return
+    try tell(provider, { type: "dismiss" })
+  })
 }
 
 effect function unassigned(id: string) {
@@ -493,7 +630,7 @@ export effect function remove(id: string) {
   if (One.canSignOut(state)) try ignore(send(id, { type: "signOut" }))
   try unassigned(id)
   const vendor = vendors[entry.provider]
-  if (vendor.logout.length > 0) try ignore(cli(entry, vendor.logout, { timeout: 60 }))
+  if (!entry.local && vendor.logout.length > 0) try ignore(cli(entry, vendor.logout, { timeout: 60 }))
   try ignore(discard(entry))
 }
 

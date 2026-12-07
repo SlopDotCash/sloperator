@@ -28,7 +28,7 @@ const features: readonly FeatureItem[] = [
     icon: KeyRound,
     title: "AI subscription failover",
     badge: "4 providers",
-    detail: "Hold multiple Claude, ChatGPT, Grok Build, and Gemini accounts in isolated CLI directories. Track 5-hour and long windows with live reset countdowns and switch automatically before limits stall work.",
+    detail: "Hold multiple Claude, ChatGPT, Grok Build, and Antigravity (Google) accounts—using your existing local CLI sign-ins or isolated directories. Track 5-hour and long windows with live reset countdowns and switch automatically before limits stall work.",
   },
   {
     icon: GitBranch,
@@ -65,7 +65,7 @@ const features: readonly FeatureItem[] = [
 const securityPoints: readonly { readonly title: string; readonly detail: string }[] = [
   {
     title: "Vendor sign-in only",
-    detail: "Each subscription authenticates with its unmodified vendor CLI in its own home directory (CLAUDE_CONFIG_DIR, CODEX_HOME, GROK_HOME, GEMINI_CLI_HOME). Sloperator never reads or relays provider tokens.",
+    detail: "Each subscription authenticates with its unmodified vendor CLI using your existing local profile or its own home directory (CLAUDE_CONFIG_DIR, CODEX_HOME, GROK_HOME, HOME for agy). Sloperator never reads or relays provider tokens.",
   },
   {
     title: "Container confinement by default",
@@ -81,7 +81,7 @@ const securityPoints: readonly { readonly title: string; readonly detail: string
   },
 ];
 
-const coreClis = ["claude", "codex", "grok", "gemini", "git"] as const;
+const coreClis = ["claude", "codex", "grok", "agy", "git"] as const;
 const optionalClis = ["gh", "boat"] as const;
 
 export interface LandingPageProps {
@@ -142,7 +142,7 @@ function HeroSection({ onTryDemo }: LandingPageProps) {
         Operate your coding subscriptions without hitting a wall.
       </h1>
       <p className="mt-5 max-w-2xl text-base leading-relaxed text-muted-foreground sm:text-lg">
-        A native macOS menu-bar app for running multiple Claude, ChatGPT, Grok Build, and Gemini accounts with live usage tracking, automatic failover, auto-maintainer PR &amp; CI loops, boat.dev containers, and funded slop.cash contributions.
+        A native macOS menu-bar app for running multiple Claude, ChatGPT, Grok Build, and Antigravity accounts with live usage tracking, automatic failover, auto-maintainer PR &amp; CI loops, boat.dev containers, and funded slop.cash contributions.
       </p>
       <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
         <Button asChild size="lg">

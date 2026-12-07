@@ -13,8 +13,8 @@ import * as Pr from "../gen/app__maintainer__pr.effect.vibe";
 import * as Slop from "../gen/app__slop.effect.vibe";
 import * as Trace from "../gen/app__traces.effect.vibe";
 
-const Provider = Schema.Literals(["Claude", "ChatGPT", "Grok", "Gemini"]);
-const AccountEntry = Schema.Struct({ id: Schema.String, provider: Provider, label: Schema.String, plan: Schema.String, ends: Schema.Number });
+const Provider = Schema.Literals(["Claude", "ChatGPT", "Grok", "Antigravity"]);
+const AccountEntry = Schema.Struct({ id: Schema.String, provider: Provider, label: Schema.String, plan: Schema.String, ends: Schema.Number, local: Schema.optionalKey(Schema.Boolean) });
 const GitHubEntry = Schema.Struct({ handle: Schema.String, name: Schema.String, via: Schema.Literals(["OAuth", "Cli"]) });
 const PullEntry = Schema.Struct({ number: Schema.Number, title: Schema.String, author: Schema.String, url: Schema.String, branch: Schema.String, sha: Schema.String, said: Schema.String });
 const ProjectEntry = Schema.Struct({ id: Schema.String, handle: Schema.String, base: Schema.String, pulls: Schema.Array(PullEntry), proposed: Schema.Record(Schema.String, Schema.String), doing: Schema.String });
@@ -85,6 +85,8 @@ const isLoose = (found: unknown): found is Loose => typeof found === "object" &&
 const over = (blank: object, found: unknown): Loose => ({ ...blank, ...(isLoose(found) ? found : {}) });
 const each = (blank: object, found: unknown, more: (entry: Loose) => Loose = (entry) => entry): Loose[] => (Array.isArray(found) ? found.map((entry: unknown) => more(over(blank, entry))) : []);
 
+const migratedProvider = (value: unknown): unknown => (value === "Gemini" ? "Antigravity" : value);
+
 function filled(stored: unknown): unknown {
   if (!isLoose(stored)) return undefined;
   const whole = over(emptyDirectory, stored);
@@ -93,7 +95,10 @@ function filled(stored: unknown): unknown {
     contributor.traces = false;
   }
   return {
-    accounts: each(blankAccount, whole.accounts),
+    accounts: each(blankAccount, whole.accounts, (entry) => {
+      const { local, ...rest } = entry;
+      return { ...rest, provider: migratedProvider(rest.provider), ...(local === true ? { local: true } : {}) };
+    }),
     github: each(blankGitHub, whole.github, (entry) => ({ ...entry, via: entry.via === "Cli" ? "Cli" : "OAuth" })),
     pairing: nothingPairedAnywhere,
     signing: "",
@@ -102,7 +107,7 @@ function filled(stored: unknown): unknown {
     contributor,
     boxes: each(blankBox, whole.boxes),
     boat: over(emptyDirectory.boat, whole.boat),
-    traces: each(blankTrace, whole.traces),
+    traces: each(blankTrace, whole.traces, (trace) => ({ ...trace, provider: migratedProvider(trace.provider) })),
     needs: [],
     kept: isLoose(whole.kept) ? whole.kept : {},
     logs: isLoose(whole.logs) ? whole.logs : {},
@@ -292,16 +297,27 @@ export function worldOver(storage: Storage): World {
     ...("traces" in loose ? {} : { traces: directory.get().contributor.traces }),
     ...("beat" in loose ? {} : { beat: Math.max(0, directory.get().contributor.at) }),
   });
+  const providerSeed = (loose: Loose): Loose => (loose.provider === "Gemini" ? { ...loose, provider: "Antigravity" } : loose);
+  const rosterFor = (provider: Provider): Cell<Roster.Machine> => {
+    if (provider === "Antigravity" && storage.getItem("roster/Antigravity") === null) {
+      const legacy = storage.getItem("roster/Gemini");
+      if (legacy !== null) {
+        trySet(storage, "roster/Antigravity", legacy);
+        storage.removeItem("roster/Gemini");
+      }
+    }
+    return cell(`roster/${provider}`, Roster, rosterSeed(provider));
+  };
   return {
     directory,
     github: cell("github", GitHub, githubSeed),
     boat: cell("boat", Boat),
     queue: cell("queue", Queue, queueSeed),
     slop: cell("slop", Slop),
-    roster: (provider) => cell(`roster/${provider}`, Roster, rosterSeed(provider)),
-    account: (id) => cell(`account/${id}`, Account),
+    roster: rosterFor,
+    account: (id) => cell(`account/${id}`, Account, providerSeed),
     box: (id) => cell(`box/${id}`, Box, boxSeed),
-    project: (id) => cell(`project/${id}`, Project),
+    project: (id) => cell(`project/${id}`, Project, providerSeed),
     pull: (project, number) => cell(`pull/${project}/${number}`, Pr),
     ci: (project, branch) => cell(`ci/${project}/${branch}`, Ci),
     item: (id) => cell(`item/${id}`, Item),

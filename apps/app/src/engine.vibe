@@ -55,14 +55,14 @@ export effect function told(title: string, body: string) {
   host.notify(title, body) catch () => undefined
 }
 
-export const clis = ["claude", "codex", "grok", "gemini", "gh", "git", "boat"] as const
+export const clis = ["claude", "codex", "grok", "agy", "gh", "git", "boat"] as const
 export type Cli = (typeof clis)[number]
 
 export const providerClis: Readonly<Record<Provider, readonly Cli[]>> = {
   Claude: ["claude"],
   ChatGPT: ["codex"],
   Grok: ["grok"],
-  Gemini: ["gemini"],
+  Antigravity: ["agy"],
 }
 export const githubClis: readonly Cli[] = ["gh", "git"]
 export const boatClis: readonly Cli[] = ["boat"]

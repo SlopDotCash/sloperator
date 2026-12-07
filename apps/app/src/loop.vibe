@@ -26,7 +26,7 @@ import { type Need, type Provider, nothingPairedAnywhere } from "./world.ts"
 export const paceSeconds = 5
 const accountsEvery = 12
 const tickLimit = Duration.minutes(5)
-const providers: readonly Provider[] = ["Claude", "ChatGPT", "Grok", "Gemini"]
+const providers: readonly Provider[] = ["Claude", "ChatGPT", "Grok", "Antigravity"]
 
 const whys: Record<Why, string> = {
   NoReason: "",

@@ -2,7 +2,7 @@
 
 A macOS menu-bar app that keeps AI coding work going on its own:
 
-- **Accounts**: manages three sections in one pane — **GitHub** accounts (signed in via the `app.slop.cash` OAuth callback or imported from `gh`; each followed repository keeps its account while new follows and contributor work use the active one), **LLM providers** (Claude, ChatGPT, Grok Build and Gemini subscriptions with each provider's usage windows and reset times, switching automatically when one runs out), and **boat.dev** (connection, machine sizes, and active boxes with idle stop and estimated compute cost) — along with inline CLI status checks and automatic Install buttons.
+- **Accounts**: manages three sections in one pane — **GitHub** accounts (signed in via the `app.slop.cash` OAuth callback or imported from `gh`; each followed repository keeps its account while new follows and contributor work use the active one), **LLM providers** (Claude, ChatGPT, Grok Build and Antigravity subscriptions with each provider's usage windows and reset times, one-click local account detection for Antigravity, Claude and Codex, and automatic switching when one runs out), and **boat.dev** (connection, machine sizes, and active boxes with idle stop and estimated compute cost) — along with inline CLI status checks and automatic Install buttons.
 - **Maintainer**: follows repositories and reviews, fixes, finishes and merges their pull requests and repairs failing CI, with a per-project agent, model, prompt, switches, live status and log.
 - **Contributor**: works on funded [slop.cash](https://slop.cash) projects, highest pool first, and controls trace storage (every agent run is kept cleaned on this Mac; contribution runs that open a single pull request are stored in slop.cash unless turned off, while maintainer runs stay on this Mac).
 
@@ -23,7 +23,7 @@ pnpm dev
 
 ## The Mac app
 
-Requires macOS 14.0 or later (Apple silicon or Intel). Building locally needs Rust (stable) and Xcode's command-line tools. The real host runs the allowlisted CLIs it finds on your login-shell PATH (`claude`, `codex`, `grok`, `gemini`, `gh`, `git`, `boat`); Accounts checks each provider's CLI automatically and offers an Install button when one is missing.
+Requires macOS 14.0 or later (Apple silicon or Intel). Building locally needs Rust (stable) and Xcode's command-line tools. The real host runs the allowlisted CLIs it finds on your login-shell PATH (`claude`, `codex`, `grok`, `agy`, `gh`, `git`, `boat`); Accounts checks each provider's CLI automatically and offers an Install button when one is missing.
 
 ```sh
 pnpm desktop:dev     # the app against the dev server

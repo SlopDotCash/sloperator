@@ -39,6 +39,7 @@ export interface SimSeat {
   runs: number;
   loginExpiresAt: string | null;
   overage: boolean;
+  noSession?: boolean;
   scopedLimit?: SimScopedLimit;
 }
 
@@ -49,6 +50,7 @@ export interface Arrival {
 
 export interface SimVendors {
   readonly seats: Map<string, SimSeat>;
+  readonly localSeats: Map<Provider, SimSeat>;
   readonly arriving: Record<Provider, Arrival[]>;
   readonly spends: Record<Provider, { session: number; long: number }>;
   readonly attempts: Attempt[];
@@ -75,7 +77,7 @@ const clis: Record<string, Vendor> = {
   claude: { provider: "Claude", home: "CLAUDE_CONFIG_DIR", sessionHours: 5, longDays: 7, defaultModel: "claude-sonnet-4-6", credential: ".credentials.json", signInPage: "https://claude.ai/oauth/authorize?code=true&client_id=sim" },
   codex: { provider: "ChatGPT", home: "CODEX_HOME", sessionHours: 5, longDays: 7, defaultModel: "gpt-5.4", credential: "auth.json", signInPage: "https://auth.openai.com/oauth/authorize?client_id=sim" },
   grok: { provider: "Grok", home: "GROK_HOME", sessionHours: 0, longDays: 7, defaultModel: "grok-code", credential: "auth.json", signInPage: "https://accounts.x.ai/oauth2/auth?client_id=sim" },
-  gemini: { provider: "Gemini", home: "GEMINI_CLI_HOME", sessionHours: 0, longDays: 1, defaultModel: "gemini-2.5-pro", credential: ".gemini/oauth_creds.json", signInPage: "https://accounts.google.com/o/oauth2/v2/auth?client_id=sim" },
+  agy: { provider: "Antigravity", home: "HOME", sessionHours: 5, longDays: 7, defaultModel: "gemini-4-neon-high", credential: ".gemini/antigravity-cli/session.json", signInPage: "https://accounts.google.com/o/oauth2/v2/auth?client_id=antigravity-sim" },
 };
 
 const hour = 3_600_000;
@@ -85,13 +87,18 @@ const pastedCode = "sim-code";
 export function simVendors(files?: Files): SimVendors {
   return {
     seats: new Map(),
+    localSeats: new Map<Provider, SimSeat>([
+      ["Antigravity", { provider: "Antigravity", email: "ada@google.example", plan: "AI Pro", signedIn: true, session: { used: 12, resets: 4 * hour }, long: { used: 35, resets: 5 * day }, runs: 0, loginExpiresAt: null, overage: false }],
+      ["Claude", { provider: "Claude", email: "ada@local.mac", plan: "max", signedIn: true, session: { used: 18, resets: 4 * hour }, long: { used: 22, resets: 6 * day }, runs: 0, loginExpiresAt: null, overage: false }],
+      ["ChatGPT", { provider: "ChatGPT", email: "ada@local.mac", plan: "pro", signedIn: true, session: { used: 0, resets: 0 }, long: { used: 7, resets: 6 * day }, runs: 0, loginExpiresAt: null, overage: false, noSession: true }],
+    ]),
     arriving: {
       Claude: [{ email: "ada@analytical.engine", plan: "max" }, { email: "ada@lovelace.dev", plan: "pro" }, { email: "team@analytical.engine", plan: "team" }],
       ChatGPT: [{ email: "ada@analytical.engine", plan: "plus" }, { email: "ada@lovelace.dev", plan: "pro" }],
       Grok: [{ email: "ada@analytical.engine", plan: "SuperGrok" }, { email: "ada@lovelace.dev", plan: "SuperGrok Heavy" }],
-      Gemini: [{ email: "ada@analytical.engine", plan: "AI Pro" }, { email: "ada@lovelace.dev", plan: "AI Ultra" }],
+      Antigravity: [{ email: "ada@analytical.engine", plan: "AI Pro" }, { email: "ada@lovelace.dev", plan: "AI Ultra" }],
     },
-    spends: { Claude: { session: 9, long: 2 }, ChatGPT: { session: 12, long: 3 }, Grok: { session: 0, long: 4 }, Gemini: { session: 0, long: 6 } },
+    spends: { Claude: { session: 9, long: 2 }, ChatGPT: { session: 12, long: 3 }, Grok: { session: 0, long: 4 }, Antigravity: { session: 8, long: 3 } },
     attempts: [],
     runs: [],
     missingModels: new Set(),
@@ -129,7 +136,7 @@ const wheres: Record<string, (args: readonly string[], command: string) => Where
   claude: claudeWhere,
   codex: (args, command) => (option(args, "-s") === "read-only" ? "Refused" : chained(command) ? "Mac" : placed(command)),
   grok: (args, command) => (args.includes("--always-approve") ? (chained(command) ? "Mac" : placed(command)) : "Refused"),
-  gemini: (args, command) => (option(args, "--approval-mode") === "yolo" ? (chained(command) ? "Mac" : placed(command)) : "Refused"),
+  agy: (args, command) => (args.includes("--dangerously-skip-permissions") ? (chained(command) ? "Mac" : placed(command)) : "Refused"),
 };
 
 function settled(seat: SimSeat, at: number): SimSeat {
@@ -160,7 +167,7 @@ function spend(vendors: SimVendors, vendor: Vendor, seat: SimSeat, at: number) {
   const cost = vendors.spends[vendor.provider];
   const longDays = vendor.provider === "Grok" && vendors.grokPeriod === "monthly" ? 30 : vendor.longDays;
   seat.runs += 1;
-  if (vendor.sessionHours > 0) {
+  if (vendor.sessionHours > 0 && !seat.noSession) {
     if (seat.session.resets === 0) seat.session.resets = at + vendor.sessionHours * hour;
     seat.session.used = Math.min(100, seat.session.used + cost.session);
   }
@@ -284,20 +291,37 @@ const streams: Record<string, (turn: Turn, flaky: boolean, mode: string) => { li
     ]);
     return { code: 0, lines: jsonLines([{ type: "init", timestamp: start, model: resolved }, ...tools, { type: "text", timestamp: end, text: reply }, { type: "done", timestamp: end }]) };
   },
-  gemini: ({ seat, model, cwd, reply, out, commands, at, missingModel }) => {
-    const resolved = model || clis.gemini.defaultModel;
-    if (!seat?.signedIn) return { code: 41, lines: jsonLines([{ type: "error", message: "Please sign in again." }]) };
+  agy: ({ seat, model, cwd, reply, out, commands, at, missingModel }) => {
+    const resolved = model || clis.agy.defaultModel;
+    const convId = `sim-agy-${seat?.runs ?? 0}`;
     const start = stamp(at - 1000);
     const end = stamp(at);
-    const init = { type: "init", timestamp: start, session_id: `sim-${seat.runs}`, model: resolved };
-    if (missingModel) return { code: 1, lines: jsonLines([init, { type: "error", message: `model_not_found: ${resolved}` }, { type: "result", status: "error" }]) };
-    if (out) return { code: 1, lines: jsonLines([init, { type: "error", message: "TerminalQuotaError: QUOTA_EXHAUSTED: You have exhausted your daily quota on this model." }, { type: "result", status: "error" }]) };
+    if (!seat?.signedIn) {
+      return { code: 1, lines: jsonLines([{ event: "result", result: { conversation_id: "", status: "ERROR", error: "authentication required: please sign in" } }]) };
+    }
+    const init = { event: "init", timestamp: start, conversation_id: convId, init: { cwd, model: resolved, tools: ["run_command", "write_to_file"], permission_mode: "always-proceed" } };
+    if (missingModel) {
+      return { code: 1, lines: jsonLines([init, { event: "result", result: { conversation_id: convId, status: "ERROR", error: `model_not_found: ${resolved}` } }]) };
+    }
+    if (out) {
+      const words = out === "session" ? "You have hit your 5-hour limit." : "You have hit your weekly limit.";
+      return { code: 1, lines: jsonLines([init, { event: "result", result: { conversation_id: convId, status: "ERROR", error: words } }]) };
+    }
     const actions: readonly AgentCommand[] = commands.length > 0 ? commands : cwd !== "" ? [{ command: "git status", where: "Mac" }] : [];
-    const tools = actions.flatMap(({ command, where }, index) => [
-      { type: "tool_use", timestamp: start, tool_id: `gemini-tool-${index}`, tool_name: "run_shell_command", parameters: { command } },
-      { type: "tool_result", timestamp: end, tool_id: `gemini-tool-${index}`, output: where === "Refused" ? "Permission denied" : "ok" },
-    ]);
-    return { code: 0, lines: jsonLines([init, ...tools, { type: "message", timestamp: end, role: "assistant", content: reply }, { type: "result", timestamp: end, status: "success" }]) };
+    const tools = actions.map(({ command, where }, index) => ({
+      event: "step_update",
+      timestamp: start,
+      step_update: { conversation_id: convId, step_index: index + 1, state: "DONE", step_type: "tool", tool_name: "run_command", tool_info: { input: { command }, output: where === "Refused" ? "Permission denied" : "ok" } },
+    }));
+    return {
+      code: 0,
+      lines: jsonLines([
+        init,
+        ...tools,
+        { event: "step_update", timestamp: end, step_update: { conversation_id: convId, step_index: actions.length + 1, state: "DONE", step_type: "agent_response", text_delta: reply } },
+        { event: "result", timestamp: end, result: { conversation_id: convId, status: "SUCCESS", response: reply, num_turns: 1 } },
+      ]),
+    };
   },
 };
 
@@ -324,12 +348,19 @@ function called(command: Command, answer: (method: string) => unknown, refusal: 
 const credentialOf = (vendor: Vendor, home: string) => `${home}/${vendor.credential}`;
 
 function seatAt(vendors: SimVendors, vendor: Vendor, home: string, files: Files): SimSeat | undefined {
+  if (home === "") return vendors.localSeats.get(vendor.provider);
   const seat = vendors.seats.get(home);
   if (seat && seat.signedIn && files.read(credentialOf(vendor, home)) === undefined) vendors.seats.delete(home);
   return vendors.seats.get(home);
 }
 
 function seated(vendors: SimVendors, vendor: Vendor, home: string, files: Files): Ran {
+  if (home === "") {
+    const existing = vendors.localSeats.get(vendor.provider);
+    if (existing) existing.signedIn = true;
+    else vendors.localSeats.set(vendor.provider, { provider: vendor.provider, email: "ada@local.mac", plan: "pro", signedIn: true, session: { used: 0, resets: 0 }, long: { used: 0, resets: 0 }, runs: 0, loginExpiresAt: null, overage: false });
+    return ran("Login successful\n");
+  }
   const held = vendors.seats.get(home);
   const taken = new Set([...vendors.seats.values()].filter((seat) => seat.provider === vendor.provider).map((seat) => seat.email));
   const arrival = held ?? vendors.arriving[vendor.provider].find((next) => !taken.has(next.email)) ?? { email: `ada+${taken.size + 1}@analytical.engine`, plan: "pro" };
@@ -337,7 +368,6 @@ function seated(vendors: SimVendors, vendor: Vendor, home: string, files: Files)
   else vendors.seats.set(home, { provider: vendor.provider, email: arrival.email, plan: arrival.plan, signedIn: true, session: { used: 0, resets: 0 }, long: { used: 0, resets: 0 }, runs: 0, loginExpiresAt: null, overage: false });
   files.write(credentialOf(vendor, home), JSON.stringify({ email: arrival.email }));
   if (vendor.provider === "Grok") files.write(credentialOf(vendor, home), JSON.stringify({ "https://auth.x.ai::sim": { email: arrival.email, expires_at: null } }));
-  if (vendor.provider === "Gemini") files.write(`${home}/.gemini/google_accounts.json`, JSON.stringify({ active: arrival.email, old: [] }));
   return ran("Login successful\n");
 }
 
@@ -345,9 +375,9 @@ function signIn(vendors: SimVendors, vendor: Vendor, home: string, heard: (line:
   const opened = [`Opening ${vendor.signInPage} in your browser`];
   if (vendors.refusing) return ran([...opened, "Sign-in was not finished"].map((line) => `${line}\n`).join(""), 1);
   for (const line of opened) heard(line);
-  if (vendor.provider === "Gemini") {
+  if (vendor.provider === "Antigravity") {
     seated(vendors, vendor, home, files);
-    return waits(["Waiting for authentication..."]);
+    return waits(["Waiting for Google sign-in..."]);
   }
   if (vendors.codes && vendor.provider === "Claude") {
     return waits(["Paste code here if prompted >"], {
@@ -362,10 +392,48 @@ function signIn(vendors: SimVendors, vendor: Vendor, home: string, heard: (line:
 }
 
 function promptOf(command: Command): string {
+  if (command.program === "agy" && command.input !== undefined && command.input !== "") {
+    const firstLine = command.input.split("\n").find((line) => line.trim() !== "") ?? "";
+    try {
+      const parsedInput: unknown = JSON.parse(firstLine);
+      if (typeof parsedInput === "object" && parsedInput !== null && "message" in parsedInput && typeof parsedInput.message === "object" && parsedInput.message !== null && "content" in parsedInput.message && typeof parsedInput.message.content === "string") {
+        return parsedInput.message.content;
+      }
+    } catch {
+      return command.input;
+    }
+  }
   if (command.program === "claude" || command.program === "codex") return command.input ?? "";
   if (command.input !== undefined && command.input !== "") return command.input;
   const flag = option(command.args, "-p");
   return flag.startsWith("-") ? "" : flag;
+}
+
+function agyUsagePayload(seat: SimSeat): string {
+  const buckets = [
+    {
+      id: "gemini-weekly",
+      name: "Weekly Limit Remaining",
+      window: "weekly",
+      remaining_fraction: Math.max(0, Math.min(1, (100 - seat.long.used) / 100)),
+      ...(seat.long.resets > 0 ? { reset_time: stamp(seat.long.resets) } : {}),
+    },
+    ...(seat.noSession
+      ? []
+      : [{
+          id: "gemini-5h",
+          name: "Five Hour Limit Remaining",
+          window: "5h",
+          remaining_fraction: Math.max(0, Math.min(1, (100 - seat.session.used) / 100)),
+          ...(seat.session.resets > 0 ? { reset_time: stamp(seat.session.resets) } : {}),
+        }]),
+  ];
+  return JSON.stringify({
+    conversation_id: "",
+    status: "SUCCESS",
+    response: "",
+    command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets }] } },
+  });
 }
 
 export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Part {
@@ -378,11 +446,15 @@ export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Par
       const found = seatAt(vendors, known, home, files);
       const seat = found ? settled(found, at) : undefined;
       const [first, second] = command.args;
-      const headless = command.program === "codex" ? first === "exec" : command.args.includes("-p");
+      const headless = command.program === "codex"
+        ? first === "exec" || (first === "-c" && command.args[2] === "exec")
+        : command.program === "agy"
+          ? command.args.includes("--input-format") || command.args.includes("-p")
+          : command.args.includes("-p");
       if (headless) {
         const prompt = promptOf(command);
         const cwd = command.cwd ?? "";
-        const model = option(command.args, command.program === "claude" ? "--model" : "-m");
+        const model = option(command.args, command.program === "claude" || command.program === "agy" ? "--model" : "-m");
         const missingModel = model !== "" && vendors.missingModels.has(model);
         const out = seat ? spentWindow(seat) : undefined;
         if (seat?.signedIn && !out && !missingModel) spend(vendors, known, seat, at);
@@ -391,29 +463,36 @@ export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Par
         const commands = tried.map((line) => ({ command: line, where: wheres[command.program]?.(command.args, line) ?? "Refused" }));
         vendors.runs.push({ program: command.program, args: command.args, cwd, commands });
         const reply = scripts.map((script) => script(prompt, cwd, at)).find((answer) => answer !== undefined) ?? "Done.";
-        if (working && seat) {
+        if (working && seat && home !== "") {
           if (command.program === "claude") writeClaudeSession(files, home, cwd, `sim-${seat.runs}`, prompt, reply, commands, at);
           if (command.program === "codex") writeCodexSession(files, home, cwd, `sim-${seat.runs}`, model || clis.codex.defaultModel, prompt, reply, commands, at);
         }
         const stream = streams[command.program]?.({ seat, model, cwd, prompt, reply, out, commands, at, missingModel }, vendors.flaky, option(command.args, "--permission-mode"));
         return stream ? told(stream.lines, heard, stream.code) : undefined;
       }
-      if (first === "login" && second === "status") return seat?.signedIn ? ran("", 0, "Logged in using ChatGPT\n") : ran("", 1, "Not logged in\n");
-      if ((first === "auth" && second === "login") || first === "login" || (command.program === "gemini" && command.args.length === 0)) return command.tty ? signIn(vendors, known, home, heard, files) : ran("", 1, "Error: not a terminal");
+      if (command.program === "agy" && first === "usage") {
+        if (!seat?.signedIn) return ran("", 1, "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n");
+        return ran(`${agyUsagePayload(seat)}\n`);
+      }
+      const isCodexLoginStatus = (first === "login" && second === "status") || (first === "-c" && command.args[2] === "login" && command.args[3] === "status");
+      if (isCodexLoginStatus) return seat?.signedIn ? ran("", 0, "Logged in using ChatGPT\n") : ran("", 1, "Not logged in\n");
+      if ((first === "auth" && second === "login") || first === "login" || (command.program === "agy" && command.args.length === 0)) return command.tty ? signIn(vendors, known, home, heard, files) : ran("", 1, "Error: not a terminal");
       if ((first === "auth" && second === "logout") || first === "logout") {
         if (seat) seat.signedIn = false;
-        files.remove(credentialOf(known, home));
-        if (known.provider === "Gemini") files.remove(`${home}/.gemini/google_accounts.json`);
+        if (home !== "") files.remove(credentialOf(known, home));
         return ran();
       }
       if (first === "auth" && second === "status") return ran(JSON.stringify(seat?.signedIn ? { loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", email: seat.email, subscriptionType: seat.plan, loginExpiresAt: seat.loginExpiresAt } : { loggedIn: false, authMethod: "none", apiProvider: "firstParty" }), seat?.signedIn ? 0 : 1);
-      if (first === "app-server") {
+      if (first === "app-server" || (first === "-c" && command.args[2] === "app-server")) {
         return called(command, (method) => {
           if (method === "initialize") return { userAgent: "codex-sim", codexHome: home, platformFamily: "unix", platformOs: "macos" };
           if (method === "account/read") return { account: seat?.signedIn ? { type: "chatgpt", email: seat.email, planType: seat.plan } : null, requiresOpenaiAuth: true, workspaceRouting: null };
           if (!seat?.signedIn) return undefined;
           if (method === "account/rateLimits/read") {
-            const snapshot = { limitId: "codex", limitName: null, normalModelSlug: null, primary: { usedPercent: seat.session.used, windowDurationMins: known.sessionHours * 60, resetsAt: inSeconds(seat.session.resets) }, secondary: { usedPercent: seat.long.used, windowDurationMins: known.longDays * 1440, resetsAt: inSeconds(seat.long.resets) }, credits: null, individualLimit: null, spendControlReached: false, planType: seat.plan, rateLimitReachedType: null };
+            const weekly = { usedPercent: seat.long.used, windowDurationMins: known.longDays * 1440, resetsAt: inSeconds(seat.long.resets) };
+            const snapshot = seat.noSession
+              ? { limitId: "codex", limitName: null, normalModelSlug: null, primary: weekly, secondary: null, credits: null, individualLimit: null, spendControlReached: false, planType: seat.plan, rateLimitReachedType: null }
+              : { limitId: "codex", limitName: null, normalModelSlug: null, primary: { usedPercent: seat.session.used, windowDurationMins: known.sessionHours * 60, resetsAt: inSeconds(seat.session.resets) }, secondary: weekly, credits: null, individualLimit: null, spendControlReached: false, planType: seat.plan, rateLimitReachedType: null };
             return { ordinaryUsageAllowed: spentWindow(seat) === undefined, rateLimits: snapshot, rateLimitsByLimitId: { codex: snapshot }, rateLimitResetCredits: null, accountId: null, rateLimitUpsell: null };
           }
           return undefined;
@@ -452,9 +531,8 @@ export function revoke(vendors: SimVendors, id: string, files: Files | undefined
   const [home, seat] = found;
   seat.signedIn = false;
   const vendor = vendorFor(seat.provider);
-  if (files && vendor && (seat.provider === "Grok" || seat.provider === "Gemini")) {
+  if (files && vendor && (seat.provider === "Grok" || seat.provider === "Antigravity")) {
     files.remove(credentialOf(vendor, home));
-    if (seat.provider === "Gemini") files.remove(`${home}/.gemini/google_accounts.json`);
   }
 }
 

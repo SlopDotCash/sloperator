@@ -38,7 +38,7 @@ const agrees = extract(({ window }) => {
   const queue = read("queue") as QueueKept | null;
   return {
     github: matches(github, (directory?.github ?? []).map((entry) => entry.handle), github?.handles),
-    accounts: ["Claude", "ChatGPT", "Grok", "Gemini"].every((provider) => {
+    accounts: ["Claude", "ChatGPT", "Grok", "Antigravity"].every((provider) => {
       const roster = read(`roster/${provider}`) as Kept | null;
       return matches(roster, (directory?.accounts ?? []).filter((entry) => entry.provider === provider).map((entry) => entry.id), roster?.members);
     }),

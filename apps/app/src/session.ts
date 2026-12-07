@@ -714,6 +714,19 @@ function streamLog(lines: readonly string[]): string[] {
       out.push({ t, kind: "tool_call", tool: r.tool_name, args: r.parameters });
     } else if (r.type === "tool_result") {
       out.push({ t, kind: "tool_result", tool: typeof r.tool_id === "string" ? tools.get(r.tool_id) : undefined, text: typeof r.output === "string" ? r.output : "" });
+    } else if (r.event === "step_update" && isRecord(r.step_update)) {
+      const step = r.step_update;
+      const stepType = step.step_type;
+      if (stepType === "agent_response" && typeof step.text_delta === "string") {
+        if (last?.kind === "assistant" && last.delta === true) last.text = `${String(last.text)}${step.text_delta}`;
+        else out.push({ t, kind: "assistant", text: step.text_delta, delta: true });
+      } else if (stepType === "tool" && typeof step.tool_name === "string") {
+        const info = isRecord(step.tool_info) ? step.tool_info : undefined;
+        out.push({ t, kind: "tool_call", tool: step.tool_name, args: info?.arguments ?? info?.input ?? info });
+        if (typeof info?.output === "string" || typeof info?.result === "string") {
+          out.push({ t, kind: "tool_result", tool: step.tool_name, text: typeof info.output === "string" ? info.output : String(info.result) });
+        }
+      }
     } else if (r.type === "item.completed" && isRecord(r.item)) {
       const item = r.item;
       if (item.type === "agent_message" && typeof item.text === "string") out.push({ t, kind: "assistant", text: item.text });

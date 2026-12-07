@@ -3,54 +3,54 @@
   "specs": {
     "spec/app/accounts/index.md": {
       "@document": [
-        "5219627905f5"
+        "4cb8213ba1eb"
       ],
       "## Story: See what is left on each account": [
         "afe9dec7404d"
       ],
       "Story: See what is left on each account / An account is one provider's sign-in with its five-hour and long windows": [
         "077398c3acae",
-        "58a10660d94d"
+        "9a2ebcd8f300"
       ],
-      "Story: See what is left on each account / Only Claude and ChatGPT have a five-hour window": [
-        "0168c7beec81",
-        "68ad5aaa6182",
-        "c91c05d4dfed"
+      "Story: See what is left on each account / Claude, ChatGPT and Antigravity have a five-hour window": [
+        "908b33b873d9",
+        "c815b2e26dfb",
+        "d8213b8fd5eb"
       ],
       "Story: See what is left on each account / Signing in starts an account with nothing known about its usage": [
         "186f80a4aff2",
         "a2ff8a238b02",
-        "c91c05d4dfed"
+        "d8213b8fd5eb"
       ],
       "Story: See what is left on each account / An account has run out when either window is full": [
         "277ba10f15e2",
         "10a3bad95f3d",
-        "c91c05d4dfed"
+        "d8213b8fd5eb"
       ],
       "Story: See what is left on each account / Reading usage replaces what is shown, and says so when the account runs out or comes back": [
         "e3b0c44298fc",
         "03426392da6c",
-        "cac93ac1a2e1"
+        "0c5188ff1233"
       ],
       "Story: See what is left on each account / A window that passed its reset is empty again": [
         "14429c1e680a",
         "4550f81809a1",
-        "10215e8ad5d8"
+        "f4cd02f898e9"
       ],
       "Story: See what is left on each account / Usage is a percent or unknown, and nothing is shown for an account that is not signed in": [
         "e3b0c44298fc",
         "da13f89c4673",
-        "10215e8ad5d8"
+        "f4cd02f898e9"
       ],
       "Story: See what is left on each account / Running out is said once, when it happens": [
         "e3b0c44298fc",
         "03d105f41871",
-        "a223f719aac6"
+        "273ce1d93f63"
       ],
       "Story: See what is left on each account / An account can run out and come back": [
         "e3b0c44298fc",
         "41e744758cde",
-        "a223f719aac6"
+        "273ce1d93f63"
       ],
       "## Story: Stay signed in": [
         "b1fa3b4e6f8d"
@@ -58,17 +58,17 @@
       "Story: Stay signed in / A sign-in is renewed ahead of its expiry, and renewing changes nothing else": [
         "e844fd657682",
         "b6f20cd16e4c",
-        "c91c05d4dfed"
+        "d8213b8fd5eb"
       ],
       "Story: Stay signed in / A sign-in the provider no longer renews has lapsed, and the person is asked to sign in again": [
         "5eab39d7d66e",
         "7fc47db623eb",
-        "c91c05d4dfed"
+        "d8213b8fd5eb"
       ],
       "Story: Stay signed in / Removing an account forgets its usage": [
         "e3b0c44298fc",
         "852076212c01",
-        "c91c05d4dfed"
+        "d8213b8fd5eb"
       ]
     },
     "spec/app/accounts/roster.md": {
@@ -449,32 +449,32 @@
       "Story: Follow a repository I maintain / A project is its settings and what its loop is doing": [
         "c8143c232cd0",
         "9b14c49af70b",
-        "8f7f1bbcc128"
+        "d08073b5fd58"
       ],
       "Story: Follow a repository I maintain / The person chooses the subscription and the model for each project": [
         "635412b2d58b",
         "84a037f430fd",
-        "adf66ee198f6"
+        "d8d790531032"
       ],
       "Story: Follow a repository I maintain / The person's own instructions for the project are added after the repository's": [
         "e3b0c44298fc",
         "1001092d2289",
-        "adf66ee198f6"
+        "d8d790531032"
       ],
       "Story: Follow a repository I maintain / The person chooses whether a merge waits for CI, and whether work runs in a container": [
         "3a401711d2fd",
         "b2f854530958",
-        "adf66ee198f6"
+        "d8d790531032"
       ],
       "Story: Follow a repository I maintain / The person chooses whether CI is watched and fixed, and on which branches": [
         "e3b0c44298fc",
         "d087e153960a",
-        "adf66ee198f6"
+        "d8d790531032"
       ],
       "Story: Follow a repository I maintain / Unfollowing stops the project and forgets nothing on GitHub": [
         "cb47522b4935",
         "1e4749bffb28",
-        "adf66ee198f6"
+        "d8d790531032"
       ],
       "## Story: See that it is running": [
         "624c0e9f4700"
@@ -482,27 +482,27 @@
       "Story: See that it is running / A project runs only once it is followed and has a model, and the person can stop it": [
         "e3b0c44298fc",
         "3f323576940b",
-        "adf66ee198f6"
+        "d8d790531032"
       ],
       "Story: See that it is running / It watches until there is something to do, works on one thing, then watches again": [
         "e3b0c44298fc",
         "fadd5d3c4f36",
-        "adf66ee198f6"
+        "d8d790531032"
       ],
       "Story: See that it is running / When it cannot work it is held, and says why": [
         "ab91de0deb49",
         "7e348dc7d22d",
-        "adf66ee198f6"
+        "d8d790531032"
       ],
       "Story: See that it is running / The loop marks each pass, and a project whose loop went quiet is shown as stalled, never as running": [
         "7067d5306f40",
         "5e19d1d49c39",
-        "a193b9ca0ab5"
+        "cb6e67146683"
       ],
       "Story: See that it is running / A project can be working, and can be held for usage": [
         "e3b0c44298fc",
         "65374707da57",
-        "adf66ee198f6"
+        "d8d790531032"
       ]
     },
     "spec/app/maintainer/pr.md": {

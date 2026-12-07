@@ -9,7 +9,7 @@ disagree, the spec is right and this document is wrong.
 
 One person who:
 
-- pays for more than one coding subscription (Claude, ChatGPT, Grok Build, Gemini), often several accounts of the same one, and runs agents on them most of the day;
+- pays for more than one coding subscription (Claude, ChatGPT, Grok Build, Antigravity), often several accounts of the same one, and runs agents on them most of the day;
 - maintains repositories on GitHub, under more than one GitHub account (personal and work), and has a queue of pull requests they do not get to;
 - wants their idle subscription allowance to earn something by contributing to funded slop.cash projects;
 - works on a Mac that slows down when several agents build and test at once.
@@ -44,7 +44,7 @@ no server of Sloperator's own.
 |---|---|---|
 | "Trace contributors earn a share of any data sales." | slop.cash retired trace data sales on 30 Nov 2026. Under its trace contract v4 no trace is exported or sold. A qualifying trace instead doubles the author's Points for the pull request it belongs to. | Contributor's trace option label says "doubles the Points of its pull request" and says nothing about sales. |
 | Traces are stored in slop.cash by default, for everything. | slop.cash accepts a trace only for a contributor run that opened exactly one pull request. It has no trace path for maintainer work. | A single trace storage option lives on Contributor and is on by default. A maintainer run's trace, and a contribution that opened no pull request, stay on the Mac, cleaned and ready. |
-| Usage is "5-hour and weekly" for every provider. | Only Claude and ChatGPT have a five-hour window, and some of their plans have none. Grok Build has one pool per week or month. Gemini counts requests by the day. | Each account shows the windows its provider has, the long one named by its length: Weekly, Daily or Monthly. |
+| Usage is "5-hour and weekly" for every provider. | Claude, ChatGPT and Antigravity have a five-hour and weekly window, though some plans (such as ChatGPT Pro or Antigravity Free/Plus) have no five-hour limit. Grok Build has one pool per week or month. | Each account shows the windows its provider reports, hiding the five-hour bar when a plan has none, and naming the long window by its length: Weekly, Daily or Monthly. |
 | Automatic switching between accounts. | No vendor permits rotating accounts to outrun limits in writing, and OpenAI's terms (rate-limit circumvention) and Anthropic's usage policy (multiple accounts bypassing guardrails) speak against it ([research, risks](./research.md#11-risks-and-terms-of-service)). VibeCloud (hosted multi-tenant cloud) disables silent rotation for this reason; Sloperator runs locally on one person's own Mac with their own subscriptions. | It is built as asked and on by default on this Mac; every switch is shown, logged and notified, and can be turned off per provider. The owner accepts the account-suspension risk. |
 | slop.cash sign-in happens once. | What slop.cash grants lasts ten minutes, with no renewal. | Sloperator asks again when it next has something to store, and the person approves each time. |
 
@@ -54,7 +54,7 @@ A Tauri 2 app for macOS 14.0 or later (universal Apple silicon and Intel).
 The engine (VibeLang on Effect) runs inside the app's webview together with the
 React UI; there is no Electron and no Node process. The Rust side is a thin
 host exposing 17 scoped IPC commands across its boundaries: running allowlisted
-CLIs (`claude`, `codex`, `grok`, `gemini`, `gh`, `git`, `boat`) with a given
+CLIs (`claude`, `codex`, `grok`, `agy`, `gh`, `git`, `boat`) with a given
 environment, PTY support and streamed output; running hardcoded macOS install
 recipes for those same 7 CLIs on demand (`host_install`); making allowlisted
 HTTPS requests (including `app.slop.cash`'s GitHub OAuth callback Worker)
@@ -88,7 +88,7 @@ the menu bar; the loops go on.
 
 | Sidebar item | What it shows |
 |---|---|
-| **Accounts** | Split directly into three inline sections (no "Add account" modal): **GitHub** (accounts held, active mark, lapsed warnings, sign-in via `app.slop.cash` OAuth callback or `gh` import, make active, remove, and inline `gh`/`git` CLI status with one-click install), **LLM providers** (Claude, ChatGPT, Grok Build, Gemini — each with inline CLI status/auto-install, inline add/sign-in, automatic switching toggle, five-hour and long-window usage bars with reset times, expiry, make active, sign in again, remove), and **boat.dev** (connection status, connect/cancel/sign out, inline `boat` CLI status/auto-install, plan machine sizes/prices, and active boxes with phase, idle time, up time, estimated cost, and stop). |
+| **Accounts** | Split directly into three inline sections (no "Add account" modal): **GitHub** (accounts held, active mark, lapsed warnings, sign-in via `app.slop.cash` OAuth callback or `gh` import, make active, remove, and inline `gh`/`git` CLI status with one-click install), **LLM providers** (Claude, ChatGPT, Grok Build, Antigravity — each with inline CLI status/auto-install, one-click use of an existing local CLI sign-in on this Mac, inline add/sign-in, automatic switching toggle, five-hour and long-window usage bars with reset times, expiry, make active, sign in again, remove), and **boat.dev** (connection status, connect/cancel/sign out, inline `boat` CLI status/auto-install, plan machine sizes/prices, and active boxes with phase, idle time, up time, estimated cost, and stop). |
 | **Maintainer** | The followed repositories with state and counts (open, approved, waiting for the person). Follow a repository. Selecting one opens its project detail. |
 | **Contributor** | The on/off switch; the funded projects in pool order with each one's pool, and whether it has work left or is worked dry; the project in hand; its inventory of work items by kind and stage; contributor settings including the single consolidated option to store contribution traces in slop.cash; a compact recent traces list (open cleaned file, withhold, share again, discard from Mac); and an inline slop.cash approval prompt shown only when traces wait to be uploaded. |
 
@@ -116,7 +116,7 @@ Every loop shows that it is running.
 ## First run
 
 1. The person opens Sloperator. The main window opens on **Accounts**, showing three clear sections: **GitHub**, **LLM providers**, and **boat.dev** (optional).
-2. Each section automatically checks its required CLI(s) (`gh`/`git`, `claude`/`codex`/`grok`/`gemini`, `boat`). When a CLI is missing, an **Install** button appears right next to the provider/section; clicking it runs the installation automatically, streams status live, and reports the result and installed path.
+2. Each section automatically checks its required CLI(s) (`gh`/`git`, `claude`/`codex`/`grok`/`agy`, `boat`). When a CLI is missing, an **Install** button appears right next to the provider/section; clicking it runs the installation automatically, streams status live, and reports the result and installed path.
 3. Once a GitHub account and an LLM provider account are added, the person switches to **Maintainer** to follow a repository or **Contributor** to turn contributing on. Nothing runs until a project is started or the contributor is turned on.
 
 ## Accounts
@@ -125,17 +125,19 @@ Spec: [account](../app/accounts/index.md), [roster](../app/accounts/roster.md).
 
 ### What the person can do
 
-Hold any number of Claude, ChatGPT, Grok Build and Gemini accounts; see each
+Hold any number of Claude, ChatGPT, Grok Build and Antigravity accounts; see each
 one's usage and when it resets; choose which account of a provider is active;
 be told when the active one runs out; and let work move to another account by
 itself.
 
 ### What an account is
 
-One provider's sign-in, held in a directory of its own
-(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME` or `GEMINI_CLI_HOME`), so
-several accounts of one provider are signed in at once and none of them
-touches the person's own `~/.claude`, `~/.codex`, `~/.grok` or `~/.gemini`.
+One provider's sign-in, either using the person's existing local CLI profile
+on this Mac in place (without copying credentials or deleting their home directory on removal)
+or held in a directory of its own
+(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME` or `HOME` for `agy`), so
+several accounts of one provider are signed in at once and isolated accounts never
+touch the person's own `~/.claude`, `~/.codex`, `~/.grok` or `~/.gemini`.
 Sloperator names an account by an identifier it gave it when it was added,
 never by its email address. Its record holds the provider, whether it is
 signed in, the two usage windows and their resets, the long window's length
@@ -146,7 +148,7 @@ in days, and when the sign-in lapses. It never holds the token.
 | Claude | yes (none on plans without one) | Weekly |
 | ChatGPT | yes (none on plans without one) | Weekly |
 | Grok Build | none | Weekly or Monthly, as it bills |
-| Gemini | none | Daily (note: Google announced replacing Gemini CLI with Antigravity CLI `agy` and ending consumer access in June 2026; Google has also suspended subscribers for third-party OAuth use — the add-account flow warns of this risk) |
+| Antigravity | yes (none on plans without one; reported by `agy usage --json`) | Weekly (uses Google account via the unmodified Antigravity CLI `agy`) |
 
 Usage is a whole percent of a window as the provider reports it, or unknown.
 
@@ -163,7 +165,7 @@ Usage is a whole percent of a window as the provider reports it, or unknown.
 
 **See usage.**
 
-1. Accounts and the menu-bar popover show, per account, the five-hour bar (Claude and ChatGPT only) and the long-window bar, each with percent used and time until reset.
+1. Accounts and the menu-bar popover show, per account, the five-hour bar (for Claude, ChatGPT and Antigravity when the plan has one) and the long-window bar, each with percent used and time until reset.
 2. Sloperator reads usage from what the provider's CLI reports, and replaces what is shown with each reading.
 3. When the clock passes a used window's reset, that window shows empty at once, without waiting for the next reading.
 4. An account whose either window is full has **run out**. An account that is signed in with neither window full has **room**; unknown usage counts as room, since the provider is the one that refuses.

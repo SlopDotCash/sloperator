@@ -88,10 +88,10 @@ effect function sessionOf(run: Run) {
   const lines = try sync(() => linesOf(run.transcript))
   const entry = (try listed()).accounts.find((each) => each.id === run.account)
   const provider = entry?.provider ?? run.provider ?? ""
-  const id = try sync(() => sessionIdIn(lines, provider === "ChatGPT" ? "thread_id" : "session_id"))
+  const id = try sync(() => sessionIdIn(lines, provider === "ChatGPT" ? "thread_id" : provider === "Antigravity" ? "conversation_id" : "session_id"))
   let file = ""
-  if (entry && id !== "" && provider === "Claude") file = try claudeFile(homeOf(host.support, entry), id)
-  if (entry && id !== "" && provider === "ChatGPT") file = try codexSession(homeOf(host.support, entry), id)
+  if (entry && !entry.local && id !== "" && provider === "Claude") file = try claudeFile(homeOf(host.support, entry), id)
+  if (entry && !entry.local && id !== "" && provider === "ChatGPT") file = try codexSession(homeOf(host.support, entry), id)
   return try sync(() => sessionFrom(provider, lines, linesOf(file)))
 }
 

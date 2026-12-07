@@ -2,6 +2,7 @@ import { Cause, type Effect, Exit, type Fiber, type ManagedRuntime, Option } fro
 import { createContext, use, useRef, useState, useSyncExternalStore } from "react";
 import { type Hold as ContributorHold, type Queue, shown as shownQueue } from "../../gen/app__contributor.ts";
 import { type Hold as MaintainerHold, type Project, shown as shownProject } from "../../gen/app__maintainer.ts";
+import * as Accounts from "../accounts.vibe";
 import { type Cli, type InstallResult, type Installed, type World as WorldService, checkCli, clis, installCli, installed } from "../engine.vibe";
 import * as GitHub from "../github.vibe";
 import type { Host } from "../host.vibe";
@@ -128,14 +129,14 @@ export const providerNames: Record<Provider, string> = {
   Claude: "Claude",
   ChatGPT: "ChatGPT",
   Grok: "Grok Build",
-  Gemini: "Gemini",
+  Antigravity: "Antigravity",
 };
 
 export const installs: Record<Cli, string> = {
   claude: "npm install -g @anthropic-ai/claude-code",
   codex: "npm install -g @openai/codex",
   grok: "curl -fsSL https://x.ai/cli/install.sh | bash",
-  gemini: "npm install -g @google/gemini-cli",
+  agy: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
   gh: "brew install gh",
   git: "xcode-select --install",
   boat: "curl -fsSL https://boat.dev/install | sh",
@@ -440,4 +441,63 @@ export function useLocalGitHub(): LocalGitHub {
   const store = localGitHubStoreFor(engine);
   const { handles, checking } = useSyncExternalStore(store.subscribe, store.snapshot);
   return { handles, checking, refresh: store.refresh };
+}
+
+export interface LocalAccounts {
+  readonly accounts: readonly Accounts.LocalAccount[];
+  readonly checking: boolean;
+  refresh(this: void): Promise<readonly Accounts.LocalAccount[]>;
+}
+
+interface LocalAccountsStore {
+  subscribe(this: void, listener: () => void): () => void;
+  snapshot(this: void): { readonly accounts: readonly Accounts.LocalAccount[]; readonly checking: boolean };
+  refresh(this: void): Promise<readonly Accounts.LocalAccount[]>;
+}
+
+const localAccountsStores = new WeakMap<Sloperator["engine"], LocalAccountsStore>();
+
+function localAccountsStoreFor(engine: Sloperator["engine"]): LocalAccountsStore {
+  const existing = localAccountsStores.get(engine);
+  if (existing) return existing;
+  let current: { readonly accounts: readonly Accounts.LocalAccount[]; readonly checking: boolean } = { accounts: [], checking: false };
+  let loaded = false;
+  const listeners = new Set<() => void>();
+
+  const emit = () => {
+    for (const listener of listeners) listener();
+  };
+
+  const refresh = async (): Promise<readonly Accounts.LocalAccount[]> => {
+    current = { ...current, checking: true };
+    emit();
+    const fiber = engine.runFork(Accounts.onThisMac());
+    const exit = await new Promise<Exit.Exit<Accounts.LocalAccount[], unknown>>((done) => { fiber.addObserver(done); });
+    const accounts = Exit.isSuccess(exit) ? exit.value : [];
+    current = { accounts, checking: false };
+    emit();
+    return accounts;
+  };
+
+  const store: LocalAccountsStore = {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      if (!loaded) {
+        loaded = true;
+        void refresh();
+      }
+      return () => { listeners.delete(listener); };
+    },
+    snapshot: () => current,
+    refresh,
+  };
+  localAccountsStores.set(engine, store);
+  return store;
+}
+
+export function useLocalAccounts(): LocalAccounts {
+  const { engine } = useSloperator();
+  const store = localAccountsStoreFor(engine);
+  const { accounts, checking } = useSyncExternalStore(store.subscribe, store.snapshot);
+  return { accounts, checking, refresh: store.refresh };
 }

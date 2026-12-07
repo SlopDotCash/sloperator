@@ -1,17 +1,18 @@
 # Subscription accounts
 
 One coding subscription the person signed in to on this Mac: a Claude, ChatGPT,
-Grok Build or Gemini plan. Sloperator holds as many of each as the person adds;
+Grok Build or Antigravity (Google account) plan. Sloperator holds as many of each as the person adds,
+either in isolated CLI directories or using the person's existing local CLI profile on this Mac;
 this is the record of one. Which of a provider's accounts new work uses, and
 what happens when that one runs out, is the [roster](./roster.md).
 
 The sign-in itself is the provider's own, and its tokens stay in the provider's
-own store (macOS Keychain for Claude and Codex, and mode-0600 files inside the
-account's mode-0700 directory for Grok Build and Gemini): the record holds when
+own store (macOS Keychain for Claude, Codex and Antigravity, and mode-0600 files inside the
+account's mode-0700 directory for Grok Build): the record holds when
 the sign-in lapses, never the token. Usage is a
 whole percent of a window, as the provider reports it, and times are whole
-seconds since 1970. Every provider has a long window: a week for Claude and
-ChatGPT, the week or month Grok Build bills by, and a day for Gemini. The
+seconds since 1970. Every provider has a long window: a week for Claude,
+ChatGPT and Antigravity, and the week or month Grok Build bills by. The
 record keeps its length in days, and the screen names it by that length
 ("Weekly", "Daily", "Monthly"). Why: [PRD, Accounts](../../product/prd.md#accounts).
 
@@ -27,7 +28,7 @@ A window the provider does not report, or has not reported yet, is unknown:
 the screen shows a dash for it, never zero.
 
 ```quint
-type Provider = Claude | ChatGPT | Grok | Gemini
+type Provider = Claude | ChatGPT | Grok | Antigravity
 type Login = SignedOut | SignedIn | Lapsed
 type Said = RanOut | CameBack | SignInAgain
 type Account = { provider: Provider, login: Login, session: int, sessionReset: int, long: int, longReset: int,
@@ -49,13 +50,13 @@ pure val atValues = Set(10, 60, 100)
 pure val expiresValues = Set(20, 70)
 ```
 
-### Only Claude and ChatGPT have a five-hour window
+### Claude, ChatGPT and Antigravity have a five-hour window
 
-Grok Build has one pool for its billing period, and Gemini counts requests
-by the day. A Claude or ChatGPT plan without a five-hour limit reports none.
+Grok Build has one pool for its billing period. A Claude, ChatGPT or Antigravity
+plan without a five-hour limit reports none.
 
 ```quint
-pure def hasSession(p: Provider): bool = p == Claude or p == ChatGPT
+pure def hasSession(p: Provider): bool = p == Claude or p == ChatGPT or p == Antigravity
 ```
 
 ### Signing in starts an account with nothing known about its usage

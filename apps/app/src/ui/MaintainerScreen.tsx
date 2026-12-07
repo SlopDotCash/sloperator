@@ -70,7 +70,7 @@ const models: Record<Provider, readonly string[]> = {
   Claude: ["opus", "sonnet", "haiku", "fable", "opus[1m]", "sonnet[1m]"],
   ChatGPT: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-5.4", "gpt-5.3-codex"],
   Grok: ["grok-4.7", "grok-code"],
-  Gemini: ["pro", "flash"],
+  Antigravity: ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high", "gemini-4-neon-medium"],
 };
 const customModelValue = "__custom__";
 

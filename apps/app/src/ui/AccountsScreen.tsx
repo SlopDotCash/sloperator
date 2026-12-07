@@ -17,7 +17,7 @@ import { type Cli, type InstallResult, githubClis, opened } from "../engine.vibe
 import * as GitHub from "../github.vibe";
 import type { AccountEntry, BoxEntry, Provider } from "../world.ts";
 import { Dot, Failed, Meter, Out, Row, Screen, type Tone } from "./bits.tsx";
-import { type Acting, type CliTools, dollars, lasting, longNamed, providerNames, resetting, useAct, useCliTools, useDirectory, useLocalGitHub, useSloperator } from "./here.ts";
+import { type Acting, type CliTools, type LocalAccounts, dollars, lasting, longNamed, providerNames, resetting, useAct, useCliTools, useDirectory, useLocalAccounts, useLocalGitHub, useSloperator } from "./here.ts";
 
 const dayOf = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 const sizes: readonly Size[] = ["Small", "Standard", "Large", "XLarge"];
@@ -312,19 +312,22 @@ function AccountRow({ entry, provider, at, acting, signingIn, onAgain, onRemove 
   if (!state || !roster.state) return null;
   const { tone, label } = standing(state, roster.state.active === entry.id);
   const meta = [entry.plan, entry.ends > 0 ? `ends ${dayOf(entry.ends)}` : ""].filter((part) => part !== "").join(" · ");
+  const showSession = hasSession(provider) && (state.session >= 0 || (state.long < 0 && provider !== "ChatGPT"));
+  const claudePending = provider === "Claude" && state.session < 0 && state.long < 0;
   return (
     <Row className="items-start px-4 py-3.5 transition-colors duration-fast ease-standard hover:bg-surface-raised/40">
       <span className="flex h-5 items-center"><Dot tone={tone} label={label} /></span>
       <div className="flex w-44 shrink-0 flex-col gap-1">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className="truncate text-sm font-medium text-foreground">{entry.label}</span>
           <span className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
+          {entry.local && <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 font-mono text-xs", badgeTone.Idle)}>Local</span>}
         </div>
         {meta !== "" && <span className="truncate font-mono text-xs text-muted-foreground tabular-nums">{meta}</span>}
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-1.5 pt-0.5 font-mono tabular-nums">
-        {hasSession(provider) && <Meter label="5-hour" used={state.session}>{resetting(state.session, state.sessionReset, at)}</Meter>}
-        <Meter label={longNamed(state.long < 0 ? Accounts.vendors[provider].longDays : state.longDays)} used={state.long}>{resetting(state.long, state.longReset, at)}</Meter>
+        {showSession && <Meter label="5-hour" used={state.session}>{claudePending ? "reads on first run" : resetting(state.session, state.sessionReset, at)}</Meter>}
+        <Meter label={longNamed(state.long < 0 ? Accounts.vendors[provider].longDays : state.longDays)} used={state.long}>{claudePending ? "reads on first run" : resetting(state.long, state.longReset, at)}</Meter>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         {state.login === "Lapsed" && <Button size="sm" disabled={acting.busy || signingIn} onClick={() => onAgain(entry)}>Sign in again</Button>}
@@ -370,11 +373,13 @@ function ProviderCard({
   entries,
   at,
   tools,
+  localAccounts,
   acting,
   signing,
   signingProvider,
   signingAgain,
   onStartSignIn,
+  onUseLocal,
   onCancelSignIn,
   onRemove,
 }: {
@@ -382,17 +387,18 @@ function ProviderCard({
   entries: readonly AccountEntry[];
   at: number;
   tools: CliTools;
+  localAccounts: LocalAccounts;
   acting: Acting;
   signing: Acting;
   signingProvider: Provider | undefined;
   signingAgain: AccountEntry | undefined;
   onStartSignIn: (provider: Provider, entry: AccountEntry | undefined) => Promise<void>;
+  onUseLocal: (provider: Provider) => Promise<void>;
   onCancelSignIn: () => void;
   onRemove: (entry: AccountEntry) => void;
 }) {
   const { world } = useSloperator();
   const { state, can } = useRoster(world.roster(provider));
-  const [confirmGemini, setConfirmGemini] = useState(false);
   const [needsCli, setNeedsCli] = useState(false);
   if (!state) return null;
 
@@ -402,6 +408,8 @@ function ProviderCard({
   const auto = `auto-${provider}`;
   const ran = entries.find((entry) => entry.id === state.active);
   const another = readyOthers(state) > 0;
+  const hasLocalEntry = entries.some((entry) => entry.local);
+  const detectedLocal = !hasLocalEntry ? localAccounts.accounts.find((item) => item.provider === provider) : undefined;
 
   const beginAdd = async () => {
     const found = await tools.check(program);
@@ -410,11 +418,6 @@ function ProviderCard({
       return;
     }
     setNeedsCli(false);
-    if (provider === "Gemini" && !confirmGemini) {
-      setConfirmGemini(true);
-      return;
-    }
-    setConfirmGemini(false);
     await onStartSignIn(provider, undefined);
   };
 
@@ -443,13 +446,23 @@ function ProviderCard({
         <div className="flex items-center gap-2.5">
           <h3 className="font-display text-sm font-bold tracking-tight text-foreground">{providerNames[provider]}</h3>
           <span className="font-mono text-xs text-muted-foreground tabular-nums">{entries.length}</span>
+          {provider === "Antigravity" && <span className="text-xs text-muted-foreground">Google account</span>}
         </div>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           {entries.length > 0 && (
             <div className="flex items-center gap-2">
               <Checkbox id={auto} checked={state.auto} disabled={acting.busy} onCheckedChange={(on) => void acting.act(Accounts.setAuto(provider, on === true))} />
               <Label htmlFor={auto} className="text-xs text-muted-foreground">Switch automatically</Label>
             </div>
+          )}
+          {detectedLocal && (
+            <Button
+              size="sm"
+              disabled={signing.busy || acting.busy || cliEntry.phase === "installing"}
+              onClick={() => void onUseLocal(provider)}
+            >
+              Use local account ({detectedLocal.label})
+            </Button>
           )}
           <Button
             variant="outline"
@@ -466,20 +479,11 @@ function ProviderCard({
         program={program}
         tools={tools}
         emphasized={needsCli}
-        onInstalled={() => { setNeedsCli(false); }}
+        onInstalled={() => {
+          setNeedsCli(false);
+          if (Accounts.localProviders.includes(provider)) void localAccounts.refresh();
+        }}
       />
-
-      {confirmGemini && (
-        <Alert variant="warn" className="flex flex-col gap-2.5">
-          <p className="text-xs">
-            Google terms restrict third-party use of Gemini consumer OAuth and have resulted in account suspensions, including paid Ultra plans. Sloperator runs only the unmodified Gemini CLI in an isolated directory.
-          </p>
-          <div className="flex items-center gap-2">
-            <Button size="sm" disabled={signing.busy} onClick={() => { setConfirmGemini(false); void onStartSignIn("Gemini", undefined); }}>Continue with Gemini</Button>
-            <Button variant="ghost" size="sm" onClick={() => setConfirmGemini(false)}>Cancel</Button>
-          </div>
-        </Alert>
-      )}
 
       {isSigningHere && (
         <SignInInline provider={provider} label={signingAgain?.label} onCancel={onCancelSignIn} />
@@ -503,7 +507,11 @@ function ProviderCard({
       )}
 
       {entries.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No {providerNames[provider]} accounts added yet.</p>
+        <p className="text-xs text-muted-foreground">
+          {detectedLocal
+            ? `Signed in locally as ${detectedLocal.label}. Click “Use local account” to add it without signing in again.`
+            : `No ${providerNames[provider]} accounts added yet.`}
+        </p>
       ) : (
         <ul className="-mx-4 -mb-4 divide-y divide-border overflow-hidden rounded-b-lg border-t border-border">
           {entries.map((entry) => <AccountRow key={entry.id} entry={entry} {...shared} />)}
@@ -663,9 +671,11 @@ function BoatSection({ tools }: { tools: CliTools }) {
 }
 
 export function AccountsScreen() {
+  const { engine } = useSloperator();
   const accounts = useDirectory((directory) => directory.accounts);
   const at = useDirectory((directory) => directory.at);
   const tools = useCliTools();
+  const localAccounts = useLocalAccounts();
   const acting = useAct();
   const signing = useAct();
   const [signingProvider, setSigningProvider] = useState<Provider | undefined>(undefined);
@@ -681,6 +691,19 @@ export function AccountsScreen() {
     if (done !== undefined) {
       setSigningProvider(undefined);
       setSigningAgain(undefined);
+      const id = entry ? entry.id : typeof done === "string" ? done : "";
+      if (id !== "") engine.runFork(Accounts.readUsage(id));
+    }
+  };
+
+  const takeLocalProviderAccount = async (provider: Provider) => {
+    signing.clear();
+    setSigningProvider(provider);
+    setSigningAgain(undefined);
+    const done = await signing.act(Accounts.takeLocal(provider));
+    if (done !== undefined) {
+      setSigningProvider(undefined);
+      void localAccounts.refresh();
     }
   };
 
@@ -693,7 +716,8 @@ export function AccountsScreen() {
 
   const confirmRemoveAccount = async (entry: AccountEntry) => {
     setRemovingAccount(undefined);
-    await acting.act(Accounts.remove(entry.id));
+    const done = await acting.act(Accounts.remove(entry.id));
+    if (done !== undefined && entry.local) void localAccounts.refresh();
   };
 
   const confirmRemoveGitHub = async (handle: string) => {
@@ -706,10 +730,15 @@ export function AccountsScreen() {
       <GitHubSection tools={tools} onRemove={setRemovingGitHub} />
 
       <section aria-label="LLM providers" className="flex flex-col gap-3">
-        <header className="flex items-center gap-2">
-          <KeyRound size={16} aria-hidden="true" className="text-primary" />
-          <h2 className="font-display text-base font-bold tracking-tight text-foreground">LLM providers</h2>
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">{accounts.length}</span>
+        <header className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <KeyRound size={16} aria-hidden="true" className="text-primary" />
+            <h2 className="font-display text-base font-bold tracking-tight text-foreground">LLM providers</h2>
+            <span className="font-mono text-xs text-muted-foreground tabular-nums">{accounts.length}</span>
+          </div>
+          <Button variant="ghost" size="sm" disabled={localAccounts.checking} onClick={() => void localAccounts.refresh()}>
+            {localAccounts.checking ? "Checking local accounts…" : "Check local accounts"}
+          </Button>
         </header>
         <div className="flex flex-col gap-3">
           {Accounts.providers.map((provider) => (
@@ -719,11 +748,13 @@ export function AccountsScreen() {
               entries={accounts.filter((entry) => entry.provider === provider)}
               at={at}
               tools={tools}
+              localAccounts={localAccounts}
               acting={acting}
               signing={signing}
               signingProvider={signingProvider}
               signingAgain={signingAgain}
               onStartSignIn={startProviderSignIn}
+              onUseLocal={takeLocalProviderAccount}
               onCancelSignIn={cancelProviderSignIn}
               onRemove={setRemovingAccount}
             />
@@ -737,7 +768,11 @@ export function AccountsScreen() {
       <Dialog open={removingAccount !== undefined} onOpenChange={(open) => { if (!open) setRemovingAccount(undefined); }}>
         <DialogContent>
           <DialogTitle>Remove {removingAccount?.label}?</DialogTitle>
-          <p className="text-sm text-muted-foreground">It is signed out on this Mac and its sign-in is deleted.</p>
+          <p className="text-sm text-muted-foreground">
+            {removingAccount?.local
+              ? "Removes this account from Sloperator only. Your local CLI sign-in and files on this Mac are not touched."
+              : "It is signed out on this Mac and its sign-in is deleted."}
+          </p>
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setRemovingAccount(undefined)}>Keep</Button>
             <Button variant="destructive" onClick={() => { if (removingAccount) void confirmRemoveAccount(removingAccount); }}>Remove</Button>

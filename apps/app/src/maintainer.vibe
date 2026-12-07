@@ -3,7 +3,7 @@ import { room } from "../gen/app__accounts.effect.vibe"
 import { placeFor } from "../gen/app__boat.effect.vibe"
 import { Machine as GitHubMachine } from "../gen/app__github.effect.vibe"
 import type { Event as ProjectEvent, Hold, Project } from "../gen/app__maintainer.effect.vibe"
-import { Machine as ProjectMachine, canBeat, watches } from "../gen/app__maintainer.effect.vibe"
+import { Machine as ProjectMachine, canBeat, canHoldFor, canRelease, canTake, canWrapUp, watches } from "../gen/app__maintainer.effect.vibe"
 import type { Event as WatchEvent } from "../gen/app__maintainer__ci.effect.vibe"
 import { Machine as WatchMachine, canBeginFix, canGoGreen, canGoRed, canRetry as canRetryCi } from "../gen/app__maintainer__ci.effect.vibe"
 import type { Event as PrEvent, Pr, Verdict } from "../gen/app__maintainer__pr.effect.vibe"
@@ -276,7 +276,11 @@ const confinedTo = (state: Pr, now: Project, place: Place): Confinement | undefi
   state.outside && place._tag === "Boxed" && (confines[now.provider] || !now.runsOutsideCode) ? { name: place.name, there: place.there } : undefined
 
 function whyOf(error: { readonly _tag: string }) {
-  return "why" in error && typeof error.why === "string" ? publishable(error.why) : error._tag
+  if ("why" in error && typeof error.why === "string") return publishable(error.why)
+  if (error._tag === "Rejected" && "event" in error && typeof error.event === "object" && error.event !== null && "type" in error.event && typeof error.event.type === "string") {
+    return `Rejected (${error.event.type})`
+  }
+  return error._tag
 }
 
 effect function able(entry: ProjectEntry, now: Project) {
@@ -531,9 +535,11 @@ effect function driven(id: string, entry: ProjectEntry, pull: Repo.Pull) {
     const state = try pullNow(id, pull.number)
     const idle = state.stage === "Approved" && state.ci !== "Failing" && !canMerge(state, now.waitForCi)
     if (now.phase === "Stopped" || now.phase === "Held" || !["Found", "Reviewing", "Fixing", "Approved", "Merging"].includes(state.stage) || idle) break
-    if (now.phase === "Watching") try project(id, { type: "take" })
+    if (canTake(now)) try ignore(project(id, { type: "take" }))
+    const afterTake = try projectNow(id)
+    if (afterTake.phase === "Stopped" || afterTake.phase === "Held") break
     const at = try seconds()
-    if (canBeat(now, at)) try project(id, { type: "beat", at })
+    if (canBeat(afterTake, at)) try ignore(project(id, { type: "beat", at }))
     const head = { ...pull, sha }
     if (state.stage === "Found") try pr(id, pull.number, { type: "beginReview" })
     else if (state.stage === "Reviewing") going = try reviewed(id, entry, now, head, state)
@@ -547,7 +553,7 @@ effect function driven(id: string, entry: ProjectEntry, pull: Repo.Pull) {
       try handed(id, pull.number, try pr(id, pull.number, { type: "repair", mayRun: boxless === "" }), boxless)
     } else going = try merged(id, entry, now, pull.number)
   }
-  if ((try projectNow(id)).phase === "Working") try project(id, { type: "wrapUp" })
+  if (canWrapUp(try projectNow(id))) try ignore(project(id, { type: "wrapUp" }))
 }
 
 effect function guarded(entry: ProjectEntry, number: number) {
@@ -593,7 +599,7 @@ effect function gone(id: string, entry: ProjectEntry, known: PullEntry) {
 
 effect function mended(id: string, entry: ProjectEntry, now: Project, branch: string, run: Repo.BranchRun) {
   const state = try watchNow(id, branch)
-  if ((try projectNow(id)).phase === "Watching") try project(id, { type: "take" })
+  if (canTake(try projectNow(id))) try ignore(project(id, { type: "take" }))
   try doing(id, `Fixing CI on ${branch}, try ${state.attempts + 1} of ${maxAttempts}`)
   try note(id, `${branch}: fixing CI, try ${state.attempts + 1} of ${maxAttempts}`)
   const dir = try Repo.fetched(entry.handle, "ci", id)
@@ -666,7 +672,7 @@ effect function kept(id: string, entry: ProjectEntry, branch: string, pulls: rea
   if (run.ci !== "Failing") return
   if (canBeginFix(try watchNow(id, branch))) try watch(id, branch, { type: "beginFix" })
   if ((try watchNow(id, branch)).health === "Fixing") try mended(id, entry, now, branch, run)
-  if ((try projectNow(id)).phase === "Working") try project(id, { type: "wrapUp" })
+  if (canWrapUp(try projectNow(id))) try ignore(project(id, { type: "wrapUp" }))
 }
 
 effect function resting(id: string) {
@@ -696,15 +702,21 @@ effect function round(id: string) {
   const now = try projectNow(id)
   try able(entry, now)
   const pulls = (try Repo.openPulls(entry.handle, id)).filter((pull) => !pull.draft)
-  if (now.phase === "Held") {
-    try project(id, { type: "release" })
-    try note(id, "Released: working again", "Good")
+  const latest = try projectNow(id)
+  if (!latest.followed || latest.phase === "Stopped") return
+  if (canRelease(latest)) {
+    const released = project(id, { type: "release" }) |> Effect.as(%, true) catch effect (error) => {
+      if (error._tag === "Rejected" && (try projectNow(id)).phase !== "Held") return false
+      throw error
+    }
+    if (released) try note(id, "Released: working again", "Good")
+    if ((try projectNow(id)).phase === "Stopped") return
   }
   for (const pull of pulls) try spared(id, `#${pull.number}`, found(id, entry, pull))
   for (const known of entry.pulls) if (!pulls.some((pull) => pull.number === known.number)) try spared(id, `#${known.number}`, gone(id, entry, known))
   for (const pull of pulls) try spared(id, `#${pull.number}`, effect { try driven(id, try entryOf(id), pull) })
-  for (const branch of now.branches) try spared(id, branch, effect { try kept(id, try entryOf(id), branch, pulls) })
-  if ((try projectNow(id)).phase === "Working") try project(id, { type: "wrapUp" })
+  for (const branch of latest.branches) try spared(id, branch, effect { try kept(id, try entryOf(id), branch, pulls) })
+  if (canWrapUp(try projectNow(id))) try ignore(project(id, { type: "wrapUp" }))
   if ((try projectNow(id)).phase === "Watching") try doing(id, try resting(id))
 }
 
@@ -736,21 +748,23 @@ effect function pass(id: string, flight: Flight) {
   const first = try projectNow(id)
   if (first.phase === "Stopped") return
   const at = try seconds()
-  if (canBeat(first, at)) try project(id, { type: "beat", at })
+  if (canBeat(first, at)) try ignore(project(id, { type: "beat", at }))
   if (at < (flight.next.get(id) ?? 0)) return
   flight.next.set(id, at + pollEvery)
-  if (first.phase === "Working") try project(id, { type: "wrapUp" })
+  if (canWrapUp(first)) try ignore(project(id, { type: "wrapUp" }))
   try Boat.releaseBox(id)
   const pulse = fork pulsing(id)
   const cause: Hold = try ensuring(attempted(id, flight, at), Fiber.interrupt(pulse))
   const last = try projectNow(id)
   if (last.phase === "Stopped") return
   if (cause === "NotHeld") {
-    if (last.phase === "Working") try project(id, { type: "wrapUp" })
+    if (canWrapUp(last)) try ignore(project(id, { type: "wrapUp" }))
     return
   }
   if (last.hold === cause) return
-  if (last.phase === "Held") try project(id, { type: "release" })
+  if (canRelease(last)) try ignore(project(id, { type: "release" }))
+  const readyToHold = try projectNow(id)
+  if (!canHoldFor(readyToHold, cause)) return
   try project(id, { type: "holdFor", hold: cause })
   const words: Record<Hold, string> = {
     NotHeld: "",

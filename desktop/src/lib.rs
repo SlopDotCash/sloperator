@@ -49,9 +49,7 @@ const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 const MAX_REDIRECTS: usize = 10;
 
-const ALLOWED_PROGRAMS: &[&str] = &[
-    "claude", "codex", "grok", "gemini", "gh", "git", "boat", "ssh",
-];
+const ALLOWED_PROGRAMS: &[&str] = &["claude", "codex", "grok", "agy", "gh", "git", "boat", "ssh"];
 
 const ALLOWED_HOSTS: &[&str] = &[
     "api.github.com",
@@ -365,7 +363,7 @@ struct InstallSpec {
 fn is_installable_program(program: &str) -> bool {
     matches!(
         program,
-        "claude" | "codex" | "grok" | "gemini" | "gh" | "git" | "boat"
+        "claude" | "codex" | "grok" | "agy" | "gh" | "git" | "boat"
     )
 }
 
@@ -447,28 +445,13 @@ fn install_plan(program: &str, path: &str) -> Result<InstallSpec, Failure> {
                 "curl -fsSL https://x.ai/cli/install.sh | bash".to_owned(),
             ],
         }),
-        "gemini" => {
-            if let Some(npm) = locate_tool("npm", path) {
-                Ok(InstallSpec {
-                    program: npm,
-                    args: vec![
-                        "install".to_owned(),
-                        "-g".to_owned(),
-                        "@google/gemini-cli".to_owned(),
-                    ],
-                })
-            } else if let Some(brew) = locate_tool("brew", path) {
-                Ok(InstallSpec {
-                    program: brew,
-                    args: vec!["install".to_owned(), "gemini-cli".to_owned()],
-                })
-            } else {
-                Err(Failure {
-                    reason: "Missing",
-                    why: "npm or Homebrew is required to install gemini".to_owned(),
-                })
-            }
-        }
+        "agy" => Ok(InstallSpec {
+            program: PathBuf::from("/bin/bash"),
+            args: vec![
+                "-c".to_owned(),
+                "curl -fsSL https://antigravity.google/cli/install.sh | bash".to_owned(),
+            ],
+        }),
         "boat" => Ok(InstallSpec {
             program: PathBuf::from("/bin/sh"),
             args: vec![
@@ -1827,7 +1810,7 @@ mod tests {
     #[test]
     fn located_enforces_binary_allowlist() {
         let dir = TempDir::new("bin");
-        for name in ["git", "claude", "rm", "sh"] {
+        for name in ["git", "claude", "agy", "rm", "sh"] {
             let file = dir.path.join(name);
             std::fs::write(&file, "#!/bin/sh\nexit 0\n").expect("write stub");
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
@@ -1840,6 +1823,8 @@ mod tests {
             located("claude", &search_path),
             Some(dir.path.join("claude"))
         );
+        assert_eq!(located("agy", &search_path), Some(dir.path.join("agy")));
+        assert_eq!(located("gemini", &search_path), None);
         assert_eq!(located("/bin/sh", &search_path), None);
         assert_eq!(located("rm", &search_path), None);
         assert_eq!(located("sh", &search_path), None);
@@ -2013,6 +1998,7 @@ mod tests {
         assert_eq!(csh_bin, "/bin/zsh");
 
         let path = widened("/custom/bin");
+        assert!(path.contains(".local/bin"));
         assert!(path.contains(".asdf/shims"));
         assert!(path.contains(".grok/bin"));
         assert!(!path.contains(".ascii/bin"));
@@ -2028,6 +2014,7 @@ mod tests {
             "ssh",
             "rm",
             "curl",
+            "gemini",
             "/bin/sh",
             "../claude",
             "",
@@ -2118,15 +2105,14 @@ mod tests {
             }
         );
         assert_eq!(
-            install_plan("gemini", &tools_path).expect("gemini with npm"),
+            install_plan("agy", &empty_path).expect("agy"),
             InstallSpec {
-                program: npm_bin,
-                args: vec!["install".into(), "-g".into(), "@google/gemini-cli".into(),],
+                program: PathBuf::from("/bin/bash"),
+                args: vec![
+                    "-c".into(),
+                    "curl -fsSL https://antigravity.google/cli/install.sh | bash".into(),
+                ],
             }
-        );
-        assert_eq!(
-            install_plan("gemini", &empty_path).unwrap_err().reason,
-            "Missing"
         );
         assert_eq!(
             install_plan("boat", &empty_path).expect("boat"),
@@ -2148,15 +2134,8 @@ mod tests {
         assert_eq!(
             install_plan("codex", &brew_only_path).expect("codex brew fallback"),
             InstallSpec {
-                program: brew_only.clone(),
-                args: vec!["install".into(), "--cask".into(), "codex".into()],
-            }
-        );
-        assert_eq!(
-            install_plan("gemini", &brew_only_path).expect("gemini brew fallback"),
-            InstallSpec {
                 program: brew_only,
-                args: vec!["install".into(), "gemini-cli".into()],
+                args: vec!["install".into(), "--cask".into(), "codex".into()],
             }
         );
     }

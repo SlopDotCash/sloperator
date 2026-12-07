@@ -233,8 +233,9 @@ export effect function changesRequested(handle: string, repo: string, number: nu
   }
   const latest = new Map<string, string>()
   for (const item of reviews) {
-    if (!isHuman(item.user)) continue
-    if (item.state === "APPROVED" || item.state === "CHANGES_REQUESTED" || item.state === "DISMISSED") latest.set(item.user!.login, item.state)
+    const user = item.user
+    if (!user || !isHuman(user)) continue
+    if (item.state === "APPROVED" || item.state === "CHANGES_REQUESTED" || item.state === "DISMISSED") latest.set(user.login, item.state)
   }
   return [...latest.values()].includes("CHANGES_REQUESTED")
 }

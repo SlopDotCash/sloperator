@@ -251,7 +251,7 @@ it.effect('Hold accounts of each provider, switch the active one by hand, and re
     const claude = try Accounts.add("Claude")
     const other = try Accounts.add("Claude")
     const grok = try Accounts.add("Grok")
-    const gemini = try Accounts.add("Gemini")
+    const agy = try Accounts.add("Antigravity")
     sim.vendors.refusing = true
     const abandoned = Accounts.add("ChatGPT") catch (error) => error._tag
     try sync(() => { sim.vendors.refusing = false; sim.host.stuck.add("codex") })
@@ -261,13 +261,13 @@ it.effect('Hold accounts of each provider, switch the active one by hand, and re
     try sync(() => { sim.host.stuck.delete("codex") })
     const cancelled = [(try listed()).accounts.filter((entry) => entry.provider === "ChatGPT").length, try sync(() => sim.host.files.list("/Sloperator/accounts/chatgpt")), (try listed()).pairing.vendor, (try listed()).signing]
     const entries = (try listed()).accounts.map((entry) => [entry.id, entry.label, entry.plan].join(" "))
-    const ran = [try worked("Grok"), try worked("Gemini"), try worked("Claude", other)]
+    const ran = [try worked("Grok"), try worked("Antigravity"), try worked("Claude", other)]
     try Accounts.tick()
-    const seen = [try glance(claude), try glance(other), try glance(grok), try glance(gemini)]
+    const seen = [try glance(claude), try glance(other), try glance(grok), try glance(agy)]
     try Accounts.choose(other)
     const chosen = try roster("Claude")
-    try drained(sim, gemini, "long", hours(24))
-    const daily = [try worked("Gemini"), try roster("Gemini"), try Accounts.stateOf(gemini)]
+    try drained(sim, agy, "long", hours(24))
+    const weekly = [try worked("Antigravity"), try roster("Antigravity"), try Accounts.stateOf(agy)]
     const world = try World
     const project = effect function (events: readonly ({ type: "follow" } | { type: "setAgent"; provider: Provider; account: string; model: string })[]) {
       return try within(try sync(() => world.project("ada-lovelace/difference-engine")), effect {
@@ -290,19 +290,19 @@ it.effect('Hold accounts of each provider, switch the active one by hand, and re
     try join removing
     const left = [(try listed()).accounts.map((entry) => entry.id), try roster("Claude"), try roster("Grok"), try worked("Claude"), try sync(() => seatsLeft(sim.vendors, sim.host.files)), sim.host.stopped]
     try Effect.try(() => assert.deepStrictEqual(
-      [abandoned, cancelled, entries, ran, seen, chosen, daily, unassigned, heir, midway, left],
+      [abandoned, cancelled, entries, ran, seen, chosen, weekly, unassigned, heir, midway, left],
       [
         "SignInFailed",
         [0, [], { code: "", url: "" }, ""],
-        [`${claude} ada@analytical.engine max`, `${other} ada@lovelace.dev pro`, `${grok} ada@analytical.engine SuperGrok`, `${gemini} ada@analytical.engine `],
-        [`Fixed it. ${grok}`, `Fixed it. ${gemini}`, `Fixed it. ${other}`],
-        [["SignedIn", -1, -1], ["SignedIn", 9, 2], ["SignedIn", -1, 4], ["SignedIn", -1, -1]],
+        [`${claude} ada@analytical.engine max`, `${other} ada@lovelace.dev pro`, `${grok} ada@analytical.engine SuperGrok`, `${agy} Google account `],
+        [`Fixed it. ${grok}`, `Fixed it. ${agy}`, `Fixed it. ${other}`],
+        [["SignedIn", -1, -1], ["SignedIn", 9, 2], ["SignedIn", -1, 4], ["SignedIn", 8, 3]],
         `${other} ready quiet auto 2/2`,
-        ["OutOfUsage", `${gemini} spent asking auto 0/1`, { provider: "Gemini", login: "SignedIn", session: -1, sessionReset: 0, long: 100, longReset: 0, longDays: 1, expires: 3600 }],
+        ["OutOfUsage", `${agy} spent asking auto 0/1`, { provider: "Antigravity", login: "SignedIn", session: 8, sessionReset: 18001, long: 100, longReset: 86400, longDays: 7, expires: 3600 }],
         ["", ""],
         `${claude} ready quiet auto 1/1`,
         [false, " ready quiet auto 0/0"],
-        [[gemini], " ready quiet auto 0/0", " ready quiet auto 0/0", "NoAccount", 1, ["gemini", "codex", "grok"]],
+        [[agy], " ready quiet auto 0/0", " ready quiet auto 0/0", "NoAccount", 1, ["agy", "codex", "grok"]],
       ],
     ))
   }
@@ -1173,7 +1173,7 @@ it.effect('A command that never answers is stopped at its time limit or when the
     try sync(() => {
       sim.host.stuck.add("codex")
       sim.host.missing.add("gh")
-      sim.parts.unshift({ run: (command) => (command.program === "gemini" && command.tty ? waits(["Paste the code:"], { said: (text, heard) => { heard("Signed in"); return ran(text.trim()) } }) : undefined) })
+      sim.parts.unshift({ run: (command) => (command.program === "agy" && command.tty ? waits(["Paste the code:"], { said: (text, heard) => { heard("Signed in"); return ran(text.trim()) } }) : undefined) })
     })
     const slow = fork effect { return host.run({ program: "codex", args: ["app-server"], until: [1], timeout: 30 }) catch (error) => reasonOf(error) }
     const cancelled = fork host.run({ program: "codex", args: ["login"] })
@@ -1184,7 +1184,7 @@ it.effect('A command that never answers is stopped at its time limit or when the
     const timedOut = join slow
     const missing = [host.run({ program: "gh", args: ["auth", "status"] }) catch (error) => reasonOf(error), try host.found("gh"), (try host.found("git")) !== ""]
     const heard: string[] = []
-    const signing = fork host.run({ program: "gemini", args: [], tty: true, id: "sign-in", timeout: 600 }, (line) => { heard.push(line) })
+    const signing = fork host.run({ program: "agy", args: [], tty: true, id: "sign-in", timeout: 600 }, (line) => { heard.push(line) })
     try TestClock.adjust("1 second")
     try host.say("sign-in", "4/0Ab-code\n")
     const signedIn = join signing
@@ -1271,7 +1271,7 @@ it.effect('After a restart a sign-in left half-way is cleared, logs written befo
   }
 })
 
-it.effect('Contributor runs end to end into eligible slop.cash session exports across Claude, Codex, Grok and Gemini, keeps OSI repo metadata with content guard on, scrubs PEMs in JSON, and keeps trace sharing synced (spec/app/contributor/index.md, "Story: Contribute where it pays most"; spec/app/traces/index.md, "Story: Store my traces in slop.cash"; spec/app/traces/index.md, "A trace is cleaned of secrets on this Mac before any of it leaves")', () => effect {
+it.effect('Contributor runs end to end into eligible slop.cash session exports across Claude, Codex, Grok and Antigravity, keeps OSI repo metadata with content guard on, scrubs PEMs in JSON, and keeps trace sharing synced (spec/app/contributor/index.md, "Story: Contribute where it pays most"; spec/app/traces/index.md, "Story: Store my traces in slop.cash"; spec/app/traces/index.md, "A trace is cleaned of secrets on this Mac before any of it leaves")', () => effect {
   const { sim, layer } = funding()
   provide layer {
     try TestClock.adjust("10 seconds")
@@ -1279,7 +1279,7 @@ it.effect('Contributor runs end to end into eligible slop.cash session exports a
     const claude = try Accounts.add("Claude")
     const codex = try Accounts.add("ChatGPT")
     const grok = try Accounts.add("Grok")
-    const gemini = try Accounts.add("Gemini")
+    const agy = try Accounts.add("Antigravity")
     try Contributor.setOn(true)
     try queueTicks(3)
     try approved()
@@ -1287,7 +1287,7 @@ it.effect('Contributor runs end to end into eligible slop.cash session exports a
     const firstHeader = parsed((firstRun?.trace ?? "").split("\n")[0] ?? "") as Record<string, unknown>
     const dir = "/Sloperator/work/contributor/SlopDotCash/asi"
     const vendorOutcomes: unknown[] = []
-    for (const [provider, account, pullNumber] of [["ChatGPT", codex, 91], ["Grok", grok, 92], ["Gemini", gemini, 93]] as const) {
+    for (const [provider, account, pullNumber] of [["ChatGPT", codex, 91], ["Grok", grok, 92], ["Antigravity", agy, 93]] as const) {
       try Repo.checkOutBranch(me, dir, "main", `sloperator/vendor-${pullNumber}`)
       const done = try runAgent({ log: "work", account, provider, model: "", prompt: "fix the failing test", cwd: dir })
       const copy = sim.repos.copies.get(dir)
@@ -1322,7 +1322,7 @@ it.effect('Contributor runs end to end into eligible slop.cash session exports a
         [
           ["ChatGPT", "Stored", "session_export", "eligible", "client-file", "codex", "MIT", true, "on"],
           ["Grok", "Stored", "session_export", "eligible", "agent-written", null, "MIT", true, "on"],
-          ["Gemini", "Stored", "session_export", "eligible", "agent-written", null, "MIT", true, "on"],
+          ["Antigravity", "Stored", "session_export", "eligible", "agent-written", null, "MIT", true, "on"],
         ],
         [true, 0],
         [false, false],
@@ -1431,15 +1431,15 @@ it.effect('Boat recovers persisted Busy boxes on restart, resizes undersized Idl
   }
 })
 
-it.effect('Accounts handles missing Gemini CLI without hanging, keeps full window when reset is 0, renews SignedIn accounts on signInAgain, enforces Claude loginExpiresAt, reads Grok monthly periods, and detects revoked Grok and Gemini seats (spec/app/accounts/index.md, "Story: See what is left on each account"; spec/app/accounts/index.md, "Story: Stay signed in")', () => effect {
+it.effect('Accounts handles missing Antigravity CLI without hanging, keeps full window when reset is 0, renews SignedIn accounts on signInAgain, enforces Claude loginExpiresAt, reads Grok monthly periods, and detects revoked Grok and Antigravity seats (spec/app/accounts/index.md, "Story: See what is left on each account"; spec/app/accounts/index.md, "Story: Stay signed in")', () => effect {
   const { sim, layer } = withFixer()
   provide layer {
-    try sync(() => { sim.host.missing.add("gemini") })
-    const missingGemini = Accounts.add("Gemini") catch (error) => error._tag
-    try sync(() => { sim.host.missing.delete("gemini") })
+    try sync(() => { sim.host.missing.add("agy") })
+    const missingAgy = Accounts.add("Antigravity") catch (error) => error._tag
+    try sync(() => { sim.host.missing.delete("agy") })
     const claude = try Accounts.add("Claude")
     const grok = try Accounts.add("Grok")
-    const gemini = try Accounts.add("Gemini")
+    const agy = try Accounts.add("Antigravity")
     try sync(() => {
       const seat = [...sim.vendors.seats.values()].find((each) => each.provider === "Claude")
       if (seat) seat.loginExpiresAt = new Date(5400 * 1000).toISOString()
@@ -1450,22 +1450,23 @@ it.effect('Accounts handles missing Gemini CLI without hanging, keeps full windo
     try TestClock.adjust("1 minute")
     try Accounts.readUsage(grok)
     const grokMonthly = (try Accounts.stateOf(grok)).longDays
-    try Accounts.ranOut(gemini, "long", 0)
+    try sync(() => { drain(sim.vendors, agy, "long", 0) })
+    try Accounts.ranOut(agy, "long", 0)
     try TestClock.adjust("95 minutes")
     try Accounts.tick()
     const claudeExpired = (try Accounts.stateOf(claude)).login
     try TestClock.adjust("3 days")
     try Accounts.tick()
-    const geminiStillFull = [(try Accounts.stateOf(gemini)).long, (try Accounts.stateOf(gemini)).longReset]
+    const agyStillFull = [(try Accounts.stateOf(agy)).long, (try Accounts.stateOf(agy)).longReset]
     try sync(() => {
       revoke(sim.vendors, grok)
-      revoke(sim.vendors, gemini)
+      revoke(sim.vendors, agy)
     })
     try TestClock.adjust("2 hours")
     try Accounts.tick()
-    const revokedBoth = [(try Accounts.stateOf(grok)).login, (try Accounts.stateOf(gemini)).login]
+    const revokedBoth = [(try Accounts.stateOf(grok)).login, (try Accounts.stateOf(agy)).login]
     try Effect.try(() => assert.deepStrictEqual(
-      [missingGemini, renewedSignedIn, grokMonthly, claudeExpired, geminiStillFull, revokedBoth],
+      [missingAgy, renewedSignedIn, grokMonthly, claudeExpired, agyStillFull, revokedBoth],
       ["NotInstalled", ["SignedIn", 5400], 30, "Lapsed", [100, 0], ["Lapsed", "Lapsed"]],
     ))
   }
@@ -1561,7 +1562,7 @@ it.effect('Simulation reports all seven CLIs with versions, validates URLs and f
     try Effect.try(() => assert.deepStrictEqual(
       [foundAll, badUrl, badDot, missingFile],
       [
-        [["claude", true, true], ["codex", true, true], ["grok", true, true], ["gemini", true, true], ["gh", true, true], ["git", true, true], ["boat", true, true]],
+        [["claude", true, true], ["codex", true, true], ["grok", true, true], ["agy", true, true], ["gh", true, true], ["git", true, true], ["boat", true, true]],
         "HostFailed", "HostFailed", "HostFailed",
       ],
     ))
@@ -1615,5 +1616,111 @@ it.effect('CLI checks treat an unconfigured git shim as missing, installCli inst
         [["github/ada-lovelace", "Accounts"], ["traces/waiting", "Contributor"]],
       ],
     ))
+  }
+})
+
+it.effect('Local accounts for Antigravity, Claude and Codex are discovered on this Mac, run with default env without duplicates, reflect ChatGPT Pro weekly-only limits and Claude usage, and remove without touching local profiles; persisted Gemini entries migrate to Antigravity (spec/app/accounts/index.md, "Story: See what is left on each account"; spec/app/accounts/roster.md, "Story: Switch the active account")', () => effect {
+  const { sim, layer } = withFixer()
+  provide layer {
+    const discovered = (try Accounts.onThisMac()).map((each) => [each.provider, each.label, each.plan])
+    const localAgy = try Accounts.takeLocal("Antigravity")
+    const localClaude = try Accounts.takeLocal("Claude")
+    const localCodex = try Accounts.takeLocal("ChatGPT")
+    const duplicate = Accounts.takeLocal("Antigravity") catch (error) => error._tag
+    const remainingAfterAdd = try Accounts.onThisMac()
+    const agyUsage = try glance(localAgy)
+    const codexProUsage = try glance(localCodex)
+    const ranAll = [try worked("Antigravity", localAgy), try worked("Claude", localClaude), try worked("ChatGPT", localCodex)]
+    const claudeUsageAfterRun = try glance(localClaude)
+    const codexArgsUsed = sim.vendors.runs.find((each) => each.program === "codex")?.args ?? []
+    const codexSkippedKeyringOverride = !codexArgsUsed.includes(Accounts.keyring)
+    try Accounts.remove(localAgy)
+    try Accounts.remove(localClaude)
+    try Accounts.remove(localCodex)
+    const localStillSignedIn = [
+      sim.vendors.localSeats.get("Antigravity")?.signedIn,
+      sim.vendors.localSeats.get("Claude")?.signedIn,
+      sim.vendors.localSeats.get("ChatGPT")?.signedIn,
+    ]
+    const rediscovered = (try Accounts.onThisMac()).map((each) => each.provider)
+    try Effect.try(() => assert.deepStrictEqual(
+      [discovered, duplicate, remainingAfterAdd, agyUsage, codexProUsage, ranAll, claudeUsageAfterRun, codexSkippedKeyringOverride, localStillSignedIn, rediscovered],
+      [
+        [["Antigravity", "Google account (local)", ""], ["Claude", "ada@local.mac", "max"], ["ChatGPT", "ada@local.mac", "pro"]],
+        "SignInFailed",
+        [],
+        ["SignedIn", 12, 35],
+        ["SignedIn", -1, 7],
+        [`Fixed it. ${localAgy}`, `Fixed it. ${localClaude}`, `Fixed it. ${localCodex}`],
+        ["SignedIn", 27, 24],
+        true,
+        [true, true, true],
+        ["Antigravity", "Claude", "ChatGPT"],
+      ],
+    ))
+  }
+  const legacyStorage = try sync(() => memoryStorage())
+  try sync(() => {
+    legacyStorage.setItem("directory", JSON.stringify({ accounts: [{ id: "gemini-00000001", provider: "Gemini", label: "ada@google.example", plan: "AI Pro", ends: 0 }] }))
+    legacyStorage.setItem("account/gemini-00000001", JSON.stringify({ provider: "Gemini", login: "SignedIn", session: -1, sessionReset: 0, long: 10, longReset: 0, longDays: 1, expires: 3600 }))
+    legacyStorage.setItem("roster/Gemini", JSON.stringify({ held: 1, ready: 1, active: "gemini-00000001", activeSpent: false, auto: true, asking: false, members: ["gemini-00000001"] }))
+    legacyStorage.setItem(`project/${id}`, JSON.stringify({ followed: true, phase: "Stopped", hold: "NotHeld", provider: "Gemini", account: "", model: "pro", prompt: "", waitForCi: true, fixCi: false, branches: [], inBox: false, runsOutsideCode: false, beat: 0 }))
+  })
+  const migratedSim = try sync(() => simulation())
+  provide fresh(migratedSim, legacyStorage) {
+    const migrated = [
+      (try listed()).accounts[0]?.provider,
+      (try Accounts.stateOf("gemini-00000001")).provider,
+      (try Accounts.rosterOf("Antigravity")).active,
+      (try Maintainer.projectNow(id)).provider,
+    ]
+    try Effect.try(() => assert.deepStrictEqual(migrated, ["Antigravity", "Antigravity", "gemini-00000001", "Antigravity"]))
+  }
+})
+
+it.effect('Setting up Claude releases a held Maintainer project without Rejected errors, and stopping concurrently during a held pass never logs Rejected (spec/app/maintainer/index.md, "Story: See that it is running"; spec/app/accounts/index.md, "Story: See what is left on each account")', () => effect {
+  const { layer } = following([{ number: 1, title: "Fix parser", rounds: ["approve"] }])
+  provide layer {
+    try GitHub.takeFromThisMac("ada-lovelace")
+    try Maintainer.follow({ id, base: "main", isPrivate: false })
+    try Maintainer.setAgent(id, "Claude", "", "sonnet")
+    try Maintainer.start(id)
+    try Maintainer.tick()
+    const heldBeforeClaude = try running()
+    try Accounts.add("Claude")
+    try later("35 seconds")
+    const afterClaude = [try running(), try pull(1)]
+    const rejectedLogs = ((try listed()).logs[id] ?? []).filter((line) => line.text.includes("Rejected")).map((line) => line.text)
+    try Effect.try(() => assert.deepStrictEqual([heldBeforeClaude, afterClaude, rejectedLogs], [
+      "Held NoAccount",
+      ["Watching NotHeld", "Approved Pending head 0 approved 0 attempts 0 NoReason"],
+      [],
+    ]))
+  }
+  const raced = following([{ number: 2, title: "Stop mid-pass" }])
+  provide raced.layer {
+    try GitHub.takeFromThisMac("ada-lovelace")
+    try Maintainer.follow({ id, base: "main", isPrivate: false })
+    try Maintainer.setAgent(id, "Claude", "", "sonnet")
+    try Maintainer.start(id)
+    try Maintainer.tick()
+    try Accounts.add("Claude")
+    const world = try World
+    const stopDuringPulls = raced.sim.parts
+    stopDuringPulls.unshift({
+      request: (ask) => {
+        if (ask.method === "GET" && ask.url.includes("/pulls?state=open")) {
+          world.project(id).runSync(Effect.gen(function* () {
+            const machine = yield* ProjectMachine
+            yield* machine.send({ type: "stop" })
+          }))
+        }
+        return undefined
+      },
+    })
+    try later("35 seconds")
+    const stoppedCleanly = try running()
+    const racedRejected = ((try listed()).logs[id] ?? []).filter((line) => line.text.includes("Rejected")).map((line) => line.text)
+    try Effect.try(() => assert.deepStrictEqual([stoppedCleanly, racedRejected], ["Stopped NotHeld", []]))
   }
 })
