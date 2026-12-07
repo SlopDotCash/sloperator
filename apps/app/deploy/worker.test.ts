@@ -162,6 +162,23 @@ test("serves built SPA, security headers, fallback route, and JS assets inside l
           bodyIncludes: ['id="root"'],
         },
         {
+          path: "/demo",
+          expectedStatus: 200,
+          expectedHeaders: {
+            ...securityHeaders,
+            "cache-control": "must-revalidate",
+          },
+          bodyIncludes: ['id="root"'],
+        },
+        {
+          path: "/screenshot.png",
+          expectedStatus: 200,
+          expectedHeaders: {
+            "content-type": "image/png",
+            "x-content-type-options": "nosniff",
+          },
+        },
+        {
           path: "/maintainer",
           expectedStatus: 200,
           expectedHeaders: {
@@ -184,7 +201,7 @@ test("serves built SPA, security headers, fallback route, and JS assets inside l
     ),
   );
   expect(receipt.ok).toBe(true);
-  expect(receipt.probes).toHaveLength(3);
+  expect(receipt.probes).toHaveLength(5);
 }));
 
 test("returns 503 github_oauth_not_configured when GitHub OAuth secrets are absent", Effect.gen(function* () {

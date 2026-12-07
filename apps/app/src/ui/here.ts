@@ -118,7 +118,11 @@ export function useAct(): Acting {
   };
 }
 
+export const appVersion = "0.1.1";
 export const releases = "https://github.com/SlopDotCash/sloperator/releases/latest";
+export const dmgDownload = "https://github.com/SlopDotCash/sloperator/releases/latest/download/Sloperator.dmg";
+export const repoUrl = "https://github.com/SlopDotCash/sloperator";
+export const slopCashUrl = "https://slop.cash";
 
 export const providerNames: Record<Provider, string> = {
   Claude: "Claude",

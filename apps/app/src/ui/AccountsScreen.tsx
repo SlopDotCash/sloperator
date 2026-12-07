@@ -315,7 +315,7 @@ function AccountRow({ entry, provider, at, acting, signingIn, onAgain, onRemove 
   return (
     <Row className="items-start px-4 py-3.5 transition-colors duration-fast ease-standard hover:bg-surface-raised/40">
       <span className="flex h-5 items-center"><Dot tone={tone} label={label} /></span>
-      <div className="flex w-56 shrink-0 flex-col gap-1">
+      <div className="flex w-44 shrink-0 flex-col gap-1">
         <div className="flex items-center gap-2">
           <span className="truncate text-sm font-medium text-foreground">{entry.label}</span>
           <span className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>

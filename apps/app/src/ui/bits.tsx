@@ -33,7 +33,7 @@ export function Meter({ label, used, children }: MeterProps) {
   const known = used >= 0;
   const spent = Math.min(100, Math.max(0, used));
   return (
-    <div className="flex items-center gap-3 text-xs text-muted-foreground">
+    <div className="flex items-center gap-2.5 text-xs text-muted-foreground">
       <span className="w-14 shrink-0 font-mono font-medium text-muted-foreground">{label}</span>
       <div
         role="meter"
@@ -42,15 +42,15 @@ export function Meter({ label, used, children }: MeterProps) {
         aria-valuemax={100}
         aria-valuenow={known ? spent : undefined}
         aria-valuetext={known ? `${spent}% used` : "not read yet"}
-        className="h-2 min-w-24 flex-1 overflow-hidden rounded-full bg-surface-raised"
+        className="h-2 min-w-14 flex-1 overflow-hidden rounded-full bg-surface-raised"
       >
         <div
           className={cn("h-full rounded-full transition-all duration-fast ease-standard", spent >= 100 ? "bg-destructive" : spent >= 80 ? "bg-warn" : "bg-primary")}
           style={{ width: `${known ? spent : 0}%` }}
         />
       </div>
-      <span className="w-10 shrink-0 text-right font-mono font-bold text-foreground tabular-nums">{known ? `${spent}%` : "–"}</span>
-      {children ? <span className="w-28 shrink-0 text-right font-mono tabular-nums">{children}</span> : null}
+      <span className="w-9 shrink-0 text-right font-mono font-bold text-foreground tabular-nums">{known ? `${spent}%` : "–"}</span>
+      {children ? <span className="w-30 shrink-0 text-right font-mono whitespace-nowrap tabular-nums">{children}</span> : null}
     </div>
   );
 }

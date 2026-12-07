@@ -4,7 +4,7 @@ import { useState } from "react";
 import { AccountsScreen } from "./AccountsScreen.tsx";
 import { Boundary, Dot, Out } from "./bits.tsx";
 import { ContributorScreen } from "./ContributorScreen.tsx";
-import { releases, useDirectory, useSloperator } from "./here.ts";
+import { dmgDownload, releases, useDirectory, useSloperator } from "./here.ts";
 import { MaintainerScreen } from "./MaintainerScreen.tsx";
 import { SlopMark, SlopWordmark } from "./SlopMark.tsx";
 
@@ -29,7 +29,11 @@ function Shown({ view, project, onPickProject }: { view: View; project: string; 
   }
 }
 
-export function App() {
+export interface AppProps {
+  onExitDemo?: () => void;
+}
+
+export function App({ onExitDemo }: AppProps = {}) {
   const [view, setView] = useState<View>("Accounts");
   const [project, setProject] = useState("");
   const [dismissedUnreadable, setDismissedUnreadable] = useState(false);
@@ -44,11 +48,20 @@ export function App() {
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
       {simulated && (
-        <p role="status" className="shrink-0 border-b border-border bg-muted px-4 py-2 text-center text-xs font-medium text-muted-foreground">
-          A demonstration: it signs in to nothing, runs nothing and stores nothing.{" "}
-          <Out href={releases} className="font-bold text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:text-primary">
-            Download the Mac app
+        <p role="status" className="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-border bg-muted px-4 py-2 text-center text-xs font-medium text-muted-foreground">
+          <span>A demonstration: it signs in to nothing, runs nothing and stores nothing.</span>
+          <Out href={dmgDownload} className="font-bold text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:text-primary">
+            Download for macOS
           </Out>
+          {onExitDemo && (
+            <button
+              type="button"
+              onClick={onExitDemo}
+              className="rounded-sm font-medium text-muted-foreground underline decoration-border-strong underline-offset-4 transition-colors duration-fast ease-standard outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              Back to overview
+            </button>
+          )}
         </p>
       )}
       {world.directory.unreadable && !dismissedUnreadable && (

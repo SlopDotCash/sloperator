@@ -7,8 +7,8 @@ import * as TauriHost from "./host.tauri.ts";
 import * as Loop from "./loop.vibe";
 import "./main.css";
 import { simulation } from "./sim/index.ts";
-import { App } from "./ui/App.tsx";
 import { Here, type Sloperator } from "./ui/here.ts";
+import { Shell } from "./ui/Shell.tsx";
 import { worldOver } from "./world.ts";
 
 interface Wiring {
@@ -47,7 +47,7 @@ async function wire(next: Wiring): Promise<void> {
   const here: Sloperator = { world, simulated: !tauri.inTauri, engine: ManagedRuntime.make(Layer.mergeAll(Layer.succeed(engine.World, world), host)) };
   wiring = next;
   running = { here, loop: here.engine.runFork(loop.run()) };
-  root.render(<StrictMode><Here value={here}><App /></Here></StrictMode>);
+  root.render(<StrictMode><Here value={here}><Shell /></Here></StrictMode>);
 }
 
 const flush = () => { world.directory.flush(); };
