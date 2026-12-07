@@ -54,3 +54,5 @@ APPLE_API_ISSUER=<uuid> pnpm desktop:release  # or NOTARY_PROFILE=<name> / APPLE
 ## Deploy the demonstration
 
 `.github/workflows/deploy.yml` builds the web app and deploys it to Cloudflare (`alchemy.run.ts`) at app.slop.cash on every push to `main`, when `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set. By hand: `pnpm exec turbo run build --filter=@repo/app`, then `pnpm run deploy` (`pnpm deploy:plan` previews it).
+
+The desktop app uses the existing Slop Identity service for its Slop session. To enable browser sign-in for GitHub repository access, register a SlopDotCash-owned OAuth app with home page `https://app.slop.cash` and callback `https://app.slop.cash/api/github/callback`. Save its client ID and secret as `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET` in the Sloperator repository's Actions secrets, then run `deploy` on `main`. Alchemy installs the values as Worker secret bindings. **Accounts → GitHub → Use … from gh** also imports an existing local GitHub sign-in.

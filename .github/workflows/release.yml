@@ -124,10 +124,12 @@ jobs:
               fi
             fi
 
-            echo "notarized=true" >> "$GITHUB_OUTPUT"
-            echo "notary_mode=$notary_mode" >> "$GITHUB_OUTPUT"
-            echo "keychain=$keychain" >> "$GITHUB_OUTPUT"
-            echo "key_path=$key_path" >> "$GITHUB_OUTPUT"
+            {
+              echo "notarized=true"
+              echo "notary_mode=$notary_mode"
+              echo "keychain=$keychain"
+              echo "key_path=$key_path"
+            } >> "$GITHUB_OUTPUT"
           else
             if [ "$GITHUB_REF_TYPE" = tag ]; then
               echo "::error::a tagged release requires signing secrets (APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY) and notarization secrets (either APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_P8 or APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID); refusing to publish an unnotarized DMG that Gatekeeper will block"
@@ -138,8 +140,10 @@ jobs:
               exit 1
             fi
             echo "::warning::Apple signing/notarization secrets are missing; building an ad-hoc unnotarized test artifact (allow_unsigned=true)"
-            echo "notarized=false" >> "$GITHUB_OUTPUT"
-            echo "notary_mode=none" >> "$GITHUB_OUTPUT"
+            {
+              echo "notarized=false"
+              echo "notary_mode=none"
+            } >> "$GITHUB_OUTPUT"
           fi
       - id: build
         env:
