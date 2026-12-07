@@ -13,7 +13,7 @@ import {
   Terminal,
   type LucideIcon,
 } from "lucide-react";
-import { appVersion, dmgDownload, releases, repoUrl, slopCashUrl } from "./here.ts";
+import { dmgDownload, releases, repoUrl, slopCashUrl } from "./here.ts";
 import { SlopMark, SlopWordmark } from "./SlopMark.tsx";
 
 interface FeatureItem {
@@ -95,9 +95,6 @@ function LandingHeader({ onTryDemo }: LandingPageProps) {
         <div className="flex items-center gap-2.5">
           <SlopMark size={28} />
           <SlopWordmark />
-          <span className="rounded-sm border border-border bg-card px-1.5 py-0.5 font-mono text-xs font-medium text-muted-foreground tabular-nums">
-            v{appVersion}
-          </span>
         </div>
         <nav aria-label="Primary" className="hidden items-center gap-6 text-sm font-medium text-muted-foreground md:flex">
           <a href="#features" className="rounded-sm transition-colors duration-fast ease-standard outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
@@ -157,7 +154,7 @@ function HeroSection({ onTryDemo }: LandingPageProps) {
         </Button>
       </div>
       <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 font-mono text-xs text-muted-foreground">
-        <span>Sloperator v{appVersion} Universal DMG</span>
+        <span>Universal DMG · Apple silicon and Intel</span>
         <span aria-hidden="true">·</span>
         <a href={releases} target="_blank" rel="noreferrer" className="rounded-sm underline decoration-border-strong underline-offset-4 transition-colors duration-fast ease-standard outline-none hover:text-foreground hover:decoration-primary focus-visible:ring-2 focus-visible:ring-ring">
           Release notes
@@ -358,7 +355,6 @@ function LandingFooter({ onTryDemo }: LandingPageProps) {
         <div className="flex items-center gap-2.5">
           <SlopMark size={20} />
           <SlopWordmark className="text-sm" />
-          <span className="font-mono text-faint">v{appVersion}</span>
         </div>
         <div className="flex flex-wrap items-center gap-5 font-medium">
           <a href={slopCashUrl} target="_blank" rel="noreferrer" className="rounded-sm transition-colors duration-fast ease-standard outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">

@@ -35,7 +35,7 @@ Data lives in `~/Library/Application Support/Sloperator`, secrets in the Keychai
 
 ## Release
 
-Set `version` in `desktop/Cargo.toml`, commit, and push the tag `v<version>`. `.github/workflows/release.yml` builds the universal DMG, signs both `Sloperator.app` and the DMG with Developer ID + Hardened Runtime, notarizes and staples both with Apple, verifies them with `codesign`, `xcrun stapler validate`, and `spctl --assess`, and attaches them to the GitHub release. Tagged releases fail fast if signing or notarization secrets are missing (an unsigned test build is only allowed via `workflow_dispatch` with `allow_unsigned=true`).
+Update the version in `desktop/Cargo.toml`, its package entry in `desktop/Cargo.lock`, and the workspace and app-reported versions. Run the release workflow manually on the candidate branch to inspect its Actions artifact before pushing the matching `v<version>` tag. `.github/workflows/release.yml` builds the universal DMG, signs both `Sloperator.app` and the DMG with Developer ID + Hardened Runtime, notarizes and staples both with Apple, verifies them with `codesign`, `xcrun stapler validate`, and `spctl --assess`, and attaches them to the GitHub release. Tagged releases fail fast if signing or notarization secrets are missing (an ad-hoc test build is only allowed via `workflow_dispatch` with `allow_unsigned=true` and is labeled `-unsigned` in Actions).
 
 Required GitHub repository secrets for CI releases:
 
