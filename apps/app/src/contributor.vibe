@@ -581,7 +581,7 @@ effect function submitted(project: FundedEntry, entry: ItemEntry, facts: Facts, 
       const branch = branchOf(project, entry)
       const existing = try ownPull(handle, project.repo, branch)
       if (existing.url !== "") return existing
-      const home = project.repo.split("/")[0] === handle ? project.repo : try Repo.fork(handle, project.repo)
+      const home = Repo.sameName(project.repo.split("/")[0] ?? "", handle) ? project.repo : try Repo.fork(handle, project.repo)
       try Repo.push(handle, try Repo.workdir(purpose, project.repo), home, branch, true, `refs/heads/${branch}`)
       const opening = try Repo.openPull(handle, project.repo, { title: try cleaned(entry.title), body: try cleaned(text), head: `${home.split("/")[0] ?? handle}:${branch}`, base: project.base })
       const listedNow = try ownPull(handle, project.repo, branch)

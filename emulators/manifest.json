@@ -14,7 +14,7 @@
       ],
       "status": "unverified",
       "contractHash": "2de97bf3de07003effcc15d355d604797ec22319cd0bde86520ddbf58b531284",
-      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
+      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL. Read calls (gh auth status/token, REST GETs, git clone/fetch, push --dry-run) checked read-only against the real service on 2026-12-06; writes, merges and the device-flow sign-in are not."
     },
     {
       "service": "slop",
@@ -27,7 +27,7 @@
       ],
       "status": "unverified",
       "contractHash": "64175aa8bb2ba2d0a9a42a5955dc9aee6787c46e89d8452ac08d8a4f0280cf33",
-      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
+      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL. Public GETs checked read-only against slop.cash on 2026-12-06; sign-in, session and trace upload calls are not."
     },
     {
       "service": "boat",
@@ -40,7 +40,7 @@
       ],
       "status": "unverified",
       "contractHash": "94fd5bb06a4fb8f728411ba28396cc054c1f9c7886ca6573874cd2117c898573",
-      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
+      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL. status, limits, list and info checked read-only against boat 1.0.112 on 2026-12-06; login, new, resume, extend, stop, ssh and push are not."
     },
     {
       "service": "claude",
@@ -53,7 +53,7 @@
       ],
       "status": "unverified",
       "contractHash": "3c48e283a8069f7d40eb739107dce4b8ce04da74668c96bd816dc513bb23a819",
-      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
+      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL. Flags and signed-out replies checked read-only against claude 2.1.331 on 2026-12-06; signed-in replies, login and logout are not."
     },
     {
       "service": "openai",
@@ -66,7 +66,7 @@
       ],
       "status": "unverified",
       "contractHash": "3c48e283a8069f7d40eb739107dce4b8ce04da74668c96bd816dc513bb23a819",
-      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
+      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL. Flags, app-server reads and signed-out replies checked read-only against codex 0.156.1 on 2026-12-06; signed-in runs, login and logout are not."
     },
     {
       "service": "x",
@@ -79,7 +79,7 @@
       ],
       "status": "unverified",
       "contractHash": "3c48e283a8069f7d40eb739107dce4b8ce04da74668c96bd816dc513bb23a819",
-      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
+      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL. Grok CLI not installed on the probe machine; unchecked."
     },
     {
       "service": "google",
@@ -92,7 +92,7 @@
       ],
       "status": "unverified",
       "contractHash": "3c48e283a8069f7d40eb739107dce4b8ce04da74668c96bd816dc513bb23a819",
-      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL."
+      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL. Gemini CLI not installed on the probe machine; unchecked."
     }
   ]
 }

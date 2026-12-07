@@ -135,7 +135,7 @@ function mergeMethodOf(settings: Merging): MergeMethod {
   return settings.allow_merge_commit !== false ? "merge" : settings.allow_squash_merge !== false ? "squash" : "rebase"
 }
 
-const sameRepo = (first: string, second: string) => first.toLowerCase() === second.toLowerCase()
+export const sameName = (first: string, second: string) => first.toLowerCase() === second.toLowerCase()
 
 const paging = (path: string, page: number) => `${path}${path.includes("?") ? "&" : "?"}per_page=${perPage}&page=${page}`
 
@@ -166,7 +166,7 @@ const pullOf = (repo: string, found: PullFound): Pull => {
     branch: found.head.ref,
     headRepo,
     base: found.base.ref,
-    fork: !sameRepo(headRepo, repo),
+    fork: !sameName(headRepo, repo),
     outside: !insiders.includes(found.author_association),
     draft: found.draft ?? false,
   }
@@ -191,7 +191,7 @@ export effect function openPulls(handle: string, repo: string) {
 export effect function pullState(handle: string, repo: string, number: number) {
   const found = try shaped(PullNow, try github(handle, "GET", `/repos/${repo}/pulls/${number}`), "pull request")
   const headRepo = found.head.repo?.full_name ?? ""
-  const pushable = sameRepo(headRepo, repo) ||(headRepo !== "" && (found.maintainer_can_modify ?? false))
+  const pushable = sameName(headRepo, repo) || (headRepo !== "" && (found.maintainer_can_modify ?? false))
   return { open: found.state === "open", merged: found.merged, sha: found.head.sha, pushable } satisfies PullState
 }
 

@@ -99,6 +99,22 @@ export function homeOf(support: string, entry: Pick<AccountEntry, "id" | "provid
   return `${support}/accounts/${entry.provider.toLowerCase()}/${entry.id}`
 }
 
+export effect function codexSession(home: string, thread: string) {
+  const host = try Host
+  const none: readonly string[] = []
+  const entries = effect (path: string) => host.list(path) catch () => none
+  const newest = (names: readonly string[]) => [...names].sort().reverse()
+  for (const year of newest(try entries(`${home}/sessions`))) {
+    for (const month of newest(try entries(`${home}/sessions/${year}`))) {
+      for (const day of newest(try entries(`${home}/sessions/${year}/${month}`))) {
+        const name = (try entries(`${home}/sessions/${year}/${month}/${day}`)).find((each) => each.startsWith("rollout-") && each.endsWith(`${thread}.jsonl`))
+        if (name !== undefined) return host.read(`${home}/sessions/${year}/${month}/${day}/${name}`) catch () => ""
+      }
+    }
+  }
+  return ""
+}
+
 export effect function entryOf(id: string) {
   const entry = (try listed()).accounts.find((held) => held.id === id)
   if (!entry) throw new NoSuchAccount({ handle: id })

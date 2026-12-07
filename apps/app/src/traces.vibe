@@ -1,7 +1,7 @@
 // spec/app/traces/index.md, "Story: Store my traces in slop.cash"; spec/app/traces/index.md, "An upload under way is finished or given up, and the trace is not withheld meanwhile"; spec/app/traces/index.md, "A withheld trace that has not been stored can be shared again"; spec/app/traces/index.md, "The copy on this Mac can be discarded, and what slop.cash holds is not touched by that"
 import type { Event } from "../gen/app__traces.effect.vibe"
 import { Machine, canBeginUpload, canClean, canFailUpload, canWithhold, inSlopCash, waitsForSignIn } from "../gen/app__traces.effect.vibe"
-import { homeOf } from "./accounts.vibe"
+import { codexSession, homeOf } from "./accounts.vibe"
 import { cleanLine, leaks } from "./clean.ts"
 import { World, edit, listed, note, parsed, seconds, within } from "./engine.vibe"
 import { tokenOf } from "./github.vibe"
@@ -81,19 +81,6 @@ effect function claudeFile(home: string, session: string) {
   return ""
 }
 
-effect function codexFile(home: string, thread: string) {
-  const newest = (names: readonly string[]) => [...names].sort().reverse()
-  for (const year of newest(try listOr(`${home}/sessions`))) {
-    for (const month of newest(try listOr(`${home}/sessions/${year}`))) {
-      for (const day of newest(try listOr(`${home}/sessions/${year}/${month}`))) {
-        const name = (try listOr(`${home}/sessions/${year}/${month}/${day}`)).find((each) => each.startsWith("rollout-") && each.endsWith(`${thread}.jsonl`))
-        if (name !== undefined) return try readOr(`${home}/sessions/${year}/${month}/${day}/${name}`)
-      }
-    }
-  }
-  return ""
-}
-
 const linesOf = (text: string) => text.split("\n").filter((line) => line.trim() !== "")
 
 effect function sessionOf(run: Run) {
@@ -104,7 +91,7 @@ effect function sessionOf(run: Run) {
   const id = try sync(() => sessionIdIn(lines, provider === "ChatGPT" ? "thread_id" : "session_id"))
   let file = ""
   if (entry && id !== "" && provider === "Claude") file = try claudeFile(homeOf(host.support, entry), id)
-  if (entry && id !== "" && provider === "ChatGPT") file = try codexFile(homeOf(host.support, entry), id)
+  if (entry && id !== "" && provider === "ChatGPT") file = try codexSession(homeOf(host.support, entry), id)
   return try sync(() => sessionFrom(provider, lines, linesOf(file)))
 }
 

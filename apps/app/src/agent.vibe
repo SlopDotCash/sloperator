@@ -176,26 +176,13 @@ function scanned(lines: readonly string[], code: number, err: string): { outcome
   return { reading, model, outcome: Outcome.Broke({ why: errors.find((error) => error !== "") || result || err.trim() || `exit ${code}` }) }
 }
 
-const newest = (names: readonly string[]) => [...names].sort().reverse()
-
 effect function rolledOutModel(entry: AccountEntry, lines: readonly string[]) {
   const thread = lines.map((line) => worded(at(parsed(line), "thread_id"))).find((id) => id !== "") ?? ""
   if (thread === "") return ""
   const host = try Host
-  const root = `${Accounts.homeOf(host.support, entry)}/sessions`
-  const entries = effect (path: string) => host.list(path) catch () => [] as readonly string[]
-  for (const year of newest(try entries(root))) {
-    for (const month of newest(try entries(`${root}/${year}`))) {
-      for (const day of newest(try entries(`${root}/${year}/${month}`))) {
-        const name = (try entries(`${root}/${year}/${month}/${day}`)).find((each) => each.startsWith("rollout-") && each.endsWith(`${thread}.jsonl`))
-        if (name === undefined) continue
-        const text = host.read(`${root}/${year}/${month}/${day}/${name}`) catch () => ""
-        const context = text.split("\n").map(parsed).find((record) => at(record, "type") === "turn_context")
-        return worded(at(at(context, "payload"), "model"))
-      }
-    }
-  }
-  return ""
+  const text = try Accounts.codexSession(Accounts.homeOf(host.support, entry), thread)
+  const context = text.split("\n").map(parsed).find((record) => at(record, "type") === "turn_context")
+  return worded(at(at(context, "payload"), "model"))
 }
 
 const boxName = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
