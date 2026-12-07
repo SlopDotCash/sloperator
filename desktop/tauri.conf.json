@@ -4,8 +4,8 @@
   "identifier": "cash.slop.sloperator",
   "build": {
     "frontendDist": "../apps/app/dist",
-    "devUrl": "http://localhost:5173",
-    "beforeDevCommand": "pnpm --filter @repo/app dev",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "pnpm --filter @repo/app dev --port 1420 --strictPort",
     "beforeBuildCommand": "pnpm exec turbo run build --filter=@repo/app"
   },
   "app": {
