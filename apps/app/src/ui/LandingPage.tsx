@@ -136,7 +136,7 @@ function HeroSection({ onTryDemo }: LandingPageProps) {
     <section className="mx-auto flex max-w-6xl flex-col items-center px-5 pt-14 pb-12 text-center sm:px-8 sm:pt-20 sm:pb-16">
       <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-border-strong bg-card px-3.5 py-1.5 font-mono text-xs text-muted-foreground">
         <span className="size-2 rounded-full bg-ok" aria-hidden="true" />
-        <span>macOS 14+ · Apple Silicon &amp; Intel · Signed &amp; Notarized</span>
+        <span>macOS 14+ · Apple Silicon &amp; Intel · Native Menu-Bar App</span>
       </div>
       <h1 className="max-w-4xl font-display text-4xl leading-[1.06] font-extrabold tracking-tight text-foreground sm:text-5xl lg:text-6xl">
         Operate your coding subscriptions without hitting a wall.
@@ -301,7 +301,7 @@ function SecuritySection({ onTryDemo }: LandingPageProps) {
               </div>
               <div className="rounded-md border border-border bg-surface-well px-3.5 py-2.5">
                 <dt className="font-mono text-xs text-muted-foreground">Distribution</dt>
-                <dd className="mt-0.5 font-semibold text-foreground">Signed &amp; Notarized DMG</dd>
+                <dd className="mt-0.5 font-semibold text-foreground">Universal DMG Installer</dd>
               </div>
             </dl>
           </div>

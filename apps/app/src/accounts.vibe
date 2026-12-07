@@ -136,9 +136,13 @@ effect function send(id: string, event: One.Event) {
   return try within(try sync(() => world.account(id)), effect { return try (try One.Machine).send(event) })
 }
 
-effect function tell(provider: Provider, event: Many.Event) {
+effect function tell(provider: Provider, event: Many.Event, syncDirectory?: (directory: Directory) => Directory) {
   const world = try World
-  const result = try within(try sync(() => world.roster(provider)), effect { return try (try Many.Machine).send(event) })
+  const result = try within(try sync(() => world.roster(provider)), effect {
+    const next = try (try Many.Machine).send(event)
+    if (syncDirectory !== undefined) try sync(() => world.directory.edit(syncDirectory))
+    return next
+  })
   const directory = try listed()
   const active = directory.accounts.find((held) => held.id === result.state.active)?.label ?? ""
   for (const said of result.out) {
@@ -390,10 +394,14 @@ export effect function add(provider: Provider) {
   try host.write(`${homeOf(host.support, blank)}/.sloperator`, id)
   return try onExit(effect {
     const { seen, expires } = try signedIn(blank, false)
-    const ordinal = (try listed()).accounts.filter((held) => held.provider === provider).length + 1
     try send(id, { type: "signIn", provider, expires })
-    try edit((directory) => ({ ...directory, accounts: [...directory.accounts, { ...blank, label: seen.label || `${provider} ${ordinal}`, plan: seen.plan, ends: seen.ends }] }))
-    try tell(provider, { type: "add", id })
+    try locked(`roster/${provider}`, effect {
+      const ordinal = (try listed()).accounts.filter((held) => held.provider === provider).length + 1
+      try tell(provider, { type: "add", id }, (directory) => ({
+        ...directory,
+        accounts: [...directory.accounts, { ...blank, label: seen.label || `${provider} ${ordinal}`, plan: seen.plan, ends: seen.ends }],
+      }))
+    })
     return id
   }, (exit) => effect {
     if (Exit.isFailure(exit)) try ignore(discard(blank))
@@ -466,15 +474,23 @@ effect function unassigned(id: string) {
 }
 
 export effect function remove(id: string) {
-  const entry = try entryOf(id)
-  const state = try stateOf(id)
-  const roster = try rosterOf(entry.provider)
-  if (roster.active !== id) try tell(entry.provider, { type: "removeOther", id, spent: !One.room(state) })
-  else if (roster.held === 1) try tell(entry.provider, { type: "removeActive", heir: "", heirSpent: false })
-  else if (Many.readyOthers(roster) > 0) try tell(entry.provider, { type: "removeActive", heir: try heirOf(entry.provider, id), heirSpent: false })
-  else try tell(entry.provider, { type: "removeActive", heir: (try listed()).accounts.find((held) => held.provider === entry.provider && held.id !== id)?.id ?? "", heirSpent: true })
-  if (One.canSignOut(state)) try send(id, { type: "signOut" })
-  try edit((directory) => ({ ...directory, accounts: directory.accounts.filter((held) => held.id !== id), contributor: directory.contributor.account === id ? { ...directory.contributor, account: "" } : directory.contributor }))
+  const initial = try entryOf(id)
+  const { entry, state } = try locked(`roster/${initial.provider}`, effect {
+    const found = try entryOf(id)
+    const current = try stateOf(id)
+    const roster = try rosterOf(found.provider)
+    const drop = (directory: Directory): Directory => ({
+      ...directory,
+      accounts: directory.accounts.filter((held) => held.id !== id),
+      contributor: directory.contributor.account === id ? { ...directory.contributor, account: "" } : directory.contributor,
+    })
+    if (roster.active !== id) try tell(found.provider, { type: "removeOther", id, spent: !One.room(current) }, drop)
+    else if (roster.held === 1) try tell(found.provider, { type: "removeActive", heir: "", heirSpent: false }, drop)
+    else if (Many.readyOthers(roster) > 0) try tell(found.provider, { type: "removeActive", heir: try heirOf(found.provider, id), heirSpent: false }, drop)
+    else try tell(found.provider, { type: "removeActive", heir: (try listed()).accounts.find((held) => held.provider === found.provider && held.id !== id)?.id ?? "", heirSpent: true }, drop)
+    return { entry: found, state: current }
+  })
+  if (One.canSignOut(state)) try ignore(send(id, { type: "signOut" }))
   try unassigned(id)
   const vendor = vendors[entry.provider]
   if (vendor.logout.length > 0) try ignore(cli(entry, vendor.logout, { timeout: 60 }))

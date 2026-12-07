@@ -4,7 +4,7 @@ import { Machine, canLapse, usable as isUsable } from "../gen/app__github.effect
 import { World, edit, listed, parsed, seconds, within } from "./engine.vibe"
 import { Host, HostFailed, reasonOf } from "./host.vibe"
 import type { Answer, Ask, Ran } from "./host.vibe"
-import { nothingPaired } from "./world.ts"
+import { type Directory, nothingPaired } from "./world.ts"
 
 export error GitHubRefused { status: number; body: string }
 export error NoSuchAccount { handle: string }
@@ -36,9 +36,13 @@ effect function here() {
   })
 }
 
-effect function send(event: Event) {
+effect function send(event: Event, syncDirectory?: (directory: Directory) => Directory) {
   const world = try World
-  return try within(world.github, effect { return try (try Machine).send(event) })
+  return try within(world.github, effect {
+    const next = try (try Machine).send(event)
+    if (syncDirectory !== undefined) try sync(() => world.directory.edit(syncDirectory))
+    return next
+  })
 }
 
 effect function machineNow() {
@@ -98,8 +102,7 @@ export effect function github(handle: string, method: Ask["method"], path: strin
 
 effect function hold(handle: string, name: string, via: "OAuth" | "Cli") {
   const known = (try listed()).github.some((held) => held.handle === handle)
-  try send({ type: "finishSignIn", handle, known })
-  try edit((directory) => ({
+  try send({ type: "finishSignIn", handle, known }, (directory) => ({
     ...directory,
     github: known
       ? directory.github.map((held) => (held.handle === handle ? { handle, name, via } : held))
@@ -223,8 +226,8 @@ export effect function remove(handle: string) {
   const entries = (try listed()).github
   const entry = entries.find((held) => held.handle === handle)
   if (!entry) throw new NoSuchAccount({ handle })
-  if (state.active === handle) try send({ type: "removeActive", heir: entries.find((held) => held.handle !== handle)?.handle ?? "" })
-  else try send({ type: "removeOther", handle })
+  const drop = (directory: Directory): Directory => ({ ...directory, github: directory.github.filter((held) => held.handle !== handle) })
+  if (state.active === handle) try send({ type: "removeActive", heir: entries.find((held) => held.handle !== handle)?.handle ?? "" }, drop)
+  else try send({ type: "removeOther", handle }, drop)
   try host.keep(tokenName(handle), "")
-  try edit((directory) => ({ ...directory, github: directory.github.filter((held) => held.handle !== handle) }))
 }
