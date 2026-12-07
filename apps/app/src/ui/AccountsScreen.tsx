@@ -377,6 +377,7 @@ function ProviderCard({
   acting,
   signing,
   signingProvider,
+  signingMode,
   signingAgain,
   onStartSignIn,
   onUseLocal,
@@ -391,6 +392,7 @@ function ProviderCard({
   acting: Acting;
   signing: Acting;
   signingProvider: Provider | undefined;
+  signingMode: "browser" | "local" | undefined;
   signingAgain: AccountEntry | undefined;
   onStartSignIn: (provider: Provider, entry: AccountEntry | undefined) => Promise<void>;
   onUseLocal: (provider: Provider) => Promise<void>;
@@ -404,7 +406,7 @@ function ProviderCard({
 
   const program = Accounts.vendors[provider].program;
   const cliEntry = tools.state[program];
-  const isSigningHere = signing.busy && signingProvider === provider;
+  const isSigningHere = signing.busy && signingProvider === provider && signingMode === "browser";
   const auto = `auto-${provider}`;
   const ran = entries.find((entry) => entry.id === state.active);
   const another = readyOthers(state) > 0;
@@ -679,6 +681,7 @@ export function AccountsScreen() {
   const acting = useAct();
   const signing = useAct();
   const [signingProvider, setSigningProvider] = useState<Provider | undefined>(undefined);
+  const [signingMode, setSigningMode] = useState<"browser" | "local" | undefined>(undefined);
   const [signingAgain, setSigningAgain] = useState<AccountEntry | undefined>(undefined);
   const [removingAccount, setRemovingAccount] = useState<AccountEntry | undefined>(undefined);
   const [removingGitHub, setRemovingGitHub] = useState<string | undefined>(undefined);
@@ -686,10 +689,12 @@ export function AccountsScreen() {
   const startProviderSignIn = async (provider: Provider, entry: AccountEntry | undefined) => {
     signing.clear();
     setSigningProvider(provider);
+    setSigningMode("browser");
     setSigningAgain(entry);
     const done = entry ? await signing.act(Accounts.signInAgain(entry.id)) : await signing.act(Accounts.add(provider));
     if (done !== undefined) {
       setSigningProvider(undefined);
+      setSigningMode(undefined);
       setSigningAgain(undefined);
       const id = entry ? entry.id : typeof done === "string" ? done : "";
       if (id !== "") engine.runFork(Accounts.readUsage(id));
@@ -699,10 +704,12 @@ export function AccountsScreen() {
   const takeLocalProviderAccount = async (provider: Provider) => {
     signing.clear();
     setSigningProvider(provider);
+    setSigningMode("local");
     setSigningAgain(undefined);
     const done = await signing.act(Accounts.takeLocal(provider));
     if (done !== undefined) {
       setSigningProvider(undefined);
+      setSigningMode(undefined);
       void localAccounts.refresh();
     }
   };
@@ -711,6 +718,7 @@ export function AccountsScreen() {
     signing.cancel();
     signing.clear();
     setSigningProvider(undefined);
+    setSigningMode(undefined);
     setSigningAgain(undefined);
   };
 
@@ -752,6 +760,7 @@ export function AccountsScreen() {
               acting={acting}
               signing={signing}
               signingProvider={signingProvider}
+              signingMode={signingMode}
               signingAgain={signingAgain}
               onStartSignIn={startProviderSignIn}
               onUseLocal={takeLocalProviderAccount}

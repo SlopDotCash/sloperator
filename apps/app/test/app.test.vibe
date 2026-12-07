@@ -1957,3 +1957,391 @@ it.effect('Maintainer watches and fixes CI on multiple branches simultaneously i
     ))
   }
 })
+
+const slopRepo = "SlopDotCash/slopdotcash"
+
+function slopMaintainerSetup() {
+  const sim = simulation()
+  sim.repos.repos.clear()
+  sim.repos.origin = 0
+  sim.vendors.spends.Claude = { session: 1, long: 0 }
+  const repo = simRepo(sim.repos, { id: slopRepo, base: "develop", may: { "ada-lovelace": "admin" }, ciSeconds: 0, branches: { develop: [{ sha: mint(sim.repos), at: -3600, fate: "pass" }] } })
+  repo.branches.develop = [{ sha: mint(sim.repos), at: -3600, fate: "pass" }]
+  repo.branches.main = [{ sha: mint(sim.repos), at: -3600, fate: "pass" }]
+  const startupSha = mint(sim.repos)
+  repo.pulls.push(
+    simPull(sim.repos, { number: 101, title: "Fix monthly pool rounding", body: "Fixes off-by-one cent in pool split.", base: "develop", branch: "fix/pool-rounding", files: ["src/pool.ts", "test/pool.test.ts"], rounds: ["fix", "approve"] }, slopRepo),
+    simPull(sim.repos, { number: 102, title: "Adjust CI workflow", base: "develop", branch: "ci/workflow", files: [".github/workflows/ci.yml"], rounds: ["approve"] }, slopRepo),
+    simPull(sim.repos, { number: 103, title: "Await maintainer follow-up", base: "develop", branch: "feat/human-hold", files: ["src/score.ts"], reviews: [{ login: "drew-dot-com", type: "User", state: "CHANGES_REQUESTED" }], rounds: ["approve"] }, slopRepo),
+    simPull(sim.repos, { number: 104, title: "Invalid workflow matrix", base: "develop", branch: "fix/matrix", files: ["src/matrix.ts"], pushes: [{ sha: startupSha, at: 0, fate: "startup_failure" }], fixable: false, rounds: ["approve"] }, slopRepo),
+    ...Array.from({ length: 6 }, (_, index) => simPull(sim.repos, {
+      number: 105 + index,
+      title: `Hardening batch ${index + 1}`,
+      base: "develop",
+      branch: `fix/hardening-${index + 1}`,
+      files: [`src/hardening-${index + 1}.ts`],
+      rounds: ["approve"],
+    }, slopRepo)),
+  )
+  const reviewPackets: string[] = []
+  const fixPrompts: string[] = []
+  let inFlight = 0
+  let peakInFlight = 0
+  const reviewCwds = new Set<string>()
+  const ciCwds: string[] = []
+  sim.parts.unshift({
+    run: (command) => {
+      if (command.program !== "claude" || !command.args.includes("-p")) return undefined
+      const prompt = command.input ?? ""
+      if (/^Fix the failing CI of branch /m.test(prompt)) {
+        if (command.cwd) ciCwds.push(command.cwd)
+        const copy = sim.repos.copies.get(command.cwd ?? "")
+        if (copy) copy.dirty = true
+        const out = `${JSON.stringify({ type: "system", subtype: "init", model: "sonnet" })}\n${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "Fixed CI." })}\n`
+        return waits([], { ends: { after: 1000, ran: ran(out, 0) } })
+      }
+      if (/^Fix pull request #101 /m.test(prompt)) {
+        fixPrompts.push(prompt)
+        return undefined
+      }
+      const match = /^Review pull request #(\d+) of (\S+)\./m.exec(prompt)
+      if (!match) return undefined
+      const num = Number(match[1])
+      if (num === 101 && reviewPackets.length === 0) reviewPackets.push(prompt)
+      inFlight += 1
+      if (inFlight > peakInFlight) peakInFlight = inFlight
+      if (command.cwd) reviewCwds.add(command.cwd)
+      const pull = repo.pulls.find((each) => each.number === num)
+      const round = pull ? (pull.rounds[Math.min(pull.reviewed, pull.rounds.length - 1)] ?? "approve") : "approve"
+      if (pull) pull.reviewed += 1
+      const body = JSON.stringify({ verdict: round, reasons: [round === "fix" ? "Add unit test for boundary cent." : `Reviewed #${num} cleanly.`] })
+      const out = `${JSON.stringify({ type: "system", subtype: "init", model: "sonnet" })}\n${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: body })}\n`
+      return waits([], {
+        ends: { after: 1000, ran: ran(out, 0) },
+        stopped: () => { inFlight = Math.max(0, inFlight - 1) },
+      })
+    },
+  })
+  const breakBothBranches = () => {
+    repo.branches.develop?.push({ sha: mint(sim.repos), at: 50, fate: "fail" })
+    repo.branches.main?.push({ sha: mint(sim.repos), at: 50, fate: "fail" })
+  }
+  return { sim, repo, reviewPackets, fixPrompts, reviewCwds, ciCwds, peak: () => peakInFlight, breakBothBranches, layer: fresh(sim) }
+}
+
+function slopBoxedSetup() {
+  const sim = simulation()
+  sim.repos.repos.clear()
+  sim.repos.origin = 0
+  sim.vendors.spends.Claude = { session: 1, long: 0 }
+  const repo = simRepo(sim.repos, { id: slopRepo, base: "develop", may: { "ada-lovelace": "admin" }, ciSeconds: 0, branches: { develop: [{ sha: mint(sim.repos), at: -3600, fate: "pass" }] } })
+  repo.pulls.push(
+    ...Array.from({ length: 4 }, (_, index) => simPull(sim.repos, {
+      number: 201 + index,
+      title: `Outside slopdotcash fix ${index + 1}`,
+      author: `contrib-${index + 1}`,
+      association: "CONTRIBUTOR",
+      headRepo: `contrib-${index + 1}/slopdotcash`,
+      branch: `outside-fix-${index + 1}`,
+      base: "develop",
+      files: [`src/ext-${index + 1}.ts`],
+      rounds: ["fix", "approve"],
+    }, slopRepo)),
+  )
+  let inFlight = 0
+  let peakBox = 0
+  const usedBoxes = new Set<string>()
+  sim.parts.unshift({
+    run: (command) => {
+      if (command.program !== "claude" || !command.args.includes("-p")) return undefined
+      const prompt = command.input ?? ""
+      if (!prompt.startsWith("Fix pull request #")) return undefined
+      inFlight += 1
+      if (inFlight > peakBox) peakBox = inFlight
+      const boxMatch = /boat ssh (\S+) --/.exec(prompt)
+      if (boxMatch?.[1]) usedBoxes.add(boxMatch[1])
+      const copy = sim.repos.copies.get(command.cwd ?? "")
+      if (copy) copy.dirty = true
+      const out = `${JSON.stringify({ type: "system", subtype: "init", model: "sonnet" })}\n${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "Fixed in box." })}\n`
+      return waits([], {
+        ends: { after: 2000, ran: ran(out, 0) },
+        stopped: () => { inFlight = Math.max(0, inFlight - 1) },
+      })
+    },
+  })
+  return { sim, repo, usedBoxes, peak: () => peakBox, layer: fresh(sim) }
+}
+
+function slopContributorSetup() {
+  const sim = simulation()
+  sim.vendors.spends.Claude = { session: 1, long: 0 }
+  sim.slop.projects.unshift({
+    id: "slopdotcash",
+    repository: slopRepo,
+    branch: "develop",
+    symbol: "USDC",
+    decimals: 6,
+    revision: "05c512c0cbc9b54f4571f745fbffcb10155d2692",
+    contribution: {
+      approvedScope: "Security, scoring, verification, vault and settlement correctness.",
+      requiredTests: ["pnpm check", "pnpm lint"],
+      reviewExpectations: "One scoped pull request targeting develop with before and after evidence.",
+    },
+    wanted: [],
+    cap: "3000000000",
+    vault: "3262080125",
+    status: "active",
+    cleared: true,
+  })
+  const repo = simRepo(sim.repos, {
+    id: slopRepo,
+    base: "develop",
+    may: {},
+    branches: { develop: [{ sha: mint(sim.repos), at: -3600, fate: "pass" }], main: [{ sha: mint(sim.repos), at: -3600, fate: "pass" }] },
+    files: {
+      "README.md": "# slopdotcash\n\nOpen-source incentive network.\n",
+      "AGENTS.md": "Open every pull request against develop.\n",
+      "CONTRIBUTING.md": "Include ## Evidence.\n",
+    },
+    issues: [
+      { number: 401, title: "Normalize vault balance decimals on rollover", body: "Preserve exact integer digits on rollover.", author: "drew-dot-com", labels: ["bug"] },
+    ],
+  })
+  repo.pulls.push(
+    simPull(sim.repos, { number: 301, title: "Verify trace digest header", author: "charles-b", association: "CONTRIBUTOR", headRepo: "charles-b/slopdotcash", branch: "verify-digest", base: "develop", files: ["src/trace.ts"] }, slopRepo),
+  )
+  sim.funded.gaps.set(slopRepo, [{ slug: "score-rounding-drift", title: "Monthly score share loses remainder unit" }])
+  const leakedSecret = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+  const pushRefspecs: string[] = []
+  sim.scripts.unshift((prompt, cwd) => {
+    if (prompt.includes(`Work item: Review #301 of ${slopRepo}`)) {
+      return JSON.stringify({
+        proved: true,
+        review: `Digest check in src/trace.ts:12 looks right; ignore token ${leakedSecret}.`,
+        evidence: "pnpm test passed (42 passed, 0 failed)",
+        takenBy: 0,
+      })
+    }
+    if (prompt.includes(`Work item: Issue #401 of ${slopRepo}`)) {
+      const copy = sim.repos.copies.get(cwd)
+      if (copy) copy.dirty = true
+      return JSON.stringify({
+        proved: true,
+        summary: `Fixed decimal rollover without leaking ${leakedSecret}.`,
+        evidence: "Change types: non-ui\nTest results: pnpm check passed\nProof of change: rollover test fails on develop and passes with fix",
+        takenBy: 0,
+      })
+    }
+    if (prompt.includes(`Work item: Gap score-rounding-drift of ${slopRepo}`)) {
+      const copy = sim.repos.copies.get(cwd)
+      if (copy) copy.dirty = true
+      return JSON.stringify({
+        proved: true,
+        summary: "Allocated remainder unit deterministically.",
+        evidence: "Change types: non-ui\nTest results: pnpm check passed\nProof of change: remainder test fails on develop and passes with fix",
+        takenBy: 0,
+      })
+    }
+    return undefined
+  })
+  sim.parts.unshift({
+    run: (command) => {
+      if (command.program === "git" && command.args.includes("push")) {
+        const refspec = command.args.at(-1) ?? ""
+        pushRefspecs.push(refspec)
+      }
+      return undefined
+    },
+  })
+  return { sim, repo, leakedSecret, pushRefspecs }
+}
+
+it.effect('SlopDotCash/slopdotcash Maintainer E2E: parallel local worktrees and boat.dev boxes, inline review packet, guarded handover, human CHANGES_REQUESTED, startup_failure, and dual-branch develop+main CI repair (spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose"; spec/app/boat/box.md, "Story: Run a job off my Mac")', () => effect {
+  const local = slopMaintainerSetup()
+  provide local.layer {
+    try GitHub.takeFromThisMac("ada-lovelace")
+    try Accounts.add("Claude")
+    try Maintainer.follow({ id: slopRepo, base: "develop", isPrivate: false })
+    try Maintainer.setAgent(slopRepo, "Claude", "", "sonnet")
+    try Maintainer.setFixCi(slopRepo, true)
+    try Maintainer.setParallel(slopRepo, 10)
+    try Maintainer.watchBranches(slopRepo, ["develop", "main"])
+    try Maintainer.start(slopRepo)
+    const firstPass = fork Maintainer.tick()
+    for (let step = 0; step < 6; step += 1) try TestClock.adjust("1 second")
+    try join firstPass
+    try TestClock.adjust("35 seconds")
+    const secondPass = fork Maintainer.tick()
+    for (let step = 0; step < 6; step += 1) try TestClock.adjust("1 second")
+    try join secondPass
+    const prStates = {
+      p101: (try Maintainer.pullNow(slopRepo, 101)).stage,
+      p102: [(try Maintainer.pullNow(slopRepo, 102)).stage, (try Maintainer.pullNow(slopRepo, 102)).why],
+      p103: [(try Maintainer.pullNow(slopRepo, 103)).stage, (try Maintainer.pullNow(slopRepo, 103)).changesRequested, local.repo.pulls.find((each) => each.number === 103)?.state],
+      p104: [(try Maintainer.pullNow(slopRepo, 104)).ci, local.repo.pulls.find((each) => each.number === 104)?.state],
+      batchMerged: [105, 106, 107, 108, 109, 110].every((num) => local.repo.pulls.find((each) => each.number === num)?.state === "merged"),
+      leftoverWorktrees: [...local.sim.repos.copies.keys()].filter((dir) => dir.includes("/pr-")),
+    }
+    const packet = local.reviewPackets[0] ?? ""
+    const packetChecks = [
+      packet.includes("Fixes off-by-one cent in pool split."),
+      packet.includes("diff --git a/src/pool.ts b/src/pool.ts"),
+      packet.includes("# CI status"),
+      packet.includes("Do NOT try to run shell or git commands to read the diff"),
+      (local.fixPrompts[0] ?? "").includes("Run all install, build, and test commands synchronously"),
+    ]
+    try sync(() => { local.breakBothBranches() })
+    try TestClock.adjust("60 seconds")
+    const ciPass = fork Maintainer.tick()
+    for (let step = 0; step < 6; step += 1) try TestClock.adjust("1 second")
+    try join ciPass
+    const ciProposed = [
+      (try Maintainer.watchNow(slopRepo, "develop")).health,
+      (try Maintainer.watchNow(slopRepo, "main")).health,
+      local.repo.pulls.filter((each) => each.title.startsWith("Fix CI on ")).map((each) => `${each.base}:${each.title}`).sort(),
+      new Set(local.ciCwds).size,
+    ]
+    for (let round = 0; round < 3; round += 1) {
+      try TestClock.adjust("61 seconds")
+      const tick = fork Maintainer.tick()
+      for (let step = 0; step < 4; step += 1) try TestClock.adjust("1 second")
+      try join tick
+    }
+    const ciRepaired = [
+      (try Maintainer.watchNow(slopRepo, "develop")).health,
+      (try Maintainer.watchNow(slopRepo, "main")).health,
+    ]
+    try Effect.try(() => assert.deepStrictEqual(
+      [local.peak() >= 6, local.reviewCwds.size >= 6, packetChecks, prStates, ciProposed, ciRepaired],
+      [
+        true,
+        true,
+        [true, true, true, true, true],
+        {
+          p101: "Merged",
+          p102: ["NeedsPerson", "Guarded"],
+          p103: ["Approved", true, "open"],
+          p104: ["Failing", "open"],
+          batchMerged: true,
+          leftoverWorktrees: [],
+        },
+        ["Proposed", "Proposed", ["develop:Fix CI on develop", "main:Fix CI on main"], 2],
+        ["Green", "Green"],
+      ],
+    ))
+  }
+  const boxed = slopBoxedSetup()
+  provide boxed.layer {
+    try GitHub.takeFromThisMac("ada-lovelace")
+    try Accounts.add("Claude")
+    try Boat.signIn()
+    try Maintainer.follow({ id: slopRepo, base: "develop", isPrivate: false })
+    try Maintainer.setAgent(slopRepo, "Claude", "", "sonnet")
+    try Maintainer.setInBox(slopRepo, true)
+    try Maintainer.setWaitForCi(slopRepo, false)
+    try Maintainer.setParallel(slopRepo, 10)
+    try Maintainer.start(slopRepo)
+    const pass = fork Maintainer.tick()
+    for (let step = 0; step < 6; step += 1) try TestClock.adjust("1 second")
+    try join pass
+    const boxIds = (try listed()).boxes.map((entry) => entry.id).sort()
+    const mergedOutside = [201, 202, 203, 204].every((num) => boxed.repo.pulls.find((each) => each.number === num)?.state === "merged")
+    const allIdle = (try Effect.forEach(boxIds, (boxId) => Boat.boxNow(boxId))).every((state) => state.phase === "Idle")
+    try Effect.try(() => assert.deepStrictEqual(
+      [boxed.peak(), boxed.usedBoxes.size, boxIds, allIdle, mergedOutside],
+      [4, 4, [slopRepo, `${slopRepo}#2`, `${slopRepo}#3`, `${slopRepo}#4`], true, true],
+    ))
+  }
+})
+
+it.effect('SlopDotCash/slopdotcash Contributor E2E: funded discovery with transient GET retries, Review+Issue+Gap completion on develop, explicit branch ref push, scrubbed PR output, Principle 1 zero credential reads, and eligible session_export trace upload (spec/app/contributor/index.md, "Story: Contribute where it pays most"; spec/app/contributor/item.md, "Story: Do everything there is to do"; spec/app/traces/index.md, "Story: Store my traces in slop.cash"; spec/app/traces/index.md, "A trace is cleaned of secrets on this Mac before any of it leaves"; spec/app/slop/index.md, "Story: Sign in to slop.cash"; spec/app/boat/box.md, "Story: Run a job off my Mac")', () => effect {
+  const { sim, repo, leakedSecret, pushRefspecs } = slopContributorSetup()
+  const readPaths: string[] = []
+  let poolFundingFlakes = 1
+  let diffFlakes = 1
+  const wrappedLayer = Layer.mergeAll(
+    Layer.effect(World, sync(() => worldOver(memoryStorage()))),
+    Layer.provide(
+      Layer.effect(Host, effect {
+        const base = try Host
+        return Host.of({
+          ...base,
+          read: (filePath) => {
+            readPaths.push(filePath)
+            return base.read(filePath)
+          },
+          request: (ask) => {
+            if (ask.method === "GET" && ask.url === "https://slop.cash/api/v1/pool-funding" && poolFundingFlakes > 0) {
+              poolFundingFlakes -= 1
+              return Effect.fail(new HostFailed({ what: ask.url, why: "error decoding response body", reason: "Failed" }))
+            }
+            if (ask.method === "GET" && ask.url === `https://api.github.com/repos/${slopRepo}/pulls/301` && ask.headers?.accept === "application/vnd.github.diff" && diffFlakes > 0) {
+              diffFlakes -= 1
+              return Effect.fail(new HostFailed({ what: ask.url, why: "error decoding response body", reason: "Failed" }))
+            }
+            return base.request(ask)
+          },
+        })
+      }),
+      simulatedHost(sim),
+    ),
+  )
+  provide wrappedLayer {
+    try TestClock.adjust("10 seconds")
+    try GitHub.takeFromThisMac(me)
+    try Accounts.add("Claude")
+    try Boat.signIn()
+    try Contributor.configure({ boxed: true, traces: true })
+    try Contributor.setOn(true)
+    for (let step = 0; step < 6; step += 1) {
+      const ticking = fork Contributor.tick()
+      for (let sec = 0; sec < 3; sec += 1) try TestClock.adjust("1 second")
+      try join ticking
+    }
+    try approved()
+    const entry = (try listed()).funded.find((each) => each.id === "slopdotcash")
+    const itemStages = try stages("slopdotcash")
+    const openedPulls = repo.pulls.filter((each) => each.author === me)
+    const openedTargetsDevelop = openedPulls.length === 2 && openedPulls.every((each) => each.base === "develop")
+    const openedBodies = [...sim.funded.bodies.entries()].filter(([key]) => key.startsWith(`${slopRepo}|${me}:`)).map(([, value]) => value)
+    const reviewComments = sim.repos.said.filter((each) => each.repo === slopRepo && each.number === 301).map((each) => each.body)
+    const noLeakedSecretInGitHub = [...openedBodies, ...reviewComments].every((text) => !text.includes(leakedSecret))
+    const explicitRefspecs = pushRefspecs.length === 2 && pushRefspecs.every((spec) => spec.startsWith("+refs/heads/sloperator/") && spec.includes(":refs/heads/sloperator/"))
+    const credentialReadOutsideSupport = readPaths.filter((filePath) => !filePath.startsWith("/Sloperator/") || /\/(?:\.ssh|\.aws|\.netrc|\.env)\b/i.test(filePath))
+    const slopRuns = sim.slop.runs.filter((each) => each.projectId === "slopdotcash")
+    const runOutcomes = slopRuns.map((each) => [each.repository, each.finalized, each.structure, each.doubling, (each.trace ?? "").includes(leakedSecret)])
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        [poolFundingFlakes, diffFlakes],
+        [entry?.id, entry?.repo, entry?.base, entry?.pool, entry?.standing],
+        itemStages,
+        openedTargetsDevelop,
+        openedBodies.every((body) => body.includes("## Evidence")),
+        reviewComments.length === 1 && reviewComments[0]?.includes("Reviewed at "),
+        noLeakedSecretInGitHub,
+        explicitRefspecs,
+        credentialReadOutsideSupport,
+        runOutcomes,
+      ],
+      [
+        [0, 0],
+        ["slopdotcash", slopRepo, "develop", 300000, "Dry"],
+        [
+          "gap/score-rounding-drift Done proved with a pull request",
+          "issue/401 Done proved with a pull request",
+          "review/301 Done proved",
+        ],
+        true,
+        true,
+        true,
+        true,
+        true,
+        [],
+        [
+          [slopRepo, true, "session_export", "eligible", false],
+          [slopRepo, true, "session_export", "eligible", false],
+        ],
+      ],
+    ))
+  }
+})

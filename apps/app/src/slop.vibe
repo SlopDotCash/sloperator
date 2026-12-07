@@ -137,9 +137,15 @@ effect function held() {
   return try within(world.slop, effect { return try (try Machine).get() })
 }
 
+const transientGetError = (error: unknown) =>
+  error instanceof HostFailed && reasonOf(error) !== "Offline" && reasonOf(error) !== "Stopped"
+
 export effect function slopAsk(ask: Ask) {
   const host = try Host
-  const answer = try host.request(ask)
+  const request = effect { return try host.request(ask) }
+  const answer = ask.method === "GET"
+    ? try retry(request, { schedule: Schedule.spaced("1 second"), times: 1, while: transientGetError })
+    : try request
   if (answer.status < 400) return parsed(answer.body)
   const problem = Option.getOrElse(Schema.decodeUnknownOption(Problem)(parsed(answer.body)), (): Problem => ({}))
   const wait = answer.headers?.["retry-after"] ?? ""

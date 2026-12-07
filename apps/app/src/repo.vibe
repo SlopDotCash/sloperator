@@ -301,6 +301,7 @@ effect function raw(handle: string, path: string, accept: string = "application/
       method: "GET",
       url: `https://api.github.com${path}`,
       headers: { authorization: `Bearer ${token}`, accept, "x-github-api-version": "2022-11-28", "user-agent": "sloperator" },
+      timeout: 60,
     })
   }
   const answer = try retry(request, { schedule: Schedule.spaced("1 second"), times: 1, while: transientHttp })
@@ -309,10 +310,10 @@ effect function raw(handle: string, path: string, accept: string = "application/
   throw new GitHubRefused({ status: answer.status, body: answer.body })
 }
 
-export effect function diffOf(handle: string, repo: string, number: number) {
+export effect function diffOf(handle: string, repo: string, number: number, limit: number = reviewDiffLimit) {
   try validRepo(repo)
   const body = try raw(handle, `/repos/${repo}/pulls/${number}`, "application/vnd.github.diff")
-  return body.length > reviewDiffLimit ? `${body.slice(0, reviewDiffLimit)}\n[diff truncated at ${reviewDiffLimit} characters]` : body
+  return body.length > limit ? `${body.slice(0, limit)}\n[diff truncated at ${limit} characters]` : body
 }
 
 export effect function failedLog(handle: string, repo: string, run: number) {

@@ -12,8 +12,8 @@ import { CannotConfine, NoAccount, OutOfUsage, confines, runAgent, type Confinem
 import * as Boat from "./boat.vibe"
 import { clean } from "./clean.ts"
 import { World, edit, lastObject, listed, note, parsed, seconds, within } from "./engine.vibe"
-import { GitHubRefused, github, tokenOf } from "./github.vibe"
-import { Host, HostFailed, reasonOf } from "./host.vibe"
+import { GitHubRefused, github } from "./github.vibe"
+import { HostFailed, reasonOf } from "./host.vibe"
 import * as Repo from "./repo.vibe"
 import * as Slop from "./slop.vibe"
 import * as Traces from "./traces.vibe"
@@ -305,20 +305,6 @@ effect function taken(project: FundedEntry, entry: ItemEntry, facts: Facts, hand
       return _exhaustive
     }
   }
-}
-
-effect function diffOf(handle: string, repo: string, number: number) {
-  const host = try Host
-  const token = try tokenOf(handle)
-  const answer = try host.request({
-    method: "GET",
-    url: `https://api.github.com/repos/${repo}/pulls/${number}`,
-    headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github.diff", "x-github-api-version": "2022-11-28", "user-agent": "sloperator" },
-    timeout: 60,
-  })
-  if (answer.status === 406) return ""
-  if (answer.status >= 400) throw new GitHubRefused({ status: answer.status, body: answer.body })
-  return answer.body.length > diffLimit ? `${answer.body.slice(0, diffLimit)}\n[cut at ${diffLimit} characters]` : answer.body
 }
 
 effect function brief(project: FundedEntry, handle: string) {
@@ -630,7 +616,7 @@ effect function prepared(project: FundedEntry, entry: ItemEntry, handle: string,
   }
   if (!(try boxable())) throw new Aside({ why: "someone else's code runs only in a container: sign in to boat.dev and turn on Run in a container" })
   const sha = try Repo.checkOutPull(handle, dir, entry.number)
-  const diff = try diffOf(handle, project.repo, entry.number)
+  const diff = try Repo.diffOf(handle, project.repo, entry.number, diffLimit)
   if (diff === "") {
     try Repo.checkOutBranch(handle, dir, project.base)
     try note(logOf(project.id), `${named(entry)} is too large for GitHub to show as one change`, "Bad")
