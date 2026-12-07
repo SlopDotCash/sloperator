@@ -43,7 +43,7 @@ const state = await resolveAlchemyStateLayer<State>({
 });
 
 export default Alchemy.Stack(
-  "Sloperator",
+  "VibestackApp",
   {
     providers,
     state,
