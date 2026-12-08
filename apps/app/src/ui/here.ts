@@ -68,9 +68,9 @@ function failureOf(cause: Cause.Cause<unknown>): Failure {
   if (typeof failure !== "object" || failure === null || !("_tag" in failure) || typeof failure._tag !== "string") return Cause.hasInterruptsOnly(cause) ? nothingFailed : { tag: "Unexpected", why: "" };
   let why = "why" in failure && typeof failure.why === "string" ? failure.why : "";
   if (why === "" && failure._tag === "GitHubRefused") {
-    const body = "body" in failure && typeof failure.body === "string" ? parsedMessage(failure.body) : "";
-    const status = "status" in failure && typeof failure.status === "number" ? `HTTP ${failure.status}` : "";
-    why = body !== "" ? body : status;
+    const status = "status" in failure && typeof failure.status === "number" ? failure.status : 0;
+    const body = "body" in failure && typeof failure.body === "string" ? failure.body : "";
+    why = status > 0 ? GitHub.describeGitHubRefusal(status, body) : parsedMessage(body);
   }
   if (why === "" && failure._tag === "NotInstalled" && "program" in failure && typeof failure.program === "string") {
     why = `${failure.program} is not installed`;

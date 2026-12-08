@@ -15,6 +15,32 @@ schema Hosts { hosts: Record<string, SignedIn[]> }
 schema CallbackStarted { flowId: string; authorizationUrl: string; pollCapability: string; expiresAt: string; pollAfterSeconds: number }
 schema CallbackPolled { status: "pending" | "complete" | "error"; retryAfterSeconds?: number; accessToken?: string; login?: string; name?: string; error?: string }
 schema CallbackProblem { error?: string; message?: string }
+schema GitHubErrorItem { message?: string; resource?: string; field?: string; code?: string }
+schema GitHubErrorBody { message?: string; errors?: (GitHubErrorItem | string)[]; documentation_url?: string }
+
+export function isRateLimitRefusal(status: number, body: string): boolean {
+  return status === 429 || (status === 403 && /rate limit|abuse detection/i.test(body))
+}
+
+export function describeGitHubRefusal(status: number, body: string): string {
+  const decoded = Option.getOrUndefined(Schema.decodeUnknownOption(GitHubErrorBody)(parsed(body)))
+  const message = decoded?.message?.replace(/\s+/g, " ").trim() ?? ""
+  const details = (decoded?.errors ?? [])
+    .map((item) => {
+      if (typeof item === "string") return item.replace(/\s+/g, " ").trim()
+      if (item.message) return item.message.replace(/\s+/g, " ").trim()
+      return [item.resource, item.field, item.code].filter((part) => Boolean(part)).join(" ").trim()
+    })
+    .filter((item) => item !== "" && item !== message)
+  const uniqueDetails = [...new Set(details)]
+  if (message !== "") {
+    const full = uniqueDetails.length > 0 ? `${message} (${uniqueDetails.join("; ")})` : message
+    return `GitHub ${status}: ${full.slice(0, 300)}`
+  }
+  const snippet = body.replace(/\s+/g, " ").trim()
+  if (snippet !== "") return `GitHub ${status}: ${snippet.slice(0, 200)}`
+  return `GitHub answered ${status}`
+}
 
 export const githubCallbackOrigin = "https://app.slop.cash"
 const ghSeconds = 30

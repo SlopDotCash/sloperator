@@ -9,12 +9,12 @@ import { costCents } from "../../gen/app__boat__box.ts";
 import { useMachine as useBox } from "../../gen/app__boat__box.react.ts";
 import { useMachine as useGitHub } from "../../gen/app__github.react.ts";
 import { useMachine as useProject } from "../../gen/app__maintainer.react.ts";
-import { type Project, type Shown, maxParallel, minParallel, shown } from "../../gen/app__maintainer.ts";
+import { type GuardedPolicy, type Project, type Shown, maxParallel, minParallel, shown } from "../../gen/app__maintainer.ts";
 import { useMachine as useWatch } from "../../gen/app__maintainer__ci.react.ts";
 import { type Health, maxAttempts as maxCiAttempts } from "../../gen/app__maintainer__ci.ts";
 import { Machine as PrMachine } from "../../gen/app__maintainer__pr.effect.vibe";
 import { useMachine as usePull } from "../../gen/app__maintainer__pr.react.ts";
-import { type Ci, type Pr, type Stage, type Why, maxAttempts } from "../../gen/app__maintainer__pr.ts";
+import { type Ci, type Pr, type Stage, type Why, maxAttempts, mayTouchGuarded } from "../../gen/app__maintainer__pr.ts";
 import * as Accounts from "../accounts.vibe";
 import { confines } from "../agent.vibe";
 import * as Boat from "../boat.vibe";
@@ -74,10 +74,16 @@ const models: Record<Provider, readonly string[]> = {
   Antigravity: ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high", "gemini-4-neon-medium"],
 };
 const customModelValue = "__custom__";
+const guardedPolicies: readonly GuardedPolicy[] = ["GuardedNone", "GuardedInsiders", "GuardedAll"];
+const guardedPolicyLabels: Record<GuardedPolicy, string> = {
+  GuardedNone: "Ask me (none)",
+  GuardedInsiders: "Auto-fix & merge insiders",
+  GuardedAll: "Auto-fix & merge all",
+};
 
 function handedWhy(state: Pr, project: Project, boxed: boolean): string {
   if (state.why !== "NeedsABox") return whys[state.why];
-  if (state.guarded) return whys.Guarded;
+  if (!mayTouchGuarded(state.guarded, state.outside, project.guardedPolicy)) return whys.Guarded;
   return boxed && !confines[project.provider] ? `${providerNames[project.provider]} cannot be held to a box` : whys.NeedsABox;
 }
 
@@ -172,7 +178,12 @@ function PullRow({ id, pull, project, boxed, acting }: { id: string; pull: PullE
   const done = state.stage === "Merged" || state.stage === "Closed";
   const { tone, label } = stages[state.stage];
   const chipTone: Tone = done ? "Idle" : tone;
-  const meta = [pull.author, state.outside ? "outside" : "", state.guarded ? "guarded" : "", handedWhy(state, project, boxed), state.stage === "NeedsPerson" ? pull.said : ""].filter((part) => part !== "").join(" · ");
+  const guardedTag = state.guarded
+    ? pull.guardedFiles.length > 0
+      ? `guarded (${pull.guardedFiles.slice(0, 2).join(", ")}${pull.guardedFiles.length > 2 ? ` +${pull.guardedFiles.length - 2}` : ""})`
+      : "guarded"
+    : "";
+  const meta = [pull.author, state.outside ? "outside" : "", guardedTag, handedWhy(state, project, boxed), state.stage === "NeedsPerson" ? pull.said : ""].filter((part) => part !== "").join(" · ");
   return (
     <Row className={cn("px-4 py-3.5 transition-colors duration-fast ease-standard hover:bg-surface-raised/40", done && "opacity-60")}>
       <Dot tone={chipTone} label={label} />
@@ -333,6 +344,7 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
   const [branch, setBranch] = useState("");
   const [confirmUnfollow, setConfirmUnfollow] = useState(false);
   const parallelId = useId();
+  const guardedPolicyId = useId();
   if (!state || !boat.state) return null;
   const { id } = entry;
   const { tone, label } = shownAs[shown(state, at)];
@@ -390,6 +402,24 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
           <Toggle label="Run in a container" on={state.inBox} offered={can({ type: "setInBox", on: !state.inBox }) && (boat.state.offered || state.inBox)} busy={acting.busy} set={(on) => void acting.act(Maintainer.setInBox(id, on))} />
           <Toggle label="Watch CI and fix" on={state.fixCi} offered={can({ type: "setFixCi", on: !state.fixCi })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setFixCi(id, on))} />
           <Toggle label="Allow outside code on this Mac" on={state.runsOutsideCode} offered={can({ type: "setRunsOutsideCode", on: !state.runsOutsideCode })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setRunsOutsideCode(id, on))} />
+          <div className="flex flex-wrap items-center gap-2.5 sm:col-span-2">
+            <Label htmlFor={guardedPolicyId} className="text-sm">Guarded files</Label>
+            <Select
+              id={guardedPolicyId}
+              className="h-8 w-56 text-xs"
+              value={state.guardedPolicy}
+              disabled={acting.busy}
+              onChange={(event) => {
+                const next = guardedPolicies.find((policy) => policy === event.target.value);
+                if (next) void acting.act(Maintainer.setGuardedPolicy(id, next));
+              }}
+            >
+              {guardedPolicies.map((policy) => (
+                <option key={policy} value={policy}>{guardedPolicyLabels[policy]}</option>
+              ))}
+            </Select>
+            <span className="text-xs text-muted-foreground">AGENTS.md, CONTRIBUTING.md, workflows, and agent settings</span>
+          </div>
           <div className="flex items-center gap-2.5 sm:col-span-2">
             <Label htmlFor={parallelId} className="text-sm">Parallel jobs</Label>
             <Select

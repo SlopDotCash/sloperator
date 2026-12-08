@@ -11,8 +11,8 @@ import * as Accounts from "./accounts.vibe"
 import { CannotConfine, NoAccount, OutOfUsage, confines, runAgent, type Confinement, type Done } from "./agent.vibe"
 import * as Boat from "./boat.vibe"
 import { clean } from "./clean.ts"
-import { World, edit, lastObject, listed, note, parsed, seconds, within } from "./engine.vibe"
-import { GitHubRefused, github } from "./github.vibe"
+import { World, edit, lastObject, listed, note, seconds, within } from "./engine.vibe"
+import { GitHubRefused, describeGitHubRefusal, github, isRateLimitRefusal } from "./github.vibe"
 import { HostFailed, reasonOf } from "./host.vibe"
 import * as Repo from "./repo.vibe"
 import * as Slop from "./slop.vibe"
@@ -29,7 +29,6 @@ schema Thread { number: number; title: string; html_url: string; body?: string |
 schema Reviewed { user: Login | null; state?: string }
 schema Home { default_branch: string }
 schema Listed { html_url: string; node_id?: string }
-schema Message { message: string }
 schema GapFound { slug: string; title: string; pull?: number }
 schema Inventory { gaps: GapFound[]; issues: number[]; reviews: number[]; proofs: number[] }
 schema Outcome { proved: boolean; summary?: string; review?: string; evidence?: string; takenBy?: number }
@@ -113,14 +112,9 @@ const causes: Record<string, string> = {
   Rejected: "The rules do not allow that step now",
 }
 
-function messageOf(body: string): string {
-  const found = Schema.decodeUnknownOption(Message)(parsed(body))
-  return Option.isSome(found) ? found.value.message : ""
-}
-
 function causeOf(error: { readonly _tag: string; readonly why?: unknown }): string {
   if (error instanceof HostFailed) return reasonOf(error) === "Offline" ? "No network" : error.why
-  if (error instanceof GitHubRefused) return error.status === 401 ? "GitHub no longer accepts the account's sign-in" : messageOf(error.body) === "" ? `GitHub refused (${error.status})` : `GitHub refused: ${messageOf(error.body)}`
+  if (error instanceof GitHubRefused) return error.status === 401 ? "GitHub no longer accepts the account's sign-in" : describeGitHubRefusal(error.status, error.body)
   if (error._tag === "Held" && typeof error.why === "string") return error.why
   return causes[error._tag] ?? "Something went wrong"
 }
@@ -136,9 +130,8 @@ function holdOf(error: { readonly _tag: string; readonly why?: unknown }): Queue
 function refusal(error: unknown): string | undefined {
   if (error instanceof Unpinned) return "the reviewed commit is not known"
   if (error instanceof GitHubRefused) {
-    const definitive = error.status === 404 || error.status === 410 || error.status === 422 || (error.status === 403 && !/rate limit/i.test(error.body))
-    const message = messageOf(error.body)
-    return definitive ? `GitHub answered ${error.status}${message === "" ? "" : `: ${message}`}` : undefined
+    const definitive = error.status === 404 || error.status === 410 || error.status === 422 || (error.status === 403 && !isRateLimitRefusal(error.status, error.body))
+    return definitive ? describeGitHubRefusal(error.status, error.body) : undefined
   }
   if (error instanceof Repo.GitFailed && /\[(remote )?rejected\]|denied|error: 403|protected branch|refusing to allow/i.test(error.why)) return `the push was refused: ${lastLine(error.why)}`
   return undefined

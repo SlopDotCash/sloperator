@@ -4,7 +4,7 @@ import { tokenLogin, type SimGitHub } from "./github.ts";
 import { answered, bearer, ran, sentJson, type Part } from "./part.ts";
 
 export type Fate = "pass" | "fail" | "startup_failure";
-export type Round = "approve" | "fix" | "refuse";
+export type Round = "approve" | "fix" | "refuse" | "close";
 export type May = "admin" | "push" | "pull";
 
 export interface SimCommit {
@@ -40,6 +40,8 @@ export interface SimPull {
   fixable: boolean;
   canModify: boolean;
   refusal: string;
+  mergeStatus?: number;
+  closeReason?: string;
   state: "open" | "merged" | "closed";
 }
 
@@ -289,7 +291,7 @@ function merge(state: SimRepos, repo: SimRepo, pull: SimPull, now: number, sent:
   if (pull.state !== "open") return answered({ message: "Pull Request is not mergeable" }, 405);
   if (!method) return answered({ message: refusedMethods[asked === "squash" || asked === "rebase" ? asked : "merge"] }, 405);
   if (sha !== latest(pull.pushes, now)?.sha) return answered({ message: "Head branch was modified. Review and try the merge again." }, 409);
-  if (pull.refusal !== "") return answered({ message: pull.refusal }, 405);
+  if (pull.refusal !== "") return answered({ message: pull.refusal }, pull.mergeStatus ?? 405);
   pull.state = "merged";
   const landed = mint(state);
   (repo.branches[pull.base] ??= []).push({ sha: landed, at: now, fate: "pass" });
@@ -422,6 +424,14 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
     }
     if (!pull) return undefined;
     if (rest[0] === "pulls" && rest.length === 2) {
+      if (ask.method === "PATCH") {
+        if (!writes) return answered({ message: "Must have write access to Repository." }, 403);
+        const sent = sentJson(ask);
+        if (typeof sent === "object" && sent !== null && "state" in sent && (sent.state === "closed" || sent.state === "open")) {
+          if (pull.state !== "merged") pull.state = sent.state;
+        }
+        return answered(shownAlone(repo, pull, now));
+      }
       if (ask.headers?.accept === "application/vnd.github.diff") return { status: 200, body: diffForPull(pull) };
       return answered(shownAlone(repo, pull, now));
     }
@@ -701,6 +711,11 @@ export function maintainerAgent(state: SimRepos): Reply {
       if (!pull) return undefined;
       const round = pull.rounds[pull.reviewed] ?? "approve";
       pull.reviewed += 1;
+      if (round === "close") {
+        const reasons = [`Closed as ${pull.closeReason ?? "invalid"}.`];
+        const payload = pull.closeReason !== undefined ? { verdict: "close", closeReason: pull.closeReason, reasons } : { verdict: "close", reasons };
+        return `I read the diff against the repository's rules.\n\n${reasons.join("\n")}\n\n${JSON.stringify(payload)}`;
+      }
       const reasons = round === "approve" ? ["One change, with a test that fails without it."] : round === "fix" ? [`${pull.files[0] ?? "The change"} has no test that fails without the fix.`] : ["It replaces working code with a rewrite nobody asked for."];
       return `I read the diff against the repository's rules.\n\n${reasons.join("\n")}\n\n${JSON.stringify({ verdict: round, reasons })}`;
     }

@@ -2,7 +2,7 @@
 import { defaultNeedGb } from "../gen/app__boat.effect.vibe"
 import type { Ci } from "../gen/app__maintainer__pr.effect.vibe"
 import { parsed } from "./engine.vibe"
-import { GitHubRefused, github, tokenOf } from "./github.vibe"
+import { GitHubRefused, describeGitHubRefusal, github, isRateLimitRefusal, tokenOf } from "./github.vibe"
 import { Host, HostFailed, reasonOf } from "./host.vibe"
 import type { Command } from "./host.vibe"
 import * as Base64 from "effect/encoding/Base64"
@@ -34,7 +34,6 @@ schema Label { name: string }
 schema IssueFound { number: number; title: string; html_url: string; body?: string | null; user: Login | null; labels: Label[]; pull_request?: Schema.Unknown }
 schema Forked { full_name: string }
 schema Opened { number: number; html_url: string; head: Head }
-schema Refusal { message: string }
 schema Heavy { memoryGb?: number }
 schema Remote { memoryGb?: number; commands?: Record<string, Heavy> }
 schema Vibestack { remote?: Remote }
@@ -107,7 +106,7 @@ const insiders = ["OWNER", "MEMBER", "COLLABORATOR"]
 const failed = ["failure", "timed_out", "cancelled", "startup_failure", "stale"]
 const broke = ["failure", "timed_out", "startup_failure"]
 const repoPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
-const guardedFiles = ["agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md", "contributing.md", ".mcp.json", ".cursorrules", "vibestack.json"]
+const guardedFilenames = ["agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md", "contributing.md", ".mcp.json", ".cursorrules", "vibestack.json"]
 const guardedDirectories = [".github", ".claude", ".codex", ".cursor", ".gemini", ".grok", ".agents"]
 const instructionFiles = ["README.md", "CONTRIBUTING.md", "AGENTS.md"]
 const logTail = 200
@@ -134,7 +133,7 @@ effect function validRepo(repo: string) {
 
 export function guards(path: string): boolean {
   const parts = path.toLowerCase().split("/")
-  return guardedFiles.includes(parts.at(-1) ?? "") || parts.slice(0, -1).some((part) => guardedDirectories.includes(part))
+  return guardedFilenames.includes(parts.at(-1) ?? "") || parts.slice(0, -1).some((part) => guardedDirectories.includes(part))
 }
 
 function mergeMethodOf(settings: Merging): MergeMethod {
@@ -202,11 +201,21 @@ export effect function pullState(handle: string, repo: string, number: number) {
   return { open: found.state === "open", merged: found.merged, sha: found.head.sha, pushable } satisfies PullState
 }
 
-export effect function guardedChange(handle: string, repo: string, number: number) {
+export effect function guardedFiles(handle: string, repo: string, number: number) {
   const found = try paged((page) => effect {
     return try shaped(Schema.Array(FileFound), try github(handle, "GET", paging(`/repos/${repo}/pulls/${number}/files`, page)), "changed files")
   }, fileListPages)
-  return !found.complete || found.items.some((file) => guards(file.filename) || guards(file.previous_filename ?? ""))
+  const matched: string[] = []
+  for (const file of found.items) {
+    if (guards(file.filename) && !matched.includes(file.filename)) matched.push(file.filename)
+    if (file.previous_filename && guards(file.previous_filename) && !matched.includes(file.previous_filename)) matched.push(file.previous_filename)
+  }
+  if (!found.complete) matched.push("(file list truncated)")
+  return matched
+}
+
+export effect function guardedChange(handle: string, repo: string, number: number) {
+  return (try guardedFiles(handle, repo, number)).length > 0
 }
 
 export effect function checksAt(handle: string, repo: string, sha: string) {
@@ -255,13 +264,18 @@ export effect function review(handle: string, repo: string, number: number, sha:
   try github(handle, "POST", `/repos/${repo}/pulls/${number}/reviews`, { commit_id: sha, event: "COMMENT", body })
 }
 
+export effect function closePull(handle: string, repo: string, number: number) {
+  try validRepo(repo)
+  try github(handle, "PATCH", `/repos/${repo}/pulls/${number}`, { state: "closed" })
+}
+
 export effect function mergePinned(handle: string, repo: string, number: number, sha: string) {
   const settings = Option.getOrElse(Schema.decodeUnknownOption(Merging)(try github(handle, "GET", `/repos/${repo}`)), (): Merging => ({}))
   return github(handle, "PUT", `/repos/${repo}/pulls/${number}/merge`, { sha, merge_method: mergeMethodOf(settings) }) |> Effect.map(%, (): Merge => ({ merged: true, why: "" })) catch effect (error) => match (error) {
     when GitHubRefused: do {
-      if (error.status !== 405 && error.status !== 409 && error.status !== 422) throw error
-      const refusal = Schema.decodeUnknownOption(Refusal)(parsed(error.body))
-      const answer: Merge = { merged: false, why: Option.isSome(refusal) ? refusal.value.message : `GitHub answered ${error.status}` }
+      const permanent403 = error.status === 403 && !isRateLimitRefusal(error.status, error.body)
+      if (!permanent403 && error.status !== 405 && error.status !== 409 && error.status !== 422) throw error
+      const answer: Merge = { merged: false, why: describeGitHubRefusal(error.status, error.body) }
       answer
     };
     default: throw error;

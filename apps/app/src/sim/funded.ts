@@ -149,8 +149,10 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
         return undefined;
       }
       if (rest.length === 2 && ask.method === "PATCH") {
+        const sent = sentJson(ask);
+        if (said(sent, "state") !== undefined) return undefined;
         if (pull.author !== login && !repo.may[login]) return answered({ message: "Must have write access." }, 403);
-        funded.bodies.set(ref, said(sentJson(ask), "body") ?? bodyOf(funded, repo, pull));
+        funded.bodies.set(ref, said(sent, "body") ?? bodyOf(funded, repo, pull));
         return answered({ number: pull.number, html_url: `https://github.com/${repo.id}/pull/${pull.number}` });
       }
       return undefined;

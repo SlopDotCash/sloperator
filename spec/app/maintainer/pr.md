@@ -21,16 +21,25 @@ that changes the files Sloperator and CI take their orders from (AGENTS.md,
 CONTRIBUTING.md, workflows, agent settings) is marked guarded.
 
 ```quint
+import index as M from "./index"
+
 type Stage = Unseen | Found | Reviewing | Fixing | Approved | Merging | Merged | NeedsPerson | Closed
 type Ci = NoChecks | Pending | Passing | Failing
 type Verdict = Approve | AskForFix | Refuse
+type CloseReason = NotClosedByReview | Duplicate | Superseded | Useless | Adversarial
 type Why = NoReason | OutOfAttempts | Refused | Guarded | NeedsABox | MergeRefused | NoVerdict | CannotPush
 type Pr = { stage: Stage, ci: Ci, head: int, approvedHead: int, attempts: int, why: Why, outside: bool,
-  guarded: bool, changesRequested: bool, mergedCi: Ci, mergedWithoutWaiting: bool }
+  guarded: bool, changesRequested: bool, mergedCi: Ci, mergedWithoutWaiting: bool,
+  mergedGuardedPolicy: M::GuardedPolicy, closedBy: CloseReason }
 
 pure val maxAttempts = 3
 pure val initial: Pr = { stage: Unseen, ci: NoChecks, head: 0, approvedHead: -1, attempts: 0, why: NoReason,
-  outside: false, guarded: false, changesRequested: false, mergedCi: NoChecks, mergedWithoutWaiting: false }
+  outside: false, guarded: false, changesRequested: false, mergedCi: NoChecks, mergedWithoutWaiting: false,
+  mergedGuardedPolicy: M::GuardedNone, closedBy: NotClosedByReview }
+
+pure val guardedPolicyValues = Set(M::GuardedNone, M::GuardedInsiders, M::GuardedAll)
+pure val policyValues = Set(M::GuardedNone, M::GuardedInsiders, M::GuardedAll)
+pure val reasonValues = Set(NotClosedByReview, Duplicate, Superseded, Useless, Adversarial)
 
 pure def open(p: Pr): bool = p.stage != Unseen and p.stage != Merged and p.stage != Closed
 pure def canSee(p: Pr, outside: bool, guarded: bool): bool = p.stage == Unseen
@@ -67,26 +76,66 @@ pure def sometimesApprovedAfterALostReview(p: Pr): bool = p.stage == Approved an
 pure val eval_witness_sometimesAReviewGaveNoVerdict =
   (("see", false, false), "beginReview", "loseReview", "beginReview", "loseReview", "beginReview", "loseReview")
 pure val eval_witness_sometimesApprovedAfterALostReview =
-  (("see", false, false), "beginReview", "loseReview", "beginReview", ("judge", Approve, true))
+  (("see", false, false), "beginReview", "loseReview", "beginReview", ("judge", Approve, true, M::GuardedInsiders))
 ```
 
-### An approval is for the commits that were reviewed, and a guarded pull request goes to the person
+### An approval is for the commits that were reviewed, and guarded pull requests follow the project's guarded-file policy
 
-A refusal sends the pull request to the person. An approval records the
-commits it was given, unless the pull request is guarded: then it goes to the
-person instead. A request for a fix starts one, unless the tries are used up
-or the code may not run where the work is placed; then it goes to the person.
+A refusal sends the pull request to the person and leaves it open on GitHub.
+An approval records the commits it was given, unless the pull request is
+guarded and the project's guarded-file policy withholds it (`GuardedNone`
+blocks every guarded pull request; `GuardedInsiders` allows insiders and
+blocks outside contributors; `GuardedAll` allows all guarded pull requests):
+then it goes to the person instead. A request for a fix starts one unless
+guarded-file policy withholds it, tries are used up, or the code may not run
+where the work is placed; then it goes to the person.
 
 ```quint
+pure def mayTouchGuarded(guarded: bool, outside: bool, policy: M::GuardedPolicy): bool =
+  not(guarded) or policy == M::GuardedAll or (policy == M::GuardedInsiders and not(outside))
+pure def lawGuardedPolicyControlsGuardedChanges(guarded: bool, outside: bool, policy: M::GuardedPolicy): bool =
+  (guarded and policy == M::GuardedNone implies not(mayTouchGuarded(guarded, outside, policy))) and
+  (guarded and outside and policy == M::GuardedInsiders implies not(mayTouchGuarded(guarded, outside, policy))) and
+  (guarded and not(outside) and policy == M::GuardedInsiders implies mayTouchGuarded(guarded, outside, policy)) and
+  (guarded and policy == M::GuardedAll implies mayTouchGuarded(guarded, outside, policy))
 pure def handOver(why: Why, p: Pr): Pr = { ...p, stage: NeedsPerson, why: why }
-pure def canJudge(p: Pr, verdict: Verdict, mayRun: bool): bool = p.stage == Reviewing
-pure def judge(p: Pr, verdict: Verdict, mayRun: bool): Pr =
+pure def canJudge(p: Pr, verdict: Verdict, mayRun: bool, guardedPolicy: M::GuardedPolicy): bool = p.stage == Reviewing
+pure def judge(p: Pr, verdict: Verdict, mayRun: bool, guardedPolicy: M::GuardedPolicy): Pr =
   if (verdict == Refuse) handOver(Refused, p)
   else if (verdict == Approve)
-    (if (p.guarded) handOver(Guarded, p) else { ...p, stage: Approved, approvedHead: p.head })
+    (if (not(mayTouchGuarded(p.guarded, p.outside, guardedPolicy))) handOver(Guarded, p)
+     else { ...p, stage: Approved, approvedHead: p.head })
+  else if (not(mayTouchGuarded(p.guarded, p.outside, guardedPolicy))) handOver(Guarded, p)
   else if (p.attempts >= maxAttempts) handOver(OutOfAttempts, p)
   else if (not(mayRun)) handOver(NeedsABox, p)
   else { ...p, stage: Fixing }
+```
+
+### Sloperator closes a pull request through review only when it is duplicate, superseded, useless, or adversarial
+
+A normal refusal hands the pull request to the person and leaves it open on
+GitHub. Sloperator closes a pull request itself during review only with one
+of four explicit reasons: `Duplicate`, `Superseded`, `Useless`, or
+`Adversarial`. Approvals, fix requests, and general refusals never close a
+pull request.
+
+```quint
+pure def isReviewCloseReason(reason: CloseReason): bool =
+  reason == Duplicate or reason == Superseded or reason == Useless or reason == Adversarial
+pure def canCloseByReview(p: Pr, reason: CloseReason): bool =
+  p.stage == Reviewing and isReviewCloseReason(reason)
+pure def closeByReview(p: Pr, reason: CloseReason): Pr =
+  { ...p, stage: Closed, why: NoReason, closedBy: reason }
+pure def alwaysClosedByReviewHasAValidReason(p: Pr): bool =
+  p.closedBy != NotClosedByReview implies (p.stage == Closed and isReviewCloseReason(p.closedBy))
+pure def stepJudgeNeverClosesAPullRequest(before: Pr, via: str, after: Pr): bool =
+  via == "judge" implies after.stage != Closed
+pure def stepReviewOnlyClosesWithAValidReason(before: Pr, via: str, after: Pr): bool =
+  via == "closeByReview" implies (before.stage == Reviewing and after.stage == Closed and isReviewCloseReason(after.closedBy))
+pure def sometimesClosedByReview(p: Pr): bool =
+  p.stage == Closed and isReviewCloseReason(p.closedBy)
+pure val eval_witness_sometimesClosedByReview =
+  (("see", false, false), "beginReview", ("closeByReview", Duplicate))
 ```
 
 ### A fix runs the code, so an outsider's code is fixed only in a container or with the person's leave
@@ -125,7 +174,7 @@ pure def giveUpFix(p: Pr): Pr = worked(0, p)
 Sloperator's own fix can touch the files it and CI take their orders from,
 most often a workflow it edited to make CI pass. That fix is pushed like any
 other and reviewed again, and the pull request is guarded from then on, so
-an approval sends it to the person instead of merging.
+approval and merge follow the project's guarded-file policy.
 
 ```quint
 pure def canPushGuardedFix(p: Pr): bool = p.stage == Fixing
@@ -135,8 +184,8 @@ pure def stepAGuardedFixGuardsThePullRequest(before: Pr, via: str, after: Pr): b
 pure def sometimesAGuardedFixGoesToThePerson(p: Pr): bool =
   p.stage == NeedsPerson and p.why == Guarded and p.attempts > 0
 pure val eval_witness_sometimesAGuardedFixGoesToThePerson =
-  (("see", false, false), "beginReview", ("judge", AskForFix, true), "pushGuardedFix", "beginReview",
-   ("judge", Approve, true))
+  (("see", false, false), "beginReview", ("judge", AskForFix, true, M::GuardedNone), "pushGuardedFix", "beginReview",
+   ("judge", Approve, true, M::GuardedNone))
 ```
 
 ### A fix that cannot be pushed goes to the person
@@ -163,7 +212,7 @@ pure def canLoseBox(p: Pr): bool = p.stage == Fixing and p.outside
 pure def loseBox(p: Pr): Pr = handOver(NeedsABox, p)
 pure def stepLosingABoxCountsNoAttempt(before: Pr, via: str, after: Pr): bool =
   via == "loseBox" implies (after.attempts == before.attempts and after.head == before.head)
-pure val eval_witness_canLoseBox = (("see", true, false), "beginReview", ("judge", AskForFix, true), "loseBox")
+pure val eval_witness_canLoseBox = (("see", true, false), "beginReview", ("judge", AskForFix, true, M::GuardedInsiders), "loseBox")
 ```
 
 ### CI reports on the newest commits
@@ -176,9 +225,10 @@ pure def reportCi(p: Pr, ci: Ci): Pr = { ...p, ci: ci }
 ### An approved pull request whose CI fails is fixed like any other
 
 ```quint
-pure def canRepair(p: Pr, mayRun: bool): bool = p.stage == Approved and p.ci == Failing
-pure def repair(p: Pr, mayRun: bool): Pr =
-  if (p.attempts >= maxAttempts) handOver(OutOfAttempts, p)
+pure def canRepair(p: Pr, mayRun: bool, guardedPolicy: M::GuardedPolicy): bool = p.stage == Approved and p.ci == Failing
+pure def repair(p: Pr, mayRun: bool, guardedPolicy: M::GuardedPolicy): Pr =
+  if (not(mayTouchGuarded(p.guarded, p.outside, guardedPolicy))) handOver(Guarded, p)
+  else if (p.attempts >= maxAttempts) handOver(OutOfAttempts, p)
   else if (not(mayRun)) handOver(NeedsABox, p)
   else { ...p, stage: Fixing }
 ```
@@ -200,21 +250,25 @@ pure def sometimesHeldByChangesRequested(p: Pr): bool = p.stage == Approved and 
 
 ### Sloperator merges only what it approved, never on failing CI, and waits for CI unless told not to
 
-The project's setting says whether a merge waits for CI to finish. Without
-waiting, a pull request merges while its checks still run; a check that has
-already failed, or an unresolved human request for changes, stops the merge
-either way.
+The project's settings say whether a merge waits for CI to finish and whether
+guarded pull requests may be merged. Without waiting, a pull request merges
+while its checks still run; a check that has already failed, an unresolved
+human request for changes, or a guarded change disallowed by the project's
+guarded-file policy stops the merge either way.
 
 ```quint
-pure def canMerge(p: Pr, waitForCi: bool): bool =
-  p.stage == Approved and p.approvedHead == p.head and not(p.guarded) and not(p.changesRequested) and
+pure def canMerge(p: Pr, waitForCi: bool, guardedPolicy: M::GuardedPolicy): bool =
+  p.stage == Approved and p.approvedHead == p.head and
+  mayTouchGuarded(p.guarded, p.outside, guardedPolicy) and
+  not(p.changesRequested) and
   p.ci != Failing and (p.ci != Pending or not(waitForCi))
-pure def merge(p: Pr, waitForCi: bool): Pr =
-  { ...p, stage: Merging, mergedCi: p.ci, mergedWithoutWaiting: not(waitForCi) }
+pure def merge(p: Pr, waitForCi: bool, guardedPolicy: M::GuardedPolicy): Pr =
+  { ...p, stage: Merging, mergedCi: p.ci, mergedWithoutWaiting: not(waitForCi), mergedGuardedPolicy: guardedPolicy }
 pure def canMerged(p: Pr): bool = p.stage == Merging
 pure def merged(p: Pr): Pr = { ...p, stage: Merged }
 pure def alwaysOnlyApprovedCommitsMerge(p: Pr): bool =
-  (p.stage == Merging or p.stage == Merged) implies (p.approvedHead == p.head and not(p.guarded))
+  (p.stage == Merging or p.stage == Merged) implies
+    (p.approvedHead == p.head and mayTouchGuarded(p.guarded, p.outside, p.mergedGuardedPolicy))
 pure def alwaysNeverMergedOnFailingCi(p: Pr): bool =
   (p.stage == Merging or p.stage == Merged) implies
     (p.mergedCi != Failing and (p.mergedCi != Pending or p.mergedWithoutWaiting))
@@ -262,7 +316,7 @@ open pull request at any stage.
 pure def canRetry(p: Pr): bool = p.stage == NeedsPerson
 pure def retry(p: Pr): Pr = { ...p, stage: Found, why: NoReason, attempts: 0 }
 pure def canClose(p: Pr): bool = open(p)
-pure def close(p: Pr): Pr = { ...p, stage: Closed, why: NoReason }
+pure def close(p: Pr): Pr = { ...p, stage: Closed, why: NoReason, closedBy: NotClosedByReview }
 ```
 
 ### A pull request reopened on GitHub is seen again and reviewed from the start
@@ -274,20 +328,25 @@ changes now.
 ```quint
 pure def canReopen(p: Pr, guarded: bool): bool = p.stage == Closed
 pure def reopen(p: Pr, guarded: bool): Pr =
-  { ...p, stage: Found, why: NoReason, attempts: 0, head: p.head + 1, ci: Pending, guarded: guarded }
+  { ...p, stage: Found, why: NoReason, closedBy: NotClosedByReview, attempts: 0, head: p.head + 1, ci: Pending, guarded: guarded }
 pure def stepAClosedPullRequestComesBackOnlyAsNew(before: Pr, after: Pr): bool =
   (before.stage == Closed and after.stage != Closed) implies
     (after.stage == Found and after.attempts == 0 and after.approvedHead < after.head)
 pure val eval_witness_canReopen = (("see", false, false), "close", ("reopen", false))
 ```
 
-### A pull request can merge after a fix, merge without waiting, and end with the person
+### A pull request can merge after a fix, merge without waiting, merge a guarded insider change, and end with the person
 
 ```quint
 pure def sometimesMergedAfterAFix(p: Pr): bool = p.stage == Merged and p.attempts > 0 and p.mergedCi == Passing
 pure def sometimesMergedWithoutWaiting(p: Pr): bool = p.stage == Merged and p.mergedCi == Pending
+pure def sometimesInsiderGuardedPrMerges(p: Pr): bool =
+  p.stage == Merged and p.guarded and not(p.outside) and p.mergedGuardedPolicy == M::GuardedInsiders
 pure def sometimesOutOfAttempts(p: Pr): bool = p.stage == NeedsPerson and p.why == OutOfAttempts
 pure val eval_witness_sometimesMergedAfterAFix =
-  (("see", false, false), "beginReview", ("judge", AskForFix, true), "pushFix", "beginReview",
-   ("judge", Approve, true), ("reportCi", Passing), ("merge", true), "merged")
+  (("see", false, false), "beginReview", ("judge", AskForFix, true, M::GuardedInsiders), "pushFix", "beginReview",
+   ("judge", Approve, true, M::GuardedInsiders), ("reportCi", Passing), ("merge", true, M::GuardedInsiders), "merged")
+pure val eval_witness_sometimesInsiderGuardedPrMerges =
+  (("see", false, true), "beginReview", ("judge", Approve, true, M::GuardedInsiders), ("reportCi", Passing),
+   ("merge", true, M::GuardedInsiders), "merged")
 ```

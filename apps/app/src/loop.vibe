@@ -9,7 +9,7 @@ import { Machine as ProjectMachine } from "../gen/app__maintainer.effect.vibe"
 import { type Hold, shown } from "../gen/app__maintainer.ts"
 import { Machine as CiMachine } from "../gen/app__maintainer__ci.effect.vibe"
 import { Machine as PrMachine } from "../gen/app__maintainer__pr.effect.vibe"
-import type { Why } from "../gen/app__maintainer__pr.ts"
+import { type Why, mayTouchGuarded } from "../gen/app__maintainer__pr.ts"
 import { Machine as SlopMachine } from "../gen/app__slop.effect.vibe"
 import { Machine as TraceMachine } from "../gen/app__traces.effect.vibe"
 import { waitsForSignIn } from "../gen/app__traces.ts"
@@ -17,6 +17,7 @@ import * as Accounts from "./accounts.vibe"
 import * as Boat from "./boat.vibe"
 import * as Contributor from "./contributor.vibe"
 import { World, edit, listed, note, stamp, told, within } from "./engine.vibe"
+import { GitHubRefused, describeGitHubRefusal } from "./github.vibe"
 import { Host } from "./host.vibe"
 import * as Maintainer from "./maintainer.vibe"
 import * as Slop from "./slop.vibe"
@@ -58,7 +59,11 @@ effect function guarded<A, E, R>(name: string, program: A!E!R) {
   const ended = try exit(program)
   if (!Exit.isFailure(ended) || Cause.hasInterruptsOnly(ended.cause)) return
   const failure = Option.getOrUndefined(Cause.findErrorOption(ended.cause))
-  const why = typeof failure === "object" && failure !== null && "why" in failure && typeof failure.why === "string" ? `: ${failure.why}` : ""
+  const why = failure instanceof GitHubRefused
+    ? `: ${describeGitHubRefusal(failure.status, failure.body)}`
+    : typeof failure === "object" && failure !== null && "why" in failure && typeof failure.why === "string"
+      ? `: ${failure.why}`
+      : ""
   const text = `${name} stopped and will run again${why}`
   if ((try listed()).logs.app?.at(-1)?.text !== text) try note("app", text, "Bad")
 }
@@ -97,7 +102,10 @@ export effect function needsNow(): Need[]!!World {
     for (const pull of entry.pulls) {
       const state = try within(try sync(() => world.pull(entry.id, pull.number)), effect { return try (try PrMachine).get() })
       if (state.stage === "NeedsPerson") {
-        const reason = state.why === "NeedsABox" && state.guarded ? whys.Guarded : (whys[state.why] || "it needs a decision")
+        const guardedLabel = pull.guardedFiles.length > 0 ? `it changes guarded files (${pull.guardedFiles.slice(0, 4).join(", ")}${pull.guardedFiles.length > 4 ? ` +${pull.guardedFiles.length - 4} more` : ""})` : whys.Guarded
+        const reason = state.why === "Guarded" || (state.why === "NeedsABox" && !mayTouchGuarded(state.guarded, state.outside, project.guardedPolicy))
+          ? guardedLabel
+          : (whys[state.why] || "it needs a decision")
         needs.push({ key: `pull/${entry.id}/${pull.number}`, area: "Maintainer", text: `${entry.id} #${pull.number} needs you: ${reason}` })
       }
     }

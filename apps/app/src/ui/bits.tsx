@@ -161,7 +161,7 @@ export function Failed({ tag, why = "" }: FailedProps) {
   return (
     <div role="alert" className="flex flex-col gap-1 rounded-md border border-destructive/45 bg-destructive/10 px-3 py-2 text-sm text-destructive">
       <p className="font-semibold">{known ?? (why === "" ? "That did not work" : why)}</p>
-      {known !== undefined && why !== "" ? <p className="line-clamp-3 font-mono text-xs wrap-break-word text-muted-foreground">{why}</p> : null}
+      {known !== undefined && why !== "" ? <p className="font-mono text-xs wrap-break-word text-muted-foreground">{why}</p> : null}
     </div>
   );
 }

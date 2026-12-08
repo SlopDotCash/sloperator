@@ -20,31 +20,35 @@ Sloperator offers only repositories where the active GitHub account may
 merge. A project starts unfollowed and stopped, with no model or
 instructions of its own and no branch watched: waiting for CI before it
 merges, not fixing CI, working on this Mac, never running an outsider's
-code here, and running up to ten pull-request and CI jobs in parallel. A
-maintainer run's trace always stays on this Mac, cleaned
-([Traces](../traces/index.md)). Following it changes nothing else.
+code here, letting insiders' guarded-file changes be auto-fixed and merged
+while holding outsiders' guarded-file changes for the person, and running up
+to ten pull-request and CI jobs in parallel. A maintainer run's trace always
+stays on this Mac, cleaned ([Traces](../traces/index.md)). Following it
+changes nothing else.
 
 ```quint
 import index as A from "../accounts/index"
 
 type Phase = Stopped | Watching | Working | Held
 type Hold = NotHeld | NoAccount | OutOfUsage | NoGitHub | Offline | ModelUnavailable
+type GuardedPolicy = GuardedNone | GuardedInsiders | GuardedAll
 type Project = { followed: bool, phase: Phase, hold: Hold, provider: A::Provider, account: str, model: str,
   prompt: str, waitForCi: bool, fixCi: bool, branches: Set[str], inBox: bool, runsOutsideCode: bool,
-  parallel: int, beat: int }
+  guardedPolicy: GuardedPolicy, parallel: int, beat: int }
 
 pure val minParallel = 1
 pure val maxParallel = 10
 
 pure val initial: Project = { followed: false, phase: Stopped, hold: NotHeld, provider: A::Claude, account: "",
   model: "", prompt: "", waitForCi: true, fixCi: false, branches: Set(), inBox: false, runsOutsideCode: false,
-  parallel: maxParallel, beat: 0 }
+  guardedPolicy: GuardedInsiders, parallel: maxParallel, beat: 0 }
 
 pure val modelValues = Set("", "opus", "sonnet")
 pure val accountValues = Set("", "a")
 pure val promptValues = Set("", "Squash everything.")
 pure val branchValues = Set("main", "develop")
 pure val providerValues = Set(A::Claude, A::ChatGPT)
+pure val policyValues = Set(GuardedNone, GuardedInsiders, GuardedAll)
 pure val parallelValues = Set(1, 4, 10)
 pure val atValues = Set(5, 60, 300)
 pure val holdValues = Set(NotHeld, NoAccount, OutOfUsage, ModelUnavailable)
@@ -87,6 +91,24 @@ pure def canSetInBox(p: Project, on: bool): bool = p.followed and on != p.inBox
 pure def setInBox(p: Project, on: bool): Project = { ...p, inBox: on }
 pure def canSetRunsOutsideCode(p: Project, on: bool): bool = p.followed and on != p.runsOutsideCode
 pure def setRunsOutsideCode(p: Project, on: bool): Project = { ...p, runsOutsideCode: on }
+```
+
+### The person chooses whether pull requests that touch guarded files may be auto-fixed and merged
+
+Pull requests that change the files Sloperator and CI take their orders from
+(AGENTS.md, CONTRIBUTING.md, workflows, agent settings) follow the project's
+guarded-file policy. `GuardedNone` hands every guarded pull request to the
+person; `GuardedInsiders` (the default) lets Sloperator auto-fix and merge
+guarded pull requests from repository insiders while handing outside
+contributors' guarded pull requests to the person; `GuardedAll` lets
+Sloperator auto-fix and merge any guarded pull request, while outside code
+still obeys container confinement.
+
+```quint
+pure def canSetGuardedPolicy(p: Project, policy: GuardedPolicy): bool =
+  p.followed and policy != p.guardedPolicy
+pure def setGuardedPolicy(p: Project, policy: GuardedPolicy): Project =
+  { ...p, guardedPolicy: policy }
 ```
 
 ### The person chooses whether CI is watched and fixed, and on which branches

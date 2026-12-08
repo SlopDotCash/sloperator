@@ -16,7 +16,7 @@ import * as Trace from "../gen/app__traces.effect.vibe";
 const Provider = Schema.Literals(["Claude", "ChatGPT", "Grok", "Antigravity"]);
 const AccountEntry = Schema.Struct({ id: Schema.String, provider: Provider, label: Schema.String, plan: Schema.String, ends: Schema.Number, local: Schema.optionalKey(Schema.Boolean) });
 const GitHubEntry = Schema.Struct({ handle: Schema.String, name: Schema.String, via: Schema.Literals(["OAuth", "Cli"]) });
-const PullEntry = Schema.Struct({ number: Schema.Number, title: Schema.String, author: Schema.String, url: Schema.String, branch: Schema.String, sha: Schema.String, said: Schema.String });
+const PullEntry = Schema.Struct({ number: Schema.Number, title: Schema.String, author: Schema.String, url: Schema.String, branch: Schema.String, sha: Schema.String, said: Schema.String, guardedFiles: Schema.Array(Schema.String) });
 const ProjectEntry = Schema.Struct({ id: Schema.String, handle: Schema.String, base: Schema.String, pulls: Schema.Array(PullEntry), proposed: Schema.Record(Schema.String, Schema.String), branchShas: Schema.Record(Schema.String, Schema.String), doing: Schema.String });
 const ItemEntry = Schema.Struct({ id: Schema.String, title: Schema.String, url: Schema.String, kind: Schema.Literals(["Gap", "Issue", "Review", "Proof"]), number: Schema.Number, evidence: Schema.String, result: Schema.String, trace: Schema.String });
 const FundedEntry = Schema.Struct({ id: Schema.String, repo: Schema.String, pool: Schema.Number, context: Schema.String, items: Schema.Array(ItemEntry), doing: Schema.String, base: Schema.String, shown: Schema.String, standing: Schema.Literals(["Open", "Dry"]), inventoried: Schema.Boolean, dryAt: Schema.Number, wanted: Schema.Array(Schema.String) });
@@ -73,7 +73,7 @@ const emptyDirectory: Directory = {
 
 const blankAccount: AccountEntry = { id: "", provider: "Claude", label: "", plan: "", ends: 0 };
 const blankGitHub: GitHubEntry = { handle: "", name: "", via: "OAuth" };
-const blankPull: PullEntry = { number: 0, title: "", author: "", url: "", branch: "", sha: "", said: "" };
+const blankPull: PullEntry = { number: 0, title: "", author: "", url: "", branch: "", sha: "", said: "", guardedFiles: [] };
 const blankProject: ProjectEntry = { id: "", handle: "", base: "", pulls: [], proposed: {}, branchShas: {}, doing: "" };
 const blankItem: ItemEntry = { id: "", title: "", url: "", kind: "Issue", number: 0, evidence: "", result: "", trace: "" };
 const blankFunded: FundedEntry = { id: "", repo: "", pool: 0, context: "", items: [], doing: "", base: "", shown: "", standing: "Open", inventoried: false, dryAt: 0, wanted: [] };
@@ -298,6 +298,10 @@ export function worldOver(storage: Storage): World {
     ...("beat" in loose ? {} : { beat: Math.max(0, directory.get().contributor.at) }),
   });
   const providerSeed = (loose: Loose): Loose => (loose.provider === "Gemini" ? { ...loose, provider: "Antigravity" } : loose);
+  const projectSeed = (loose: Loose): Loose => {
+    const withProvider = providerSeed(loose);
+    return "guardedPolicy" in withProvider ? withProvider : { ...withProvider, guardedPolicy: "GuardedInsiders" };
+  };
   const rosterFor = (provider: Provider): Cell<Roster.Machine> => {
     if (provider === "Antigravity" && storage.getItem("roster/Antigravity") === null) {
       const legacy = storage.getItem("roster/Gemini");
@@ -317,7 +321,7 @@ export function worldOver(storage: Storage): World {
     roster: rosterFor,
     account: (id) => cell(`account/${id}`, Account, providerSeed),
     box: (id) => cell(`box/${id}`, Box, boxSeed),
-    project: (id) => cell(`project/${id}`, Project, providerSeed),
+    project: (id) => cell(`project/${id}`, Project, projectSeed),
     pull: (project, number) => cell(`pull/${project}/${number}`, Pr),
     ci: (project, branch) => cell(`ci/${project}/${branch}`, Ci),
     item: (id) => cell(`item/${id}`, Item),

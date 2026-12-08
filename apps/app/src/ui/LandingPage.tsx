@@ -73,7 +73,7 @@ const securityPoints: readonly { readonly title: string; readonly detail: string
   },
   {
     title: "The agent proposes; Sloperator disposes",
-    detail: "Review and fix agents never hold merge authority. Guarded files like AGENTS.md, CONTRIBUTING.md, and GitHub workflows always hand over to you.",
+    detail: "Review and fix agents never hold merge authority. Guarded files like AGENTS.md, CONTRIBUTING.md, and GitHub workflows follow your project policy (insiders only by default, with outsiders held for you).",
   },
   {
     title: "Local scrubbing before upload",
