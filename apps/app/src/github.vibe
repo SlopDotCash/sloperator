@@ -1,10 +1,11 @@
 // spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "Story: Switch the active GitHub account"
 import type { Event } from "../gen/app__github.effect.vibe"
 import { Machine, canLapse, usable as isUsable } from "../gen/app__github.effect.vibe"
-import { World, edit, listed, parsed, seconds, within } from "./engine.vibe"
+import { World, edit, listed, note, parsed, seconds, within } from "./engine.vibe"
 import { Host, HostFailed, reasonOf } from "./host.vibe"
 import type { Answer, Ask, Ran } from "./host.vibe"
 import { type Directory, nothingPaired } from "./world.ts"
+import * as Semaphore from "effect/Semaphore"
 
 export error GitHubRefused { status: number; body: string }
 export error NoSuchAccount { handle: string }
@@ -22,13 +23,30 @@ export function isRateLimitRefusal(status: number, body: string): boolean {
   return status === 429 || (status === 403 && /rate limit|abuse detection/i.test(body))
 }
 
+export function isOrgOAuthRestricted(status: number, body: string): boolean {
+  return status === 403 && /OAuth App access restrictions/i.test(body)
+}
+
+export function orgOAuthRestrictedName(body: string): string {
+  const decoded = Option.getOrUndefined(Schema.decodeUnknownOption(GitHubErrorBody)(parsed(body)))
+  const text = decoded?.message ?? body
+  const match = /\bthe\s+[`"']?([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)[`"']?\s+organization\b/i.exec(text)
+  return match?.[1] ?? ""
+}
+
 export function isForbiddenWrite(statusOrText: number | string, body: string = ""): boolean {
   if (typeof statusOrText === "number") return statusOrText === 403 && !isRateLimitRefusal(statusOrText, body)
   return /\b403\b/.test(statusOrText) && !/rate limit|abuse detection/i.test(statusOrText)
 }
 
+function alreadyHasOrgOAuthHint(statusOrText: number | string, body: string): boolean {
+  if (typeof statusOrText === "string" && statusOrText.includes("/settings/oauth_application_policy")) return true
+  if (typeof statusOrText === "number" && isOrgOAuthRestricted(statusOrText, body) && orgOAuthRestrictedName(body) !== "") return true
+  return false
+}
+
 export effect function writeAccessHint(handle: string, repo: string, statusOrText: number | string, body: string = "") {
-  if (!isForbiddenWrite(statusOrText, body)) return ""
+  if (!isForbiddenWrite(statusOrText, body) || alreadyHasOrgOAuthHint(statusOrText, body)) return ""
   const entry = (try listed()).github.find((held) => held.handle === handle)
   if (entry?.via !== "OAuth") return ""
   const owner = repo.split("/")[0]?.trim() ?? ""
@@ -36,7 +54,20 @@ export effect function writeAccessHint(handle: string, repo: string, statusOrTex
   return ` — if ${owner} is a GitHub org, grant Sloperator in OAuth app settings or sign in with gh CLI`
 }
 
+function trimCleanly(text: string, limit: number): string {
+  if (text.length <= limit) return text
+  const cut = text.lastIndexOf(" ", limit)
+  const head = (cut > 0 ? text.slice(0, cut) : text.slice(0, limit)).replace(/[,:;\-\s]+$/, "")
+  return head.endsWith(".") ? head : `${head}…`
+}
+
 export function describeGitHubRefusal(status: number, body: string): string {
+  if (isOrgOAuthRestricted(status, body)) {
+    const org = orgOAuthRestrictedName(body)
+    if (org !== "") {
+      return `GitHub ${status}: the ${org} organization restricts third-party OAuth apps. Grant Sloperator at https://github.com/organizations/${org}/settings/oauth_application_policy or switch to gh CLI.`
+    }
+  }
   const decoded = Option.getOrUndefined(Schema.decodeUnknownOption(GitHubErrorBody)(parsed(body)))
   const message = decoded?.message?.replace(/\s+/g, " ").trim() ?? ""
   const details = (decoded?.errors ?? [])
@@ -49,10 +80,10 @@ export function describeGitHubRefusal(status: number, body: string): string {
   const uniqueDetails = [...new Set(details)]
   if (message !== "") {
     const full = uniqueDetails.length > 0 ? `${message} (${uniqueDetails.join("; ")})` : message
-    return `GitHub ${status}: ${full.slice(0, 300)}`
+    return `GitHub ${status}: ${trimCleanly(full, 500)}`
   }
   const snippet = body.replace(/\s+/g, " ").trim()
-  if (snippet !== "") return `GitHub ${status}: ${snippet.slice(0, 200)}`
+  if (snippet !== "") return `GitHub ${status}: ${trimCleanly(snippet, 300)}`
   return `GitHub answered ${status}`
 }
 
@@ -63,16 +94,30 @@ const jsonHeaders = { accept: "application/json", "content-type": "application/j
 const tokenName = (handle: string) => `github/${handle}`
 const instant = (iso: string) => Math.floor(Date.parse(iso) / 1000)
 
-interface Here { signing: Fiber.Fiber<unknown, unknown> | undefined }
+interface Here {
+  signing: Fiber.Fiber<unknown, unknown> | undefined
+  readonly upgrades: Map<string, Semaphore.Semaphore>
+}
 
 const memory = new WeakMap<object, Here>()
 
 effect function here() {
   const world = try World
   return try sync(() => {
-    const found: Here = memory.get(world) ?? { signing: undefined }
+    const found: Here = memory.get(world) ?? { signing: undefined, upgrades: new Map() }
     memory.set(world, found)
     return found
+  })
+}
+
+effect function upgradeLock(handle: string) {
+  const memo = try here()
+  return try sync(() => {
+    const existing = memo.upgrades.get(handle)
+    if (existing) return existing
+    const made = Semaphore.makeUnsafe(1)
+    memo.upgrades.set(handle, made)
+    return made
   })
 }
 
@@ -141,9 +186,60 @@ effect function asked(token: string, ask: Pick<Ask, "method" | "body"> & { path:
   return parsed(answer.body)
 }
 
+function repoOfPath(path: string): string {
+  const match = /^\/repos\/([^/?#]+\/[^/?#]+)/.exec(path)
+  return match?.[1] ?? ""
+}
+
+export effect function switchToCliIfAvailable(handle: string, repo: string = "") {
+  const gate = try upgradeLock(handle)
+  return try gate.withPermit(effect {
+    const host = try Host
+    const directory = try listed()
+    const entry = directory.github.find((held) => held.handle === handle)
+    if (!entry || entry.via !== "OAuth") return false
+    const token = cliToken(handle) catch () => ""
+    if (token === "") return false
+    const current = host.recall(tokenName(handle)) catch () => ""
+    if (token === current) return false
+    const saved = host.keep(tokenName(handle), token) |> Effect.as(%, true) catch () => false
+    if (!saved) return false
+    try edit((latest) => ({
+      ...latest,
+      github: latest.github.map((held) => (held.handle === handle ? { ...held, via: "Cli" } : held)),
+    }))
+    const owner = repo.split("/")[0]?.trim() ?? ""
+    const line = owner !== ""
+      ? `Switched ${handle} from OAuth to gh CLI after ${owner} restricted OAuth access`
+      : `Switched ${handle} from OAuth to gh CLI after GitHub restricted OAuth access`
+    for (const project of directory.projects) {
+      if (project.handle === handle) try note(project.id, line, "Good")
+    }
+    for (const funded of directory.funded) {
+      if (repo !== "" && funded.repo.toLowerCase() === repo.toLowerCase()) try note(`contributor/${funded.id}`, line, "Good")
+    }
+    return true
+  })
+}
+
 export effect function github(handle: string, method: Ask["method"], path: string, body?: unknown) {
-  return asked(try tokenOf(handle), { method, path, body: body === undefined ? undefined : JSON.stringify(body) }) catch effect (error) => {
-    if (error instanceof GitHubRefused && error.status === 401) try ignore(lapse(handle))
+  const encoded = body === undefined ? undefined : JSON.stringify(body)
+  const usedToken = try tokenOf(handle)
+  return asked(usedToken, { method, path, body: encoded }) catch effect (error) => {
+    if (error instanceof GitHubRefused && error.status === 401) {
+      try ignore(lapse(handle))
+      throw error
+    }
+    if (error instanceof GitHubRefused && isOrgOAuthRestricted(error.status, error.body)) {
+      const upgraded = try switchToCliIfAvailable(handle, repoOfPath(path))
+      const nextToken = tokenOf(handle) catch () => ""
+      if (upgraded || (nextToken !== "" && nextToken !== usedToken)) {
+        return asked(nextToken, { method, path, body: encoded }) catch effect (retryError) => {
+          if (retryError instanceof GitHubRefused && retryError.status === 401) try ignore(lapse(handle))
+          throw retryError
+        }
+      }
+    }
     throw error
   }
 }
@@ -248,7 +344,7 @@ export effect function onThisMac() {
   }
   const hosts = Option.getOrElse(Schema.decodeUnknownOption(Hosts)(parsed(ran.out)), (): Hosts => ({ hosts: {} }))
   const held = (try listed()).github
-  return (hosts.hosts["github.com"] ?? []).filter((found) => found.state === "success" && !held.some((entry) => entry.handle === found.login)).map((found) => found.login)
+  return (hosts.hosts["github.com"] ?? []).filter((found) => found.state === "success" && !held.some((entry) => entry.handle === found.login && entry.via === "Cli")).map((found) => found.login)
 }
 
 export effect function takeFromThisMac(handle: string) {
@@ -257,8 +353,9 @@ export effect function takeFromThisMac(handle: string) {
   if (token === "") throw new SignInFailed({ why: `gh holds no token for ${handle}` })
   try send({ type: "startSignIn" })
   try onExit(effect {
+    const existing = (try listed()).github.find((held) => held.handle === handle)
     try host.keep(tokenName(handle), token)
-    try hold(handle, handle, "Cli")
+    try hold(handle, existing?.name || handle, "Cli")
   }, (exit) => effect {
     if (Exit.isFailure(exit)) try ignore(send({ type: "abandonSignIn" }))
   })

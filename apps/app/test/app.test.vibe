@@ -2694,3 +2694,155 @@ it.effect('OAuth 403 failures on review, comment, git push, and merge log exact 
     ))
   }
 })
+
+function oauthUpgradeSetup() {
+  const orgRepo = "AlphaPhone/alpha"
+  const pushRepo = "AlphaPhone/beta"
+  const sim = simulation()
+  sim.repos.repos.clear()
+  sim.repos.origin = 0
+  sim.github.onThisMac.push("grace-hopper")
+  const alpha = simRepo(sim.repos, { id: orgRepo, may: { "grace-hopper": "admin" }, oauthRestricted: true })
+  alpha.pulls.push(
+    simPull(sim.repos, { number: 71, title: "Fix restricted org PR", rounds: ["fix", "approve"] }, orgRepo),
+    simPull(sim.repos, { number: 72, title: "Approve restricted org PR", rounds: ["approve"] }, orgRepo),
+  )
+  simRepo(sim.repos, { id: pushRepo, may: { "grace-hopper": "admin" }, oauthRestricted: true })
+  return { orgRepo, pushRepo, sim, layer: fresh(sim) }
+}
+
+it.effect('Org OAuth 403 automatically upgrades OAuth to gh CLI for the same handle on API writes and git push, serializes parallel upgrades, and succeeds on retry (spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge")', () => effect {
+  const { orgRepo, pushRepo, sim, layer } = oauthUpgradeSetup()
+  provide layer {
+    const signing = fork GitHub.signIn()
+    try TestClock.adjust("2 seconds")
+    try TestClock.adjust("2 seconds")
+    const handle = join signing
+    const viaBefore = (try listed()).github.find((entry) => entry.handle === handle)?.via ?? ""
+    try Accounts.add("Claude")
+    try Maintainer.follow({ id: orgRepo, base: "main", isPrivate: false })
+    try Maintainer.setAgent(orgRepo, "Claude", "", "sonnet")
+    try Maintainer.setWaitForCi(orgRepo, false)
+    try Maintainer.setParallel(orgRepo, 2)
+    try Maintainer.start(orgRepo)
+    try Maintainer.tick()
+    const viaAfterApi = (try listed()).github.find((entry) => entry.handle === handle)?.via ?? ""
+    const logs = (try listed()).logs[orgRepo] ?? []
+    const upgradeLogs = logs.filter((line) => line.tone === "Good" && line.text === "Switched grace-hopper from OAuth to gh CLI after AlphaPhone restricted OAuth access")
+    const p71 = try Maintainer.pullNow(orgRepo, 71)
+    const p72 = try Maintainer.pullNow(orgRepo, 72)
+
+    const signingAgain = fork GitHub.signIn()
+    try TestClock.adjust("2 seconds")
+    try TestClock.adjust("2 seconds")
+    join signingAgain
+    const viaResetOAuth = (try listed()).github.find((entry) => entry.handle === handle)?.via ?? ""
+    const dir = try Repo.fetched(handle, "maintainer", pushRepo)
+    try Repo.checkOutBranch(handle, dir, "main", "push-upgrade")
+    const copy = sim.repos.copies.get(dir)
+    if (copy) copy.dirty = true
+    const sha = try Repo.commitAll(handle, dir, "Trigger push 403 upgrade")
+    try Repo.push(handle, dir, pushRepo, "push-upgrade")
+    const viaAfterPush = (try listed()).github.find((entry) => entry.handle === handle)?.via ?? ""
+    const pushedHead = sim.repos.repos.get(pushRepo)?.branches["push-upgrade"]?.at(-1)?.sha ?? ""
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        handle,
+        viaBefore,
+        viaAfterApi,
+        upgradeLogs.length,
+        p71.stage,
+        p72.stage,
+        viaResetOAuth,
+        viaAfterPush,
+        pushedHead === sha && sha !== "",
+      ],
+      [
+        "grace-hopper",
+        "OAuth",
+        "Cli",
+        1,
+        "Merged",
+        "Merged",
+        "OAuth",
+        "Cli",
+        true,
+      ],
+    ))
+  }
+})
+
+function oauthOrgRestrictedNoGhSetup() {
+  const orgRepo = "AlphaPhone/alpha"
+  const sim = simulation()
+  sim.repos.repos.clear()
+  sim.repos.origin = 0
+  const alpha = simRepo(sim.repos, { id: orgRepo, may: { "grace-hopper": "admin" }, oauthRestricted: true })
+  alpha.pulls.push(
+    simPull(sim.repos, { number: 81, title: "Org restricted merge", rounds: ["approve"] }, orgRepo),
+  )
+  return { orgRepo, sim, layer: fresh(sim) }
+}
+
+it.effect('Org OAuth 403 without gh CLI surfaces an untruncated org policy URL without duplicate hints, and onThisMac + takeFromThisMac switch an existing OAuth account to gh CLI in place (spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/maintainer/pr.md, "A merge GitHub refuses goes to the person")', () => effect {
+  const { orgRepo, sim, layer } = oauthOrgRestrictedNoGhSetup()
+  provide layer {
+    const signing = fork GitHub.signIn()
+    try TestClock.adjust("2 seconds")
+    try TestClock.adjust("2 seconds")
+    const handle = join signing
+    try Accounts.add("Claude")
+    try Maintainer.follow({ id: orgRepo, base: "main", isPrivate: false })
+    try Maintainer.setAgent(orgRepo, "Claude", "", "sonnet")
+    try Maintainer.setWaitForCi(orgRepo, false)
+    try Maintainer.start(orgRepo)
+    try Maintainer.tick()
+    const expected = "GitHub 403: the AlphaPhone organization restricts third-party OAuth apps. Grant Sloperator at https://github.com/organizations/AlphaPhone/settings/oauth_application_policy or switch to gh CLI."
+    const logs = (try listed()).logs[orgRepo] ?? []
+    const p81Entry = (try listed()).projects.find((entry) => entry.id === orgRepo)?.pulls.find((pull) => pull.number === 81)
+    const p81State = try Maintainer.pullNow(orgRepo, 81)
+    const rawOrgBody = JSON.stringify({
+      message: "Although you appear to have the correct authorization credentials, the `AlphaPhone` organization has enabled OAuth App access restrictions, meaning that data access to third-parties is limited. For more information on these restrictions, including how to enable this app, visit https://docs.github.com/articles/restricting-access-to-your-organization-s-data/",
+    })
+    const hintFromRaw = try GitHub.writeAccessHint(handle, orgRepo, 403, rawOrgBody)
+    const hintFromText = try GitHub.writeAccessHint(handle, orgRepo, expected)
+    const longOther = GitHub.describeGitHubRefusal(422, JSON.stringify({ message: `${"detail ".repeat(75)}https://docs.github.com/articles/restricting-access` }))
+
+    sim.github.onThisMac.push(handle)
+    const offeredWhileOAuth = try GitHub.onThisMac()
+    try GitHub.takeFromThisMac(handle)
+    const afterSwitchEntry = (try listed()).github.find((entry) => entry.handle === handle)
+    const afterSwitchMachine = try gitHubNow()
+    const offeredAfterCli = try GitHub.onThisMac()
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        [p81State.stage, p81State.why],
+        p81Entry?.refusal,
+        logs.some((line) => line.tone === "Bad" && line.text === `#81: review was not posted to GitHub. ${expected}`),
+        logs.some((line) => line.tone === "Bad" && line.text === `#81: GitHub refused the merge. ${expected}`),
+        (p81Entry?.refusal ?? "").includes("docs.github.co"),
+        hintFromRaw,
+        hintFromText,
+        longOther.includes("https://docs.github.co"),
+        offeredWhileOAuth.includes(handle),
+        afterSwitchEntry,
+        afterSwitchMachine,
+        offeredAfterCli.includes(handle),
+      ],
+      [
+        ["NeedsPerson", "MergeRefused"],
+        expected,
+        true,
+        true,
+        false,
+        "",
+        "",
+        false,
+        true,
+        { handle: "grace-hopper", name: "Grace Hopper", via: "Cli" },
+        { held: 1, active: "grace-hopper", handles: ["grace-hopper"], lapsed: [], signingIn: false },
+        false,
+      ],
+    ))
+  }
+})

@@ -56,6 +56,10 @@ export function tokenLogin(github: SimGitHub, token: string): string | undefined
   return login;
 }
 
+export function isOAuthToken(token: string): boolean {
+  return token.startsWith("sim-oauth-") || token.startsWith("sim-device-");
+}
+
 export function revokeGitHub(github: SimGitHub, login: string): void {
   for (const [token, owner] of [...github.tokens]) if (owner === login) github.tokens.delete(token);
   const index = github.onThisMac.indexOf(login);
@@ -120,7 +124,12 @@ export function gitHubAccounts(github: SimGitHub): Part {
       }
       if (command.args[1] === "token") {
         const login = option(command.args, "--user");
-        return login !== "" && github.onThisMac.includes(login) ? ran(`sim-cli-${login}\n`) : ran("", 1, `no oauth token found for github.com account ${login}\n`);
+        if (login !== "" && github.onThisMac.includes(login)) {
+          const token = `sim-cli-${login}`;
+          github.tokens.set(token, login);
+          return ran(`${token}\n`);
+        }
+        return ran("", 1, `no oauth token found for github.com account ${login}\n`);
       }
       return undefined;
     },

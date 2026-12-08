@@ -260,11 +260,21 @@ function GitHubSection({
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="truncate text-sm font-medium text-foreground">{handle}</span>
                     <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
-                    <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 font-mono text-xs", badgeTone.Idle)}>{via === "Cli" ? "gh" : "OAuth"}</span>
+                    <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 font-mono text-xs", badgeTone.Idle)}>{via === "Cli" ? "gh CLI" : "OAuth"}</span>
                   </div>
                   {name !== "" && name !== handle && <span className="truncate text-xs text-muted-foreground">{name}</span>}
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
+                  {via === "OAuth" && localGh.handles.includes(handle) && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={acting.busy || signing.busy || !can({ type: "startSignIn" })}
+                      onClick={() => void importFromGh(handle)}
+                    >
+                      Use gh CLI
+                    </Button>
+                  )}
                   {lapsed && (
                     <Button size="sm" disabled={acting.busy || signing.busy} onClick={() => void startOAuth()}>Sign in again</Button>
                   )}

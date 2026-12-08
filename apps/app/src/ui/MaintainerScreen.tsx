@@ -18,11 +18,12 @@ import { type Ci, type Pr, type Stage, type Why, maxAttempts, mayTouchGuarded } 
 import * as Accounts from "../accounts.vibe";
 import { confines } from "../agent.vibe";
 import * as Boat from "../boat.vibe";
+import * as GitHub from "../github.vibe";
 import * as Maintainer from "../maintainer.vibe";
 import type { Repository } from "../repo.vibe";
 import type { ProjectEntry, Provider, PullEntry } from "../world.ts";
 import { Dot, Failed, Out, Row, Screen, type Tone } from "./bits.tsx";
-import { type Acting, dollars, lasting, projectTold, providerNames, useAct, useDirectory, useSloperator } from "./here.ts";
+import { type Acting, dollars, lasting, projectTold, providerNames, useAct, useDirectory, useLocalGitHub, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
 
 type Standing = { tone: Tone; label: string };
@@ -171,7 +172,38 @@ function ProjectRow({ entry, at, open }: { entry: ProjectEntry; at: number; open
   );
 }
 
-function PullRow({ id, pull, project, boxed, acting }: { id: string; pull: PullEntry; project: Project; boxed: boolean; acting: Acting }) {
+const orgPolicyUrl = /https:\/\/github\.com\/organizations\/[A-Za-z0-9-]+\/settings\/oauth_application_policy/;
+
+function RefusalText({ text }: { text: string }) {
+  const match = orgPolicyUrl.exec(text);
+  if (!match) return <>{text}</>;
+  const url = match[0];
+  return (
+    <>
+      {text.slice(0, match.index)}
+      <Out href={url} className="font-mono text-xs text-destructive decoration-destructive/60 hover:text-primary">{url}</Out>
+      {text.slice(match.index + url.length)}
+    </>
+  );
+}
+
+function PullRow({
+  id,
+  pull,
+  project,
+  boxed,
+  acting,
+  canUseGh,
+  onUseGh,
+}: {
+  id: string;
+  pull: PullEntry;
+  project: Project;
+  boxed: boolean;
+  acting: Acting;
+  canUseGh: boolean;
+  onUseGh: () => void;
+}) {
   const { world } = useSloperator();
   const { state, can } = usePull(world.pull(id, pull.number));
   if (!state || state.stage === "Unseen") return null;
@@ -186,6 +218,7 @@ function PullRow({ id, pull, project, boxed, acting }: { id: string; pull: PullE
   const refusalWhy = state.stage === "NeedsPerson" && (state.why === "CannotPush" || state.why === "MergeRefused")
     ? (pull.refusal || (state.why === "MergeRefused" ? pull.said : ""))
     : "";
+  const oauthRefusal = /OAuth|oauth_application_policy/i.test(refusalWhy);
   const reviewNote = state.stage === "NeedsPerson" && refusalWhy === "" ? pull.said : "";
   const meta = [pull.author, state.outside ? "outside" : "", guardedTag, handedWhy(state, project, boxed), reviewNote].filter((part) => part !== "").join(" · ");
   return (
@@ -201,9 +234,14 @@ function PullRow({ id, pull, project, boxed, acting }: { id: string; pull: PullE
         </div>
         {meta !== "" && <span title={meta} className="truncate text-xs text-muted-foreground">{meta}</span>}
         {refusalWhy !== "" && (
-          <p title={refusalWhy} className="rounded-sm border border-destructive/30 bg-destructive/5 px-2 py-1 font-mono text-xs wrap-break-word text-destructive">
-            {refusalWhy}
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-destructive/30 bg-destructive/5 px-2 py-1">
+            <p title={refusalWhy} className="min-w-0 flex-1 font-mono text-xs wrap-break-word text-destructive">
+              <RefusalText text={refusalWhy} />
+            </p>
+            {oauthRefusal && canUseGh && (
+              <Button variant="outline" size="sm" disabled={acting.busy} onClick={onUseGh}>Use gh CLI</Button>
+            )}
+          </div>
         )}
       </div>
       {can({ type: "retry" }) && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Maintainer.retry(id, pull.number))}>Send back</Button>}
@@ -348,6 +386,9 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
   const { world } = useSloperator();
   const { state, can } = useProject(world.project(entry.id));
   const boat = useLink(world.boat);
+  const github = useGitHub(world.github);
+  const githubEntry = useDirectory((directory) => directory.github.find((held) => held.handle === entry.handle));
+  const localGh = useLocalGitHub();
   const pullStages = usePullStages(entry.id, entry.pulls);
   const acting = useAct();
   const [branch, setBranch] = useState("");
@@ -358,6 +399,12 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
   const { id } = entry;
   const { tone, label } = shownAs[shown(state, at)];
   const boxed = placeFor(boat.state, state.inBox) === "InABox";
+  const canUseGh = githubEntry?.via === "OAuth" && localGh.handles.includes(entry.handle) && github.can({ type: "startSignIn" });
+  const switchToGh = () => {
+    void acting.act(GitHub.takeFromThisMac(entry.handle)).then((done) => {
+      if (done !== undefined) void localGh.refresh();
+    });
+  };
   const visiblePulls = entry.pulls
     .filter((pull) => pullStages.get(pull.number) !== "Unseen")
     .toSorted((one, other) => stageRank(pullStages.get(one.number)) - stageRank(pullStages.get(other.number)) || one.number - other.number);
@@ -466,7 +513,7 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
           </div>
         )}
       </section>
-      {visiblePulls.length === 0 ? <EmptyState title="No pull requests yet" /> : <ul aria-label="Pull requests" className="flex flex-col divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">{visiblePulls.map((pull) => <PullRow key={pull.number} id={id} pull={pull} project={state} boxed={boxed} acting={acting} />)}</ul>}
+      {visiblePulls.length === 0 ? <EmptyState title="No pull requests yet" /> : <ul aria-label="Pull requests" className="flex flex-col divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">{visiblePulls.map((pull) => <PullRow key={pull.number} id={id} pull={pull} project={state} boxed={boxed} acting={acting} canUseGh={canUseGh} onUseGh={switchToGh} />)}</ul>}
       <LogView name={id} label={`Log of ${id}`} className="bg-surface-well" />
       <Dialog open={confirmUnfollow} onOpenChange={setConfirmUnfollow}>
         <DialogContent>

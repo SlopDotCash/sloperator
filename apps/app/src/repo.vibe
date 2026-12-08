@@ -2,7 +2,7 @@
 import { defaultNeedGb } from "../gen/app__boat.effect.vibe"
 import type { Ci } from "../gen/app__maintainer__pr.effect.vibe"
 import { parsed } from "./engine.vibe"
-import { GitHubRefused, describeGitHubRefusal, github, isRateLimitRefusal, tokenOf } from "./github.vibe"
+import { GitHubRefused, describeGitHubRefusal, github, isForbiddenWrite, isOrgOAuthRestricted, isRateLimitRefusal, switchToCliIfAvailable, tokenOf } from "./github.vibe"
 import { Host, HostFailed, reasonOf } from "./host.vibe"
 import type { Command } from "./host.vibe"
 import * as Base64 from "effect/encoding/Base64"
@@ -307,9 +307,8 @@ export effect function failedRunForSha(handle: string, repo: string, sha: string
 const transientHttp = (error: unknown) =>
   error instanceof HostFailed && reasonOf(error) !== "Offline" && reasonOf(error) !== "Stopped"
 
-effect function raw(handle: string, path: string, accept: string = "application/vnd.github.raw+json") {
+effect function rawOnce(token: string, path: string, accept: string) {
   const host = try Host
-  const token = try tokenOf(handle)
   const request = effect {
     return try host.request({
       method: "GET",
@@ -322,6 +321,21 @@ effect function raw(handle: string, path: string, accept: string = "application/
   if (answer.status === 200) return answer.body
   if (answer.status === 404 || answer.status === 406 || answer.status === 410) return ""
   throw new GitHubRefused({ status: answer.status, body: answer.body })
+}
+
+effect function raw(handle: string, path: string, accept: string = "application/vnd.github.raw+json") {
+  const usedToken = try tokenOf(handle)
+  return rawOnce(usedToken, path, accept) catch effect (error) => {
+    if (error instanceof GitHubRefused && isOrgOAuthRestricted(error.status, error.body)) {
+      const match = /^\/repos\/([^/?#]+\/[^/?#]+)/.exec(path)
+      const upgraded = try switchToCliIfAvailable(handle, match?.[1] ?? "")
+      const nextToken = tokenOf(handle) catch () => ""
+      if (upgraded || (nextToken !== "" && nextToken !== usedToken)) {
+        return try rawOnce(nextToken, path, accept)
+      }
+    }
+    throw error
+  }
 }
 
 export effect function diffOf(handle: string, repo: string, number: number, limit: number = reviewDiffLimit) {
@@ -625,5 +639,16 @@ export effect function commitAll(handle: string, dir: string, message: string) {
 
 export effect function push(handle: string, dir: string, to: string, branch: string, overwrite: boolean = false, source: string = "HEAD") {
   if (!isValidRepo(to)) throw new GitFailed({ what: "git push", why: `invalid repository ${to}` })
-  try git(handle, dir, ["push", remote(to), `${overwrite ? "+" : ""}${source}:refs/heads/${branch}`])
+  const refspec = `${overwrite ? "+" : ""}${source}:refs/heads/${branch}`
+  const usedToken = tokenOf(handle) catch () => ""
+  git(handle, dir, ["push", remote(to), refspec]) catch effect (error) => {
+    if (error instanceof GitFailed && isForbiddenWrite(error.why)) {
+      const upgraded = try switchToCliIfAvailable(handle, to)
+      const nextToken = tokenOf(handle) catch () => ""
+      if (upgraded || (nextToken !== "" && nextToken !== usedToken)) {
+        return try git(handle, dir, ["push", remote(to), refspec])
+      }
+    }
+    throw error
+  }
 }

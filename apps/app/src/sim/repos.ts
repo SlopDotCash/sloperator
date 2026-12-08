@@ -1,6 +1,6 @@
 import type { Ask, Command } from "../host.vibe";
 import type { MergeMethod } from "../repo.vibe";
-import { tokenLogin, type SimGitHub } from "./github.ts";
+import { isOAuthToken, tokenLogin, type SimGitHub } from "./github.ts";
 import { answered, bearer, ran, sentJson, type Part } from "./part.ts";
 
 export type Fate = "pass" | "fail" | "startup_failure";
@@ -79,6 +79,7 @@ export interface SimRepo {
   checks: number;
   legs: number;
   status: SimStatus;
+  oauthRestricted?: boolean;
 }
 
 export interface SimBranch {
@@ -309,7 +310,8 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
   const answer = (ask: Ask, at: number) => {
     const url = new URL(ask.url);
     if (url.origin !== "https://api.github.com") return undefined;
-    const login = tokenLogin(github, bearer(ask));
+    const token = bearer(ask);
+    const login = tokenLogin(github, token);
     const now = since(state, at);
     if (state.limited) return answered({ message: "API rate limit exceeded for user." }, 403, { "x-ratelimit-remaining": "0" });
     if (url.pathname === "/user/repos") {
@@ -329,6 +331,11 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
     }
     if (!login) return answered({ message: "Bad credentials" }, 401);
     if (!repo || (repo.isPrivate && !repo.may[login])) return missing;
+    if (repo.oauthRestricted && isOAuthToken(token) && (ask.method !== "GET" || repo.isPrivate)) {
+      return answered({
+        message: `Although you appear to have the correct authorization credentials, the \`${owner ?? ""}\` organization has enabled OAuth App access restrictions, meaning that data access to third-parties is limited. For more information on these restrictions, including how to enable this app, visit https://docs.github.com/articles/restricting-access-to-your-organization-s-data/`,
+      }, 403);
+    }
     const writes = repo.may[login] === "admin" || repo.may[login] === "push";
     const pull = rest[0] === "pulls" || rest[0] === "issues" ? arrived(repo, now).find((found) => String(found.number) === rest[1]) : undefined;
     if (path === "" && ask.method === "GET") {
@@ -456,10 +463,13 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
   return { request: answer };
 }
 
-function signedAs(github: SimGitHub, command: Command): string | undefined {
+function gitToken(command: Command): string {
   const header = command.env?.GIT_CONFIG_VALUE_0 ?? "";
-  const token = atob(header.replace(/^AUTHORIZATION: basic /, "")).replace(/^x-access-token:/, "");
-  return tokenLogin(github, token);
+  return atob(header.replace(/^AUTHORIZATION: basic /, "")).replace(/^x-access-token:/, "");
+}
+
+function signedAs(github: SimGitHub, command: Command): string | undefined {
+  return tokenLogin(github, gitToken(command));
 }
 
 const fatal = (why: string) => ran("", 128, `fatal: ${why}`);
@@ -683,6 +693,10 @@ export function git(github: SimGitHub, state: SimRepos): Part {
           if (!source) return fatal(`src refspec ${src} does not match any`);
           const pull = [...state.repos.values()].flatMap((found) => found.pulls.map((held) => ({ held, home: found }))).find(({ held }) => held.state === "open" && held.headRepo === to && held.branch === branch);
           const target = repoNamed(state, to);
+          const pushToken = gitToken(command);
+          if (isOAuthToken(pushToken) && (target?.oauthRestricted || pull?.home.oauthRestricted)) {
+            return fatal(`unable to access 'https://github.com/${to}.git/': The requested URL returned error: 403`);
+          }
           const mayPush = (found: SimRepo | undefined) => login !== undefined && (found?.may[login] === "admin" || found?.may[login] === "push");
           if (!(mayPush(target) || (pull?.held.canModify && mayPush(pull.home)))) return fatal(`unable to access 'https://github.com/${to}.git/': The requested URL returned error: 403`);
           const there = latest(pull ? pull.held.pushes : target?.branches[branch] ?? [], now);
