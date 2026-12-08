@@ -41,6 +41,13 @@ export type Window = "session" | "long"
 export type Reading = Partial<Pick<One.Account, "session" | "sessionReset" | "long" | "longReset" | "longDays">>
 
 schema ClaudeStatus { loggedIn: boolean; email?: string | null; subscriptionType?: string | null; loginExpiresAt?: string | number | null }
+schema ClaudeUsageLimit { kind?: string | null; group?: string | null; percent?: number | null; resets_at?: string | number | null }
+schema ClaudeUsageBucket { utilization?: number | null; used_percentage?: number | null; percent?: number | null; resets_at?: string | number | null }
+schema ClaudeUsageRateLimits { limits?: ClaudeUsageLimit[] | null; five_hour?: ClaudeUsageBucket | null; seven_day?: ClaudeUsageBucket | null }
+schema ClaudeUsageReport { rate_limits?: ClaudeUsageRateLimits | null }
+schema ClaudeUsageContent { type?: string | null; text?: string | null }
+schema ClaudeUsageMessage { model?: string | null; content?: ClaudeUsageContent[] | null }
+schema ClaudeUsageEvent { type?: string | null; usage_report?: ClaudeUsageReport | null; message?: ClaudeUsageMessage | null; result?: string | null; local_command?: string | null }
 schema CodexAccount { email?: string | null; planType?: string | null }
 schema CodexRead { account: CodexAccount | null }
 schema RateWindow { usedPercent: number; windowDurationMins?: number | null; resetsAt?: number | null }
@@ -126,6 +133,9 @@ const codexLoggedOut = /not logged in|logged out|not signed in|no credentials|si
 const codexConfigError = /error loading configuration|unknown variant/i
 const agyLoggedOut = /please sign in|not signed in|not logged in|authentication required|launch the cli without arguments/i
 const codexFallbackEffort = "model_reasoning_effort=high"
+const claudeUsageArgs = ["-p", "/usage", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--setting-sources", "user", "--strict-mcp-config", "--tools", ""]
+const claudeSessionLine = /Current session:\s*(\d+(?:\.\d+)?)%\s*used/i
+const claudeWeeklyLine = /Current week \(all models\):\s*(\d+(?:\.\d+)?)%\s*used/i
 
 const inSeconds = (stamp: number) => (Number.isFinite(stamp) && stamp > 0 ? Math.floor(stamp > 100_000_000_000 ? stamp / 1000 : stamp) : 0)
 const dated = (text: string) => { const stamp = Date.parse(text); return Number.isNaN(stamp) ? 0 : Math.floor(stamp / 1000) }
@@ -306,6 +316,81 @@ export effect function took(id: string, reading: Reading) {
   })
 }
 
+function resetOf(stamp: string | number | null | undefined): number {
+  if (typeof stamp === "number") return inSeconds(stamp)
+  return typeof stamp === "string" ? dated(stamp) : 0
+}
+
+function claudeBucketPercent(bucket: ClaudeUsageBucket): number | undefined {
+  if (typeof bucket.percent === "number" && Number.isFinite(bucket.percent)) return bucket.percent
+  if (typeof bucket.used_percentage === "number" && Number.isFinite(bucket.used_percentage)) return bucket.used_percentage
+  if (typeof bucket.utilization === "number" && Number.isFinite(bucket.utilization)) {
+    return bucket.utilization > 0 && bucket.utilization < 1 ? bucket.utilization * 100 : bucket.utilization
+  }
+  return undefined
+}
+
+function claudeReading(out: string): Reading | undefined {
+  let text = ""
+  for (const line of out.split("\n")) {
+    const decoded = Schema.decodeUnknownOption(ClaudeUsageEvent)(parsed(line))
+    if (Option.isNone(decoded)) continue
+    const event = decoded.value
+    const rateLimits = event.usage_report?.rate_limits
+    if (rateLimits) {
+      let reading: Reading = { session: One.unknown, sessionReset: 0, longDays: vendors.Claude.longDays }
+      let found = false
+      if (Array.isArray(rateLimits.limits)) {
+        for (const item of rateLimits.limits) {
+          if (typeof item.percent !== "number" || !Number.isFinite(item.percent)) continue
+          const kind = item.kind ?? ""
+          const group = item.group ?? ""
+          const resets = resetOf(item.resets_at)
+          if (kind === "session" || kind === "five_hour" || group === "session" || group === "five_hour") {
+            reading = { ...reading, session: item.percent, sessionReset: resets }
+            found = true
+          } else if (kind === "weekly_all" || kind === "seven_day") {
+            reading = { ...reading, long: item.percent, longReset: resets, longDays: 7 }
+            found = true
+          }
+        }
+      } else {
+        if (rateLimits.five_hour) {
+          const used = claudeBucketPercent(rateLimits.five_hour)
+          if (used !== undefined) {
+            reading = { ...reading, session: used, sessionReset: resetOf(rateLimits.five_hour.resets_at) }
+            found = true
+          }
+        }
+        if (rateLimits.seven_day) {
+          const used = claudeBucketPercent(rateLimits.seven_day)
+          if (used !== undefined) {
+            reading = { ...reading, long: used, longReset: resetOf(rateLimits.seven_day.resets_at), longDays: 7 }
+            found = true
+          }
+        }
+      }
+      if (found) return reading
+    }
+    if (event.type === "assistant" && event.message?.model === "<synthetic>") {
+      const blocks = event.message.content?.map((block) => block.text ?? "").filter((part) => part !== "") ?? []
+      if (blocks.length > 0) text = blocks.join("\n")
+    } else if (event.type === "result" && event.local_command === "usage" && typeof event.result === "string" && event.result !== "") {
+      text = event.result
+    }
+  }
+  if (text === "") return undefined
+  const sessionMatch = claudeSessionLine.exec(text)
+  const weeklyMatch = claudeWeeklyLine.exec(text)
+  if (!sessionMatch && !weeklyMatch) return undefined
+  return {
+    session: sessionMatch ? Number(sessionMatch[1]) : One.unknown,
+    sessionReset: 0,
+    ...(weeklyMatch ? { long: Number(weeklyMatch[1]), longReset: 0 } : {}),
+    longDays: vendors.Claude.longDays,
+  }
+}
+
 function agyReading(output: AgyUsageOutput): Reading | undefined {
   if (output.status !== "SUCCESS") return undefined
   const groups = output.command?.data?.groups ?? []
@@ -325,6 +410,12 @@ function agyReading(output: AgyUsageOutput): Reading | undefined {
 }
 
 effect function usage(entry: AccountEntry) {
+  if (entry.provider === "Claude") {
+    const host = try Host
+    const ran = try cli(entry, claudeUsageArgs, { timeout: probeSeconds, cwd: entry.local ? host.support : homeOf(host.support, entry) })
+    if (ran.code !== 0) return undefined
+    return claudeReading(ran.out)
+  }
   if (entry.provider === "ChatGPT") {
     const [limits] = try asked(entry, ["app-server", ...codexConfigArgs(entry)], ["account/rateLimits/read"])
     const read = Schema.decodeUnknownOption(CodexLimits)(limits)
@@ -542,7 +633,7 @@ export effect function add(provider: Provider) {
   const blank: AccountEntry = { id, provider, label: "", plan: "", ends: 0 }
   try host.write(`${homeOf(host.support, blank)}/.sloperator`, id)
   let committed = false
-  return try onExit(effect {
+  const added = try onExit(effect {
     const { seen, expires } = try signedIn(blank)
     try send(id, { type: "signIn", provider, expires })
     try locked(`roster/${provider}`, effect {
@@ -557,6 +648,8 @@ export effect function add(provider: Provider) {
   }, (exit) => effect {
     if (Exit.isFailure(exit) && !committed) try ignore(discard(blank))
   })
+  try ignore(readUsage(added))
+  return added
 }
 
 export effect function signInAgain(id: string) {
@@ -568,11 +661,10 @@ export effect function signInAgain(id: string) {
     : try signedIn(entry)
   try edit((directory) => ({ ...directory, accounts: directory.accounts.map((held) => held.id === id ? { ...held, label: seen.label || held.label, plan: seen.plan || held.plan, ends: seen.ends } : held) }))
   const state = try stateOf(id)
-  if (state.login === "SignedIn") {
-    const nextExpires = Math.max(expires, state.expires + 1)
-    return try change(entry, { type: "renew", expires: nextExpires })
-  }
-  return try change(entry, { type: "signIn", provider: entry.provider, expires })
+  const updated = state.login === "SignedIn"
+    ? try change(entry, { type: "renew", expires: Math.max(expires, state.expires + 1) })
+    : try change(entry, { type: "signIn", provider: entry.provider, expires })
+  return readUsage(id) catch () => updated
 }
 
 export effect function readUsage(id: string) {
@@ -581,6 +673,12 @@ export effect function readUsage(id: string) {
   if (state.login !== "SignedIn") return state
   const reading = try usage(entry)
   return reading ? try took(id, reading) : state
+}
+
+export effect function refreshUsage() {
+  for (const entry of (try listed()).accounts) {
+    readUsage(entry.id) catch () => undefined
+  }
 }
 
 export effect function ranOut(id: string, window: Window | "", resets: number) {

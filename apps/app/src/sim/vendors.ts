@@ -409,6 +409,38 @@ function promptOf(command: Command): string {
   return flag.startsWith("-") ? "" : flag;
 }
 
+function claudeUsagePayload(seat: SimSeat | undefined, cwd: string, at: number): Ran {
+  const init = { type: "system", subtype: "init", cwd, session_id: `sim-usage-${seat?.runs ?? 0}`, tools: [], mcp_servers: [], model: clis.claude.defaultModel, permissionMode: "default", slash_commands: ["usage"], claude_code_version: "2.1.331" };
+  const zeroUsage = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  if (!seat?.signedIn) {
+    const text = "Estimated cost:        $0.0000\nTotal duration (API):  0s";
+    return ran(`${jsonLines([
+      init,
+      { type: "assistant", message: { model: "<synthetic>", role: "assistant", usage: zeroUsage, content: [{ type: "text", text }] }, timestamp: stamp(at), local_command_run: { command: "usage", args: "" } },
+      { type: "result", subtype: "success", is_error: false, duration_api_ms: 0, num_turns: 0, total_cost_usd: 0, result: text, local_command: "usage" },
+    ]).join("\n")}\n`);
+  }
+  const limits = [
+    ...(seat.noSession
+      ? []
+      : [{ kind: "session", group: "session", percent: seat.session.used, resets_at: seat.session.resets > 0 ? stamp(seat.session.resets) : null, scope: null, severity: "normal", is_active: true }]),
+    { kind: "weekly_all", group: "weekly", percent: seat.long.used, resets_at: seat.long.resets > 0 ? stamp(seat.long.resets) : null, scope: null, severity: "normal", is_active: true },
+    ...(seat.scopedLimit
+      ? [{ kind: "weekly_scoped", group: "weekly", percent: seat.scopedLimit.used, resets_at: seat.scopedLimit.resets > 0 ? stamp(seat.scopedLimit.resets) : null, scope: { model: { display_name: seat.scopedLimit.type === "seven_day_opus" ? "Opus" : "Sonnet" }, surface: null }, severity: "normal", is_active: false }]
+      : []),
+  ];
+  const summary = [
+    "You are currently using your subscription to power your Claude Code usage",
+    ...(seat.noSession ? [] : [`Current session: ${seat.session.used}% used`]),
+    `Current week (all models): ${seat.long.used}% used`,
+  ].join("\n");
+  return ran(`${jsonLines([
+    init,
+    { type: "assistant", message: { model: "<synthetic>", role: "assistant", usage: zeroUsage, content: [{ type: "text", text: summary }] }, timestamp: stamp(at), usage_report: { session: { total_cost_usd: 0, total_api_duration_ms: 0 }, rate_limits: { limits } }, local_command_run: { command: "usage", args: "" } },
+    { type: "result", subtype: "success", is_error: false, duration_api_ms: 0, num_turns: 0, total_cost_usd: 0, result: summary, local_command: "usage" },
+  ]).join("\n")}\n`);
+}
+
 function agyUsagePayload(seat: SimSeat): string {
   const buckets = [
     {
@@ -446,6 +478,9 @@ export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Par
       const found = seatAt(vendors, known, home, files);
       const seat = found ? settled(found, at) : undefined;
       const [first, second] = command.args;
+      if (command.program === "claude" && command.args.includes("-p") && (option(command.args, "-p") === "/usage" || (command.input ?? "").trim() === "/usage")) {
+        return claudeUsagePayload(seat, command.cwd ?? "", at);
+      }
       const headless = command.program === "codex"
         ? first === "exec" || (first === "-c" && command.args[2] === "exec")
         : command.program === "agy"

@@ -313,7 +313,6 @@ function AccountRow({ entry, provider, at, acting, signingIn, onAgain, onRemove 
   const { tone, label } = standing(state, roster.state.active === entry.id);
   const meta = [entry.plan, entry.ends > 0 ? `ends ${dayOf(entry.ends)}` : ""].filter((part) => part !== "").join(" · ");
   const showSession = hasSession(provider) && (state.session >= 0 || (state.long < 0 && provider !== "ChatGPT"));
-  const claudePending = provider === "Claude" && state.session < 0 && state.long < 0;
   return (
     <Row className="items-start px-4 py-3.5 transition-colors duration-fast ease-standard hover:bg-surface-raised/40">
       <span className="flex h-5 items-center"><Dot tone={tone} label={label} /></span>
@@ -326,8 +325,8 @@ function AccountRow({ entry, provider, at, acting, signingIn, onAgain, onRemove 
         {meta !== "" && <span className="truncate font-mono text-xs text-muted-foreground tabular-nums">{meta}</span>}
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-1.5 pt-0.5 font-mono tabular-nums">
-        {showSession && <Meter label="5-hour" used={state.session}>{claudePending ? "reads on first run" : resetting(state.session, state.sessionReset, at)}</Meter>}
-        <Meter label={longNamed(state.long < 0 ? Accounts.vendors[provider].longDays : state.longDays)} used={state.long}>{claudePending ? "reads on first run" : resetting(state.long, state.longReset, at)}</Meter>
+        {showSession && <Meter label="5-hour" used={state.session}>{resetting(state.session, state.sessionReset, at)}</Meter>}
+        <Meter label={longNamed(state.long < 0 ? Accounts.vendors[provider].longDays : state.longDays)} used={state.long}>{resetting(state.long, state.longReset, at)}</Meter>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         {state.login === "Lapsed" && <Button size="sm" disabled={acting.busy || signingIn} onClick={() => onAgain(entry)}>Sign in again</Button>}
@@ -673,7 +672,6 @@ function BoatSection({ tools }: { tools: CliTools }) {
 }
 
 export function AccountsScreen() {
-  const { engine } = useSloperator();
   const accounts = useDirectory((directory) => directory.accounts);
   const at = useDirectory((directory) => directory.at);
   const tools = useCliTools();
@@ -696,8 +694,6 @@ export function AccountsScreen() {
       setSigningProvider(undefined);
       setSigningMode(undefined);
       setSigningAgain(undefined);
-      const id = entry ? entry.id : typeof done === "string" ? done : "";
-      if (id !== "") engine.runFork(Accounts.readUsage(id));
     }
   };
 
@@ -744,9 +740,16 @@ export function AccountsScreen() {
             <h2 className="font-display text-base font-bold tracking-tight text-foreground">LLM providers</h2>
             <span className="font-mono text-xs text-muted-foreground tabular-nums">{accounts.length}</span>
           </div>
-          <Button variant="ghost" size="sm" disabled={localAccounts.checking} onClick={() => void localAccounts.refresh()}>
-            {localAccounts.checking ? "Checking local accounts…" : "Check local accounts"}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {accounts.length > 0 && (
+              <Button variant="ghost" size="sm" disabled={acting.busy} onClick={() => void acting.act(Accounts.refreshUsage())}>
+                Refresh usage
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" disabled={localAccounts.checking} onClick={() => void localAccounts.refresh()}>
+              {localAccounts.checking ? "Checking local accounts…" : "Check local accounts"}
+            </Button>
+          </div>
         </header>
         <div className="flex flex-col gap-3">
           {Accounts.providers.map((provider) => (

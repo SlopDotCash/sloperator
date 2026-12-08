@@ -296,7 +296,7 @@ it.effect('Hold accounts of each provider, switch the active one by hand, and re
         [0, [], { code: "", url: "" }, ""],
         [`${claude} ada@analytical.engine max`, `${other} ada@lovelace.dev pro`, `${grok} ada@analytical.engine SuperGrok`, `${agy} Google account `],
         [`Fixed it. ${grok}`, `Fixed it. ${agy}`, `Fixed it. ${other}`],
-        [["SignedIn", -1, -1], ["SignedIn", 9, 2], ["SignedIn", -1, 4], ["SignedIn", 8, 3]],
+        [["SignedIn", 0, 0], ["SignedIn", 9, 2], ["SignedIn", -1, 4], ["SignedIn", 8, 3]],
         `${other} ready quiet auto 2/2`,
         ["OutOfUsage", `${agy} spent asking auto 0/1`, { provider: "Antigravity", login: "SignedIn", session: 8, sessionReset: 18001, long: 100, longReset: 86400, longDays: 7, expires: 3600 }],
         ["", ""],
@@ -336,7 +336,7 @@ it.effect('A sign-in is renewed ahead of its expiry, lapses when the provider st
         3600, 6960, [["Lapsed", 9, 2], `${id} spent asking auto 0/1`, "OutOfUsage"],
         { code: "Paste code here if prompted >", url: "https://claude.ai/oauth/authorize?code=true&client_id=sim" },
         "Lapsed",
-        [["SignedIn", -1, -1], `${id} ready quiet auto 1/1`, `Fixed it. ${id}`, { code: "", url: "" }],
+        [["SignedIn", 9, 2], `${id} ready quiet auto 1/1`, `Fixed it. ${id}`, { code: "", url: "" }],
       ],
     ))
   }
@@ -1630,6 +1630,9 @@ it.effect('Local accounts for Antigravity, Claude and Codex are discovered on th
     const duplicate = Accounts.takeLocal("Antigravity") catch (error) => error._tag
     const remainingAfterAdd = try Accounts.onThisMac()
     const agyUsage = try glance(localAgy)
+    const claudeUsageBeforeRun = try glance(localClaude)
+    const claudeResetsBeforeRun = [(try Accounts.stateOf(localClaude)).sessionReset, (try Accounts.stateOf(localClaude)).longReset]
+    const runsBeforeWork = sim.vendors.runs.length
     const codexProUsage = try glance(localCodex)
     const ranAll = [try worked("Antigravity", localAgy), try worked("Claude", localClaude), try worked("ChatGPT", localCodex)]
     const claudeUsageAfterRun = try glance(localClaude)
@@ -1645,12 +1648,15 @@ it.effect('Local accounts for Antigravity, Claude and Codex are discovered on th
     ]
     const rediscovered = (try Accounts.onThisMac()).map((each) => each.provider)
     try Effect.try(() => assert.deepStrictEqual(
-      [discovered, duplicate, remainingAfterAdd, agyUsage, codexProUsage, ranAll, claudeUsageAfterRun, codexSkippedKeyringOverride, localStillSignedIn, rediscovered],
+      [discovered, duplicate, remainingAfterAdd, agyUsage, claudeUsageBeforeRun, claudeResetsBeforeRun, runsBeforeWork, codexProUsage, ranAll, claudeUsageAfterRun, codexSkippedKeyringOverride, localStillSignedIn, rediscovered],
       [
         [["Antigravity", "Google account (local)", ""], ["Claude", "ada@local.mac", "max"], ["ChatGPT", "ada@local.mac", "pro"]],
         "SignInFailed",
         [],
         ["SignedIn", 12, 35],
+        ["SignedIn", 18, 22],
+        [14400, 518400],
+        0,
         ["SignedIn", -1, 7],
         [`Fixed it. ${localAgy}`, `Fixed it. ${localClaude}`, `Fixed it. ${localCodex}`],
         ["SignedIn", 27, 24],
@@ -1680,6 +1686,54 @@ it.effect('Local accounts for Antigravity, Claude and Codex are discovered on th
       (try Maintainer.pullNow(id, 1)).closedBy,
     ]
     try Effect.try(() => assert.deepStrictEqual(migrated, ["Antigravity", "Antigravity", "gemini-00000001", "Antigravity", "GuardedInsiders", "GuardedNone", "NotClosedByReview"]))
+  }
+})
+
+it.effect('Claude reads real five-hour and weekly usage immediately via /usage without running an inference turn, supports weekly-only plans with scoped limits, refreshes on demand and on tick, and parses legacy synthetic text (spec/app/accounts/index.md, "Story: See what is left on each account")', () => effect {
+  const { sim, layer } = withFixer()
+  provide layer {
+    const claude = try Accounts.add("Claude")
+    const onAdd = try glance(claude)
+    try sync(() => {
+      const seat = [...sim.vendors.seats.values()].find((each) => each.provider === "Claude")
+      if (seat) {
+        seat.session = { used: 34, resets: hours(4) }
+        seat.long = { used: 58, resets: hours(72) }
+        seat.scopedLimit = { type: "seven_day_opus", used: 1, resets: hours(72) }
+      }
+    })
+    try Accounts.refreshUsage()
+    const refreshed = try Accounts.stateOf(claude)
+    try sync(() => {
+      const seat = [...sim.vendors.seats.values()].find((each) => each.provider === "Claude")
+      if (seat) {
+        seat.noSession = true
+        seat.long = { used: 62, resets: hours(72) }
+      }
+    })
+    try TestClock.adjust("5 minutes")
+    try Accounts.tick()
+    const weeklyOnly = try Accounts.stateOf(claude)
+    let legacyUsed = false
+    spawning(sim, (command) => {
+      if (command.program !== "claude" || !command.args.includes("/usage") || legacyUsed) return undefined
+      legacyUsed = true
+      const text = "You are currently using your subscription to power your Claude Code usage\n\nCurrent session: 41% used · resets 4:59pm\nCurrent week (all models): 73% used · resets Dec 10 at 8pm"
+      return ran(`${JSON.stringify({ type: "assistant", message: { model: "<synthetic>", content: [{ type: "text", text }] } })}\n${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text, local_command: "usage" })}\n`, 0)
+    })
+    try Accounts.readUsage(claude)
+    const legacy = try glance(claude)
+    const runsTriggered = sim.vendors.runs.length
+    try Effect.try(() => assert.deepStrictEqual(
+      [onAdd, [refreshed.session, refreshed.sessionReset, refreshed.long, refreshed.longReset, refreshed.longDays], [weeklyOnly.session, weeklyOnly.long, weeklyOnly.longReset], legacy, runsTriggered],
+      [
+        ["SignedIn", 0, 0],
+        [34, 14400, 58, 259200, 7],
+        [-1, 62, 259200],
+        ["SignedIn", 41, 73],
+        0,
+      ],
+    ))
   }
 })
 
@@ -1827,7 +1881,7 @@ it.effect('Maintainer runs up to 10 PR reviews, fixes and merges in parallel loc
   const seenCwds = new Set<string>()
   sim.parts.unshift({
     run: (command) => {
-      if (command.program !== "claude" || !command.args.includes("-p")) return undefined
+      if (command.program !== "claude" || !command.args.includes("-p") || command.args.includes("/usage")) return undefined
       inFlight += 1
       if (inFlight > peakInFlight) peakInFlight = inFlight
       if (command.cwd) seenCwds.add(command.cwd)
@@ -1876,7 +1930,7 @@ it.effect('Maintainer runs up to 10 PR reviews, fixes and merges in parallel loc
   const usedBoxes = new Set<string>()
   boxed.sim.parts.unshift({
     run: (command) => {
-      if (command.program !== "claude" || !command.args.includes("-p")) return undefined
+      if (command.program !== "claude" || !command.args.includes("-p") || command.args.includes("/usage")) return undefined
       const prompt = command.input ?? ""
       if (!prompt.startsWith("Fix pull request #")) return undefined
       boxInFlight += 1
@@ -1996,7 +2050,7 @@ function slopMaintainerSetup() {
   const ciCwds: string[] = []
   sim.parts.unshift({
     run: (command) => {
-      if (command.program !== "claude" || !command.args.includes("-p")) return undefined
+      if (command.program !== "claude" || !command.args.includes("-p") || command.args.includes("/usage")) return undefined
       const prompt = command.input ?? ""
       if (/^Fix the failing CI of branch /m.test(prompt)) {
         if (command.cwd) ciCwds.push(command.cwd)
@@ -2058,7 +2112,7 @@ function slopBoxedSetup() {
   const usedBoxes = new Set<string>()
   sim.parts.unshift({
     run: (command) => {
-      if (command.program !== "claude" || !command.args.includes("-p")) return undefined
+      if (command.program !== "claude" || !command.args.includes("-p") || command.args.includes("/usage")) return undefined
       const prompt = command.input ?? ""
       if (!prompt.startsWith("Fix pull request #")) return undefined
       inFlight += 1

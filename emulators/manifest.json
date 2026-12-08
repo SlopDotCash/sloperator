@@ -52,8 +52,8 @@
         "apps/app/src/sim/vendors.ts"
       ],
       "status": "unverified",
-      "contractHash": "e4f629b38b06363026e623213a4e6fb2613a64be6930cc1b26d6cf3f78739e0d",
-      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL. Flags and signed-out replies checked read-only against claude 2.1.331 on 2026-12-06; signed-in replies, login and logout are not."
+      "contractHash": "17e8ade89db02ec64401abcc2e7bd918cdcdaf0c89322b4f6ed4e670f62470db",
+      "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL. Flags, signed-out replies, and signed-in claude -p /usage --output-format stream-json usage_report (0 tokens, synthetic local command) checked read-only against claude 2.1.331 and 2.1.177 on 2026-12-07; login, logout, and inference runs are not."
     },
     {
       "service": "openai",
@@ -65,7 +65,7 @@
         "apps/app/src/sim/vendors.ts"
       ],
       "status": "unverified",
-      "contractHash": "e4f629b38b06363026e623213a4e6fb2613a64be6930cc1b26d6cf3f78739e0d",
+      "contractHash": "17e8ade89db02ec64401abcc2e7bd918cdcdaf0c89322b4f6ed4e670f62470db",
       "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL. Flags, app-server reads and signed-out replies checked read-only against codex 0.156.1 on 2026-12-06; signed-in runs, login and logout are not."
     },
     {
@@ -78,7 +78,7 @@
         "apps/app/src/sim/vendors.ts"
       ],
       "status": "unverified",
-      "contractHash": "e4f629b38b06363026e623213a4e6fb2613a64be6930cc1b26d6cf3f78739e0d",
+      "contractHash": "17e8ade89db02ec64401abcc2e7bd918cdcdaf0c89322b4f6ed4e670f62470db",
       "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL. Grok CLI not installed on the probe machine; unchecked."
     },
     {
@@ -91,7 +91,7 @@
         "apps/app/src/sim/vendors.ts"
       ],
       "status": "unverified",
-      "contractHash": "e4f629b38b06363026e623213a4e6fb2613a64be6930cc1b26d6cf3f78739e0d",
+      "contractHash": "17e8ade89db02ec64401abcc2e7bd918cdcdaf0c89322b4f6ed4e670f62470db",
       "notes": "Answers the Host service in process (apps/app/src/host.sim.vibe); no base URL. Flags, agy usage --json, and isolated-HOME signed-out behavior checked read-only against agy 1.5.25 on 2026-12-07; interactive Google login and headless runs are not."
     }
   ]
