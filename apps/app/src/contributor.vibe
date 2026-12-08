@@ -12,7 +12,7 @@ import { CannotConfine, NoAccount, OutOfUsage, confines, runAgent, type Confinem
 import * as Boat from "./boat.vibe"
 import { clean } from "./clean.ts"
 import { World, edit, lastObject, listed, note, seconds, within } from "./engine.vibe"
-import { GitHubRefused, describeGitHubRefusal, github, isRateLimitRefusal } from "./github.vibe"
+import { GitHubRefused, describeGitHubRefusal, github, isRateLimitRefusal, writeAccessHint } from "./github.vibe"
 import { HostFailed, reasonOf } from "./host.vibe"
 import * as Repo from "./repo.vibe"
 import * as Slop from "./slop.vibe"
@@ -720,7 +720,8 @@ effect function work(project: FundedEntry, entry: ItemEntry, handle: string) {
   const opened = submitted(project, entry, facts, handle, text) catch effect (error) => {
     const why = refusal(error)
     if (why === undefined) throw error
-    try refused(project, entry, why)
+    const hint = try writeAccessHint(handle, project.repo, why)
+    try refused(project, entry, `${why}${hint}`)
     return undefined
   }
   if (opened === undefined) return

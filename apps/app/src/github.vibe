@@ -22,6 +22,20 @@ export function isRateLimitRefusal(status: number, body: string): boolean {
   return status === 429 || (status === 403 && /rate limit|abuse detection/i.test(body))
 }
 
+export function isForbiddenWrite(statusOrText: number | string, body: string = ""): boolean {
+  if (typeof statusOrText === "number") return statusOrText === 403 && !isRateLimitRefusal(statusOrText, body)
+  return /\b403\b/.test(statusOrText) && !/rate limit|abuse detection/i.test(statusOrText)
+}
+
+export effect function writeAccessHint(handle: string, repo: string, statusOrText: number | string, body: string = "") {
+  if (!isForbiddenWrite(statusOrText, body)) return ""
+  const entry = (try listed()).github.find((held) => held.handle === handle)
+  if (entry?.via !== "OAuth") return ""
+  const owner = repo.split("/")[0]?.trim() ?? ""
+  if (owner === "") return ""
+  return ` — if ${owner} is a GitHub org, grant Sloperator in OAuth app settings or sign in with gh CLI`
+}
+
 export function describeGitHubRefusal(status: number, body: string): string {
   const decoded = Option.getOrUndefined(Schema.decodeUnknownOption(GitHubErrorBody)(parsed(body)))
   const message = decoded?.message?.replace(/\s+/g, " ").trim() ?? ""

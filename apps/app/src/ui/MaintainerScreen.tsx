@@ -183,7 +183,11 @@ function PullRow({ id, pull, project, boxed, acting }: { id: string; pull: PullE
       ? `guarded (${pull.guardedFiles.slice(0, 2).join(", ")}${pull.guardedFiles.length > 2 ? ` +${pull.guardedFiles.length - 2}` : ""})`
       : "guarded"
     : "";
-  const meta = [pull.author, state.outside ? "outside" : "", guardedTag, handedWhy(state, project, boxed), state.stage === "NeedsPerson" ? pull.said : ""].filter((part) => part !== "").join(" · ");
+  const refusalWhy = state.stage === "NeedsPerson" && (state.why === "CannotPush" || state.why === "MergeRefused")
+    ? (pull.refusal || (state.why === "MergeRefused" ? pull.said : ""))
+    : "";
+  const reviewNote = state.stage === "NeedsPerson" && refusalWhy === "" ? pull.said : "";
+  const meta = [pull.author, state.outside ? "outside" : "", guardedTag, handedWhy(state, project, boxed), reviewNote].filter((part) => part !== "").join(" · ");
   return (
     <Row className={cn("px-4 py-3.5 transition-colors duration-fast ease-standard hover:bg-surface-raised/40", done && "opacity-60")}>
       <Dot tone={chipTone} label={label} />
@@ -195,7 +199,12 @@ function PullRow({ id, pull, project, boxed, acting }: { id: string; pull: PullE
           </Out>
           <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[chipTone])}>{label}</span>
         </div>
-        {meta !== "" && <span className="truncate text-xs text-muted-foreground">{meta}</span>}
+        {meta !== "" && <span title={meta} className="truncate text-xs text-muted-foreground">{meta}</span>}
+        {refusalWhy !== "" && (
+          <p title={refusalWhy} className="rounded-sm border border-destructive/30 bg-destructive/5 px-2 py-1 font-mono text-xs wrap-break-word text-destructive">
+            {refusalWhy}
+          </p>
+        )}
       </div>
       {can({ type: "retry" }) && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Maintainer.retry(id, pull.number))}>Send back</Button>}
       <span role="meter" aria-label="Tries" aria-valuemin={0} aria-valuemax={maxAttempts} aria-valuenow={state.attempts} title={`${state.attempts} of ${maxAttempts} tries used`} className="flex shrink-0 gap-0.5">

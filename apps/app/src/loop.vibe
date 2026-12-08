@@ -105,7 +105,9 @@ export effect function needsNow(): Need[]!!World {
         const guardedLabel = pull.guardedFiles.length > 0 ? `it changes guarded files (${pull.guardedFiles.slice(0, 4).join(", ")}${pull.guardedFiles.length > 4 ? ` +${pull.guardedFiles.length - 4} more` : ""})` : whys.Guarded
         const reason = state.why === "Guarded" || (state.why === "NeedsABox" && !mayTouchGuarded(state.guarded, state.outside, project.guardedPolicy))
           ? guardedLabel
-          : (whys[state.why] || "it needs a decision")
+          : (state.why === "CannotPush" || state.why === "MergeRefused") && pull.refusal !== ""
+            ? `${whys[state.why]} (${pull.refusal})`
+            : (whys[state.why] || "it needs a decision")
         needs.push({ key: `pull/${entry.id}/${pull.number}`, area: "Maintainer", text: `${entry.id} #${pull.number} needs you: ${reason}` })
       }
     }

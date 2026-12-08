@@ -57,8 +57,8 @@ const publishable = (text: string) => clean(text).slice(0, 2000)
 const firstLine = (text: string) => publishable(text.split("\n")[0] ?? "")
 const refusedForGood = /\b403\b|[Pp]ermission|denied|not allowed|protected branch/
 const formatGuarded = (files: readonly string[]) => (files.length <= 4 ? files.join(", ") : `${files.slice(0, 4).join(", ")} +${files.length - 4} more`)
-const pulled = (pull: Repo.Pull, sha: string, said: string, guardedFiles: readonly string[] = []): PullEntry =>
-  ({ number: pull.number, title: pull.title, author: pull.author, url: pull.url, branch: pull.branch, sha, said, guardedFiles: [...guardedFiles] })
+const pulled = (pull: Repo.Pull, sha: string, said: string, guardedFiles: readonly string[] = [], refusal: string = ""): PullEntry =>
+  ({ number: pull.number, title: pull.title, author: pull.author, url: pull.url, branch: pull.branch, sha, said, refusal, guardedFiles: [...guardedFiles] })
 
 function flightOf(world: WorldShape) {
   const found = flights.get(world)
@@ -295,6 +295,8 @@ export effect function stop(id: string) {
 
 export effect function retry(id: string, number: number) {
   try pr(id, number, { type: "retry" })
+  const existing = (try entryOf(id)).pulls.find((held) => held.number === number)
+  if (existing && existing.refusal !== "") try keep(id, { ...existing, refusal: "" })
   try note(id, `#${number}: sent back for another round`)
   try soon(id)
 }
@@ -360,6 +362,29 @@ function whyOf(error: { readonly _tag: string }) {
   return error._tag
 }
 
+effect function whyWithHint(handle: string, repo: string, error: { readonly _tag: string }) {
+  const base = whyOf(error)
+  if (error instanceof GitHubRefused) return `${base}${try GitHub.writeAccessHint(handle, repo, error.status, error.body)}`
+  if (error._tag === "GitFailed") return `${base}${try GitHub.writeAccessHint(handle, repo, base)}`
+  return base
+}
+
+effect function postReview(id: string, handle: string, number: number, sha: string, body: string) {
+  Repo.review(handle, id, number, sha, body) catch effect (error) => {
+    if (!(error instanceof GitHubRefused) && !(error instanceof HostFailed)) throw error
+    const detail = try whyWithHint(handle, id, error)
+    try note(id, `#${number}: review was not posted to GitHub. ${detail}`, "Bad")
+  }
+}
+
+effect function postComment(id: string, handle: string, number: number, body: string) {
+  Repo.comment(handle, id, number, body) catch effect (error) => {
+    if (!(error instanceof GitHubRefused) && !(error instanceof HostFailed)) throw error
+    const detail = try whyWithHint(handle, id, error)
+    try note(id, `#${number}: comment was not posted to GitHub. ${detail}`, "Bad")
+  }
+}
+
 effect function able(entry: ProjectEntry, now: Project) {
   const directory = try listed()
   if (!directory.github.some((held) => held.handle === entry.handle) || !(try GitHub.usable(entry.handle))) throw new NoGitHub()
@@ -415,7 +440,7 @@ effect function handed(id: string, number: number, after: Pr, boxless: string = 
     NeedsABox: boxless || "its fix would run an outside contributor's code, and no box could hold it",
     MergeRefused: detail !== "" ? `GitHub refused the merge (${detail})` : "GitHub refused the merge",
     NoVerdict: "its last review ended without a verdict",
-    CannotPush: "its fix could not be pushed to the pull request's branch",
+    CannotPush: detail !== "" ? `its fix could not be pushed (${detail})` : "its fix could not be pushed to the pull request's branch",
   }
   try note(id, `#${number} needs you: ${why[after.why]}`, "Bad")
 }
@@ -484,7 +509,7 @@ effect function reviewed(id: string, entry: ProjectEntry, now: Project, pull: Re
     if (said.verdict === "close" && closeReason !== undefined) {
       const closeReasonsList = reasons.length === 0 ? "" : `\n\n${reasons.map((reason) => `- ${reason}`).join("\n")}`
       const closeBody = `Sloperator closed this pull request after reviewing ${short(pull.sha)} (${rawCloseReason}).${closeReasonsList}`
-      try ignore(Repo.comment(entry.handle, id, pull.number, closeBody))
+      try postComment(id, entry.handle, pull.number, closeBody)
       try Repo.closePull(entry.handle, id, pull.number)
       try pr(id, pull.number, { type: "closeByReview", reason: closeReason })
       try note(id, `#${pull.number}: closed on GitHub (${rawCloseReason}). ${why}`)
@@ -495,7 +520,7 @@ effect function reviewed(id: string, entry: ProjectEntry, now: Project, pull: Re
     try note(id, `#${pull.number}: ${verdict === "Approve" ? "approved" : verdict === "AskForFix" ? "needs a fix" : "refused"}${closeFallback}. ${why}`, verdict === "Approve" ? "Good" : "Plain")
     const listedReasons = state.outside || reasons.length === 0 ? "" : `\n\n${reasons.map((reason) => `- ${reason}`).join("\n")}`
     const body = `Sloperator reviewed ${short(pull.sha)}: ${verdict === "Approve" ? "approved" : verdict === "AskForFix" ? "a fix is needed" : "not for merging"}.${listedReasons}`
-    try ignore(Repo.review(entry.handle, id, pull.number, pull.sha, body))
+    try postReview(id, entry.handle, pull.number, pull.sha, body)
     const boxless = try barred(state, now)
     try handed(id, pull.number, try pr(id, pull.number, { type: "judge", verdict, mayRun: boxless === "", guardedPolicy: now.guardedPolicy }), boxless)
     return true
@@ -535,8 +560,11 @@ effect function fixed(id: string, entry: ProjectEntry, now: Project, pull: Repo.
     return ""
   }
   if (!(try Repo.pullState(entry.handle, id, pull.number)).pushable) {
-    try note(id, `#${pull.number}: its author does not let maintainers push to ${pull.branch}, so no fix was tried`, "Bad")
-    try handed(id, pull.number, try pr(id, pull.number, { type: "refusePush" }))
+    const reason = `its author does not let maintainers push to ${pull.branch}`
+    const existing = (try entryOf(id)).pulls.find((held) => held.number === pull.number)
+    if (existing) try keep(id, { ...existing, refusal: reason })
+    try note(id, `#${pull.number}: ${reason}, so no fix was tried`, "Bad")
+    try handed(id, pull.number, try pr(id, pull.number, { type: "refusePush" }), "", reason)
     return ""
   }
   const taskKey = `pr:${pull.number}`
@@ -588,13 +616,17 @@ effect function fixed(id: string, entry: ProjectEntry, now: Project, pull: Repo.
         try handed(id, pull.number, try pr(id, pull.number, { type: "giveUpFix" }))
         return ""
       }
-      const refusal = Repo.push(entry.handle, wt.dir, pull.headRepo, pull.branch) |> Effect.as(%, "") catch effect (error) => {
+      const rawRefusal = Repo.push(entry.handle, wt.dir, pull.headRepo, pull.branch) |> Effect.as(%, "") catch effect (error) => {
         if (error._tag !== "GitFailed") throw error
         return publishable(error.why) || "git refused"
       }
-      if (refusal !== "") {
+      if (rawRefusal !== "") {
+        const hint = try GitHub.writeAccessHint(entry.handle, pull.headRepo || id, rawRefusal)
+        const refusal = `${rawRefusal}${hint}`
+        const existing = (try entryOf(id)).pulls.find((held) => held.number === pull.number)
+        if (existing) try keep(id, { ...existing, refusal })
         try note(id, `#${pull.number}: the fix could not be pushed. ${refusal}`, "Bad")
-        try handed(id, pull.number, try pr(id, pull.number, { type: refusedForGood.test(refusal) ? "refusePush" : "giveUpFix" }))
+        try handed(id, pull.number, try pr(id, pull.number, { type: refusedForGood.test(rawRefusal) ? "refusePush" : "giveUpFix" }), "", refusal)
         return ""
       }
       const existingGuarded = (try entryOf(id)).pulls.find((held) => held.number === pull.number)?.guardedFiles ?? []
@@ -604,7 +636,7 @@ effect function fixed(id: string, entry: ProjectEntry, now: Project, pull: Repo.
       const heldForGuarded = touches && !mayTouchGuarded(true, state.outside, now.guardedPolicy)
       try keep(id, pulled(pull, turn.sha, asked, allGuarded))
       try note(id, `#${pull.number}: pushed fix ${short(turn.sha)}${touches && !state.guarded ? `. Changes guarded files (${formatGuarded(allGuarded)})${heldForGuarded ? ", so it goes to you once reviewed" : ""}` : ""}`, "Good")
-      try ignore(Repo.comment(entry.handle, id, pull.number, `Sloperator pushed ${short(turn.sha)} to answer the review.`))
+      try postComment(id, entry.handle, pull.number, `Sloperator pushed ${short(turn.sha)} to answer the review.`)
       try handed(id, pull.number, try pr(id, pull.number, { type: touches ? "pushGuardedFix" : "pushFix" }))
       return turn.sha
     }, ignore(Repo.closeWorktree(entry.handle, "maintainer", id, slot)))
@@ -627,12 +659,17 @@ effect function landed(id: string, entry: ProjectEntry, number: number, sha: str
   const answer = (try Repo.pullState(entry.handle, id, number)).merged ? { merged: true, why: "" } : try Repo.mergePinned(entry.handle, id, number, sha)
   if (answer.merged) {
     try pr(id, number, { type: "merged" })
+    const existing = (try entryOf(id)).pulls.find((held) => held.number === number)
+    if (existing && existing.refusal !== "") try keep(id, { ...existing, refusal: "" })
     return try note(id, `#${number}: merged at ${short(sha)}`, "Good")
   }
+  const baseWhy = publishable(answer.why)
+  const hint = try GitHub.writeAccessHint(entry.handle, id, answer.why)
+  const detail = baseWhy !== "" ? `${baseWhy}${hint}` : ""
   const existing = (try entryOf(id)).pulls.find((held) => held.number === number)
-  if (existing && answer.why !== "") try keep(id, { ...existing, said: publishable(answer.why) })
-  try note(id, `#${number}: GitHub refused the merge. ${answer.why}`, "Bad")
-  try handed(id, number, try pr(id, number, { type: "refuseMerge" }), "", answer.why)
+  if (existing && detail !== "") try keep(id, { ...existing, said: detail, refusal: detail })
+  try note(id, `#${number}: GitHub refused the merge. ${detail || answer.why}`, "Bad")
+  try handed(id, number, try pr(id, number, { type: "refuseMerge" }), "", detail)
 }
 
 effect function requested(id: string, entry: ProjectEntry, number: number) {
@@ -726,7 +763,7 @@ effect function found(id: string, entry: ProjectEntry, pull: Repo.Pull) {
     const files = try Repo.guardedFiles(entry.handle, entry.id, pull.number)
     const isGuarded = files.length > 0
     try pr(id, pull.number, { type: "pushed", guarded: isGuarded })
-    try keep(id, { ...known, sha: pull.sha, said: "", guardedFiles: files })
+    try keep(id, { ...known, sha: pull.sha, said: "", refusal: "", guardedFiles: files })
     try note(id, `#${pull.number}: new commits (${short(pull.sha)})${isGuarded ? ` — changes guarded files (${formatGuarded(files)})` : ""}. Any approval is void; it is reviewed again`)
   }
   const after = try pullNow(id, pull.number)
@@ -741,6 +778,7 @@ effect function gone(id: string, entry: ProjectEntry, known: PullEntry) {
   if (live.open) return
   if (state.stage === "Merging" && live.merged) {
     try pr(id, known.number, { type: "merged" })
+    if (known.refusal !== "") try keep(id, { ...known, refusal: "" })
     return try note(id, `#${known.number}: merged at ${short(known.sha)}`, "Good")
   }
   try pr(id, known.number, { type: "close" })
@@ -788,7 +826,8 @@ effect function mended(id: string, entry: ProjectEntry, now: Project, branch: st
         return try Repo.openPull(entry.handle, id, { title: `Fix CI on ${branch}`, body: `Sloperator's fix for the failing run ${run.url} on ${branch}.`, head, base: branch })
       } catch effect (error) => {
         if (error._tag !== "GitFailed" && error._tag !== "GitHubRefused" && error._tag !== "Unreadable") throw error
-        try note(id, `${branch}: the fix could not be proposed. ${whyOf(error)}`, "Bad")
+        const detail = try whyWithHint(entry.handle, id, error)
+        try note(id, `${branch}: the fix could not be proposed. ${detail}`, "Bad")
         return undefined
       }
       if (!opened) {

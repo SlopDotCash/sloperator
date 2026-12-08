@@ -2605,3 +2605,92 @@ it.effect('Review closes pull requests only for duplicate, superseded, useless, 
     ))
   }
 })
+
+function oauthRefusalSetup() {
+  const orgRepo = "acme-org/engine"
+  const sim = simulation()
+  sim.repos.repos.clear()
+  sim.repos.origin = 0
+  const repo = simRepo(sim.repos, { id: orgRepo, may: { "grace-hopper": "admin", "ada-lovelace": "admin" } })
+  repo.pulls.push(
+    simPull(sim.repos, { number: 61, title: "Push blocked by org OAuth", rounds: ["fix", "approve"] }, orgRepo),
+    simPull(sim.repos, { number: 62, title: "Merge blocked by org OAuth", mergeStatus: 403, refusal: "Resource not accessible by integration", rounds: ["approve"] }, orgRepo),
+    simPull(sim.repos, { number: 63, title: "Duplicate blocked comment", rounds: ["close"], closeReason: "duplicate" }, orgRepo),
+  )
+  answering(sim, (ask) => {
+    if (ask.method === "POST" && ask.url.endsWith(`/repos/${orgRepo}/pulls/61/reviews`)) {
+      return answered({ message: "Resource not accessible by integration" }, 403)
+    }
+    if (ask.method === "POST" && ask.url.endsWith(`/repos/${orgRepo}/issues/63/comments`)) {
+      return answered({ message: "OAuth App access restrictions" }, 403)
+    }
+    return undefined
+  })
+  spawning(sim, (command) => {
+    if (command.program === "git" && command.args.includes("push") && command.args.some((arg) => arg.includes("change-61"))) {
+      return ran("", 128, `fatal: unable to access 'https://github.com/${orgRepo}.git/': The requested URL returned error: 403`)
+    }
+    return undefined
+  })
+  return { orgRepo, layer: fresh(sim) }
+}
+
+it.effect('OAuth 403 failures on review, comment, git push, and merge log exact GitHub errors with org OAuth hint, persist push and merge refusals on PullEntry, and clear refusal on sendBack (spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/pr.md, "A fix that cannot be pushed goes to the person"; spec/app/maintainer/pr.md, "A merge GitHub refuses goes to the person"; spec/app/maintainer/pr.md, "The person can send a pull request back for another round, and GitHub can close it")', () => effect {
+  const { orgRepo, layer } = oauthRefusalSetup()
+  provide layer {
+    const signing = fork GitHub.signIn()
+    try TestClock.adjust("2 seconds")
+    try TestClock.adjust("2 seconds")
+    const oauthHandle = join signing
+    try GitHub.takeFromThisMac("ada-lovelace")
+    try Accounts.add("Claude")
+    try Maintainer.follow({ id: orgRepo, base: "main", isPrivate: false })
+    try Maintainer.setAgent(orgRepo, "Claude", "", "sonnet")
+    try Maintainer.setWaitForCi(orgRepo, false)
+    try Maintainer.start(orgRepo)
+    try Maintainer.tick()
+    const logs = (try listed()).logs[orgRepo] ?? []
+    const projectEntry = (try listed()).projects.find((held) => held.id === orgRepo)
+    const p61Before = projectEntry?.pulls.find((held) => held.number === 61)
+    const p62Entry = projectEntry?.pulls.find((held) => held.number === 62)
+    const p61State = try Maintainer.pullNow(orgRepo, 61)
+    const p62State = try Maintainer.pullNow(orgRepo, 62)
+    const p63State = try Maintainer.pullNow(orgRepo, 63)
+    try Maintainer.retry(orgRepo, 61)
+    const p61AfterRetry = (try listed()).projects.find((held) => held.id === orgRepo)?.pulls.find((held) => held.number === 61)
+    const p61StateAfterRetry = try Maintainer.pullNow(orgRepo, 61)
+    const expectedHint = " — if acme-org is a GitHub org, grant Sloperator in OAuth app settings or sign in with gh CLI"
+    const rateLimitHint = try GitHub.writeAccessHint(oauthHandle, orgRepo, 403, '{"message":"API rate limit exceeded"}')
+    const cliHint = try GitHub.writeAccessHint("ada-lovelace", orgRepo, 403, '{"message":"Resource not accessible by integration"}')
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        oauthHandle,
+        [p61State.stage, p61State.why],
+        [p62State.stage, p62State.why],
+        [p63State.stage, p63State.closedBy],
+        logs.some((line) => line.tone === "Bad" && line.text === `#61: review was not posted to GitHub. GitHub 403: Resource not accessible by integration${expectedHint}`),
+        logs.some((line) => line.tone === "Bad" && line.text === `#63: comment was not posted to GitHub. GitHub 403: OAuth App access restrictions${expectedHint}`),
+        p61Before?.refusal,
+        p62Entry?.refusal,
+        p61AfterRetry?.refusal,
+        p61StateAfterRetry.stage,
+        rateLimitHint,
+        cliHint,
+      ],
+      [
+        "grace-hopper",
+        ["NeedsPerson", "CannotPush"],
+        ["NeedsPerson", "MergeRefused"],
+        ["Closed", "Duplicate"],
+        true,
+        true,
+        `fatal: unable to access 'https://github.com/${orgRepo}.git/': The requested URL returned error: 403${expectedHint}`,
+        `GitHub 403: Resource not accessible by integration${expectedHint}`,
+        "",
+        "Found",
+        "",
+        "",
+      ],
+    ))
+  }
+})
