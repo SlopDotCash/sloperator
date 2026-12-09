@@ -40,7 +40,7 @@ schema Intended { uploadUrl: string }
 schema Licensed { license: { spdx_id: string } }
 
 const client = "sloperator"
-const clientVersion = "0.1.5"
+const clientVersion = "0.1.6"
 const terms = "private-trace-v4"
 export const mediaOf = (entry: Pick<TraceEntry, "path">) => (entry.path.endsWith(".ndjson") ? sessionContentType : "text/plain")
 const retrySeconds = 60
