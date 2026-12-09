@@ -3,7 +3,7 @@
   "specs": {
     "spec/app/accounts/index.md": {
       "@document": [
-        "33d2d45e47ae"
+        "acecbb785f74"
       ],
       "## Story: See what is left on each account": [
         "afe9dec7404d"
@@ -339,7 +339,7 @@
     },
     "spec/app/github/index.md": {
       "@document": [
-        "5fe6875acb9a"
+        "dc5b614b2995"
       ],
       "## Story: Add a GitHub account": [
         "b6125a61eca3"
@@ -738,7 +738,7 @@
     },
     "spec/index.md": {
       "@document": [
-        "dee30a80c83a"
+        "b623cf212984"
       ]
     }
   },

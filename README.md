@@ -1,12 +1,12 @@
 # Sloperator
 
-A macOS menu-bar app that keeps AI coding work going on its own:
+A menu-bar app for macOS and Linux that keeps AI coding work going on its own:
 
 - **Accounts**: manages three sections in one pane — **GitHub** accounts (signed in via the `app.slop.cash` OAuth callback or imported from `gh`; each followed repository keeps its account while new follows and contributor work use the active one), **LLM providers** (Claude, ChatGPT, Grok Build and Antigravity subscriptions with each provider's usage windows and reset times, one-click local account detection for Antigravity, Claude and Codex, and automatic switching when one runs out), and **boat.dev** (connection, machine sizes, and active boxes with idle stop and estimated compute cost) — along with inline CLI status checks and automatic Install buttons.
 - **Maintainer**: follows repositories and reviews, fixes, finishes and merges their pull requests and repairs failing CI, with a per-project agent, model, prompt, switches, live status and log.
 - **Contributor**: works on funded [slop.cash](https://slop.cash) projects, highest pool first, and controls trace storage (every agent run is kept cleaned on this Mac; contribution runs that open a single pull request are stored in slop.cash unless turned off, while maintainer runs stay on this Mac).
 
-The rules live in `spec/` (stories, rules and Quint models, proved), `apps/app` is the React and VibeLang app built on the code generated from them, and `desktop/` is the Tauri host that gives it processes, HTTP, the Keychain, files, notifications and the menu bar. Built with [Vibestack](https://github.com/lalalune/vibestack).
+The rules live in `spec/` (stories, rules and Quint models, proved), `apps/app` is the React and VibeLang app built on the code generated from them, and `desktop/` is the Tauri host that gives it processes, HTTP, the system keychain, files, notifications and the menu bar (or tray). Built with [Vibestack](https://github.com/lalalune/vibestack).
 
 ## Run it
 
@@ -21,7 +21,7 @@ pnpm dev
 
 `pnpm check` verifies spec, proofs, types, tests and the explored pages; `pnpm quick` runs types, tests and lint only.
 
-## The Mac app
+## The desktop app
 
 Requires macOS 14.0 or later (Apple silicon or Intel). Building locally needs Rust (stable) and Xcode's command-line tools. The real host runs the allowlisted CLIs it finds on your login-shell PATH (`claude`, `codex`, `grok`, `agy`, `gh`, `git`, `boat`); Accounts checks each provider's CLI automatically and offers an Install button when one is missing.
 
@@ -33,9 +33,20 @@ pnpm desktop:release # build, Developer ID sign, notarize, staple and verify on 
 
 Data lives in `~/Library/Application Support/Sloperator`, secrets in the Keychain under `cash.slop.sloperator`.
 
+### Linux
+
+Runs on x86-64 Linux with WebKitGTK 4.1 (Ubuntu 22.04+, Debian 12+, Fedora 39+, Arch). Each release ships `Sloperator-<version>-x86_64.AppImage`, `Sloperator-<version>-amd64.deb` and `Sloperator-<version>-x86_64.rpm`. Secrets go to the Secret Service (GNOME Keyring, KWallet or any `org.freedesktop.secrets` provider must be running) under `cash.slop.sloperator`; data lives in `$XDG_DATA_HOME/Sloperator` (`~/.local/share/Sloperator`). The tray icon needs a StatusNotifier/AppIndicator host (GNOME needs the AppIndicator extension); without one, launching Sloperator again brings the hidden window back. PTY sign-ins use util-linux `script`, and links open with `xdg-open`.
+
+Building locally needs Rust (stable) and the WebKitGTK toolchain:
+
+```sh
+sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf  # Debian/Ubuntu
+pnpm desktop:build:linux  # desktop/target/release/bundle/{appimage,deb,rpm}
+```
+
 ## Release
 
-Set `version` in `desktop/Cargo.toml`, commit, and push the tag `v<version>`. `.github/workflows/release.yml` builds the universal DMG, signs both `Sloperator.app` and the DMG with Developer ID + Hardened Runtime, notarizes and staples both with Apple, verifies them with `codesign`, `xcrun stapler validate`, and `spctl --assess`, and attaches them to the GitHub release. Tagged releases fail fast if signing or notarization secrets are missing (an unsigned test build is only allowed via `workflow_dispatch` with `allow_unsigned=true`).
+Set `version` in `desktop/Cargo.toml` (and the other files the workflow checks), commit, and push the tag `v<version>`. `.github/workflows/release.yml` builds the Linux AppImage, .deb and .rpm on Ubuntu (no Apple secrets needed) and the universal DMG on macOS; for the DMG it signs both `Sloperator.app` and the DMG with Developer ID + Hardened Runtime, notarizes and staples both with Apple, verifies them with `codesign`, `xcrun stapler validate`, and `spctl --assess`, and attaches everything to the same GitHub release. The macOS job of a tagged release fails fast if signing or notarization secrets are missing (an unsigned test build is only allowed via `workflow_dispatch` with `allow_unsigned=true`).
 
 Required GitHub repository secrets for CI releases:
 

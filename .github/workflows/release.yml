@@ -40,32 +40,7 @@ jobs:
           restore-keys: desktop-${{ runner.os }}-${{ runner.arch }}-
       - run: pnpm install --frozen-lockfile
       - id: version
-        run: |
-          version="$(cargo metadata --manifest-path desktop/Cargo.toml --no-deps --format-version 1 | jq -r '.packages[0].version')"
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match desktop/Cargo.toml version $version"
-            exit 1
-          fi
-          node -e '
-            const fs = require("node:fs");
-            const expected = process.argv[1];
-            const checks = [
-              ["apps/app/package.json", JSON.parse(fs.readFileSync("apps/app/package.json", "utf8")).version],
-              ["packages/cli/package.json", JSON.parse(fs.readFileSync("packages/cli/package.json", "utf8")).version],
-              ["packages/ui/package.json", JSON.parse(fs.readFileSync("packages/ui/package.json", "utf8")).version],
-              ["apps/app/src/ui/here.ts", /export const appVersion = "([^"]+)"/.exec(fs.readFileSync("apps/app/src/ui/here.ts", "utf8"))?.[1]],
-              ["apps/app/src/traces.vibe", /const clientVersion = "([^"]+)"/.exec(fs.readFileSync("apps/app/src/traces.vibe", "utf8"))?.[1]],
-              ["apps/app/src/accounts.vibe", /clientInfo:\s*\{[^}]*version:\s*"([^"]+)"/.exec(fs.readFileSync("apps/app/src/accounts.vibe", "utf8"))?.[1]],
-            ];
-            const bad = checks.filter(([, actual]) => actual !== expected);
-            if (bad.length > 0) {
-              for (const [file, actual] of bad) {
-                console.error(`::error::version mismatch in ${file}: expected ${expected}, found ${actual ?? "missing"}`);
-              }
-              process.exit(1);
-            }
-          ' "$version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+        run: desktop/release-version.sh
       - id: signing
         env:
           CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -267,6 +242,68 @@ jobs:
         run: |
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release/*.dmg --clobber
+            gh release edit "$GITHUB_REF_NAME" --latest
           else
             gh release create "$GITHUB_REF_NAME" release/*.dmg --title "Sloperator $GITHUB_REF_NAME" --generate-notes --verify-tag
           fi
+
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf file
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/target
+          key: desktop-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: desktop-${{ runner.os }}-${{ runner.arch }}-
+      - run: pnpm install --frozen-lockfile
+      - id: version
+        run: desktop/release-version.sh
+      - env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: pnpm desktop:build:linux
+      - env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bundle=desktop/target/release/bundle
+          mkdir -p release
+          for src in "$bundle/appimage/Sloperator_${VERSION}_amd64.AppImage" "$bundle/deb/Sloperator_${VERSION}_amd64.deb" "$bundle/rpm/Sloperator-${VERSION}-1.x86_64.rpm"; do
+            if [ ! -f "$src" ]; then
+              echo "::error::expected bundle not found at $src"
+              ls -laR "$bundle" || true
+              exit 1
+            fi
+          done
+          cp "$bundle/appimage/Sloperator_${VERSION}_amd64.AppImage" "release/Sloperator-${VERSION}-x86_64.AppImage"
+          cp "$bundle/deb/Sloperator_${VERSION}_amd64.deb" "release/Sloperator-${VERSION}-amd64.deb"
+          cp "$bundle/rpm/Sloperator-${VERSION}-1.x86_64.rpm" "release/Sloperator-${VERSION}-x86_64.rpm"
+          cp "release/Sloperator-${VERSION}-x86_64.AppImage" release/Sloperator-x86_64.AppImage
+          cp "release/Sloperator-${VERSION}-amd64.deb" release/Sloperator-amd64.deb
+          cp "release/Sloperator-${VERSION}-x86_64.rpm" release/Sloperator-x86_64.rpm
+          chmod +x release/*.AppImage
+          dpkg-deb --info "release/Sloperator-${VERSION}-amd64.deb"
+          (cd release && sha256sum Sloperator-* > SHA256SUMS-linux.txt && cat SHA256SUMS-linux.txt)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Sloperator-${{ steps.version.outputs.version }}-linux
+          path: release/*
+          if-no-files-found: error
+      - if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --title "Sloperator $GITHUB_REF_NAME" --generate-notes --verify-tag --latest=false || true
+          fi
+          gh release upload "$GITHUB_REF_NAME" release/* --clobber

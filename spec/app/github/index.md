@@ -5,9 +5,10 @@ Each followed repository acts as the GitHub account that was active when it was
 followed; new follows and contributor forks and pull requests use the active
 account. A sign-in goes through `app.slop.cash`'s GitHub OAuth callback in the
 browser (or imports an existing sign-in from `gh`), and the token GitHub
-returns goes to the macOS Keychain, never into this record. The record tracks
-the accounts held, which ones have lapsed, and the active one; the tokens stay
-in the Keychain or in `gh`. Why: [PRD, GitHub](../../product/prd.md#github).
+returns goes to the system keychain (the Keychain on macOS, the Secret Service
+on Linux), never into this record. The record tracks the accounts held, which
+ones have lapsed, and the active one; the tokens stay in that keychain or in
+`gh`. Why: [PRD, GitHub](../../product/prd.md#github).
 
 ## Story: Add a GitHub account
 

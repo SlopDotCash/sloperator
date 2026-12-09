@@ -31,6 +31,7 @@
     "all": "spec tasks",
     "desktop:dev": "cd desktop && tauri dev",
     "desktop:build": "cd desktop && tauri build --bundles app,dmg --target universal-apple-darwin",
+    "desktop:build:linux": "cd desktop && tauri build --bundles appimage,deb,rpm",
     "desktop:release": "desktop/sign-and-notarize.sh"
   },
   "devDependencies": {

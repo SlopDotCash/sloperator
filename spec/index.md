@@ -1,6 +1,6 @@
 # Sloperator
 
-A macOS app that keeps a maintainer's repositories reviewed and merged, and
+A desktop app for macOS and Linux that keeps a maintainer's repositories reviewed and merged, and
 contributes to funded slop.cash projects, on the coding subscriptions the
 person already pays for. What it must do, area by area; why each area exists
 is in the [PRD](./product/prd.md), and what was learned before building it in
