@@ -59,6 +59,11 @@ export function ContributorArea({ height, active }: { height: number; active: bo
     enter: { key: "enter", label: "choose", run: () => asker.ask({ kind: "Choosing", title: "Contribute with", options: [{ id: "", label: "The active one" }, ...accounts.map((account) => ({ id: account.id, label: `${providerNames[account.provider]} · ${account.label}` }))], empty: "", pick: (account) => void act(Contributor.configure({ account })) }) },
   });
   rows.push({
+    id: "settings/cycle",
+    line: <Text>  Cycles across <Text color="cyan">{Words.cycleOptions.find((option) => option.value === settings.cycleScope)?.label ?? settings.cycleScope}</Text> <Text color="gray">when an account runs out</Text></Text>,
+    enter: { key: "enter", label: "choose", run: () => asker.ask({ kind: "Choosing", title: "When an account runs out, cycle across", options: Words.cycleOptions.map((option) => ({ id: option.value, label: option.label, detail: option.tip })), empty: "", pick: (picked) => { const cycleScope = Words.cycleOptions.find((option) => option.value === picked)?.value; if (cycleScope && cycleScope !== settings.cycleScope) void act(Contributor.configure({ cycleScope })); } }) },
+  });
+  rows.push({
     id: "settings/model",
     line: <Text>  Model <Text color="cyan">{settings.model === "" ? "the account's default" : settings.model}</Text></Text>,
     enter: { key: "enter", label: "change", run: () => asker.ask({ kind: "Typing", label: "Model (empty for the account's default)", initial: settings.model, done: (model) => void act(Contributor.configure({ model: model.trim() })) }) },

@@ -34,18 +34,18 @@ any project that was open.
 
 ```quint
 type Area = Accounts | Maintainer | Contributor | Traces | Diagnostics
-type Tab = PullRequests | Logs
+type Tab = InProgress | Merged | ClosedPulls | Issues | Logs
 type Asking = NotAsking | Confirming | Typing | Choosing | Reading | Helping
-type Terminal = { area: Area, project: str, tab: Tab, finished: bool, asking: Asking, quitting: bool }
+type Terminal = { area: Area, project: str, tab: Tab, asking: Asking, quitting: bool }
 
 pure val initial: Terminal =
-  { area: Accounts, project: "", tab: PullRequests, finished: false, asking: NotAsking, quitting: false }
+  { area: Accounts, project: "", tab: InProgress, asking: NotAsking, quitting: false }
 
 pure val projectValues = Set("ada-lovelace/engine", "ada-lovelace/mill")
 
 pure def canGo(t: Terminal, area: Area): bool = not(t.quitting) and t.asking == NotAsking
 pure def go(t: Terminal, area: Area): Terminal =
-  { ...t, area: area, project: "", tab: PullRequests, finished: false }
+  { ...t, area: area, project: "", tab: InProgress }
 ```
 
 ### A project opens from the Maintainer list on its pull requests, and Esc goes back to the list
@@ -53,28 +53,33 @@ pure def go(t: Terminal, area: Area): Terminal =
 ```quint
 pure def canPick(t: Terminal, project: str): bool =
   t.area == Maintainer and t.project == "" and project != "" and t.asking == NotAsking and not(t.quitting)
-pure def pick(t: Terminal, project: str): Terminal = { ...t, project: project, tab: PullRequests, finished: false }
+pure def pick(t: Terminal, project: str): Terminal = { ...t, project: project, tab: InProgress }
 pure def canLeave(t: Terminal): bool = t.project != "" and t.asking == NotAsking and not(t.quitting)
-pure def leave(t: Terminal): Terminal = { ...t, project: "", tab: PullRequests, finished: false }
+pure def leave(t: Terminal): Terminal = { ...t, project: "", tab: InProgress }
 pure def alwaysAProjectIsOpenOnlyInMaintainer(t: Terminal): bool = t.project != "" implies t.area == Maintainer
 ```
 
-### An open project shows its pull requests or its log, and finished pull requests only when asked
+### An open project shows one tab at a time: pull requests in progress, merged, closed, its issues, or its log
 
-Tab switches between the two. Merged and closed pull requests are hidden
-until the person shows them, as in the window.
+Tab goes to the next of the five and shift-Tab to the one before, as the
+window's tabs do; a project opens on the pull requests in progress, and
+leaving it goes back there.
 
 ```quint
+pure def nextTab(tab: Tab): Tab =
+  if (tab == InProgress) Merged else if (tab == Merged) ClosedPulls else if (tab == ClosedPulls) Issues
+  else if (tab == Issues) Logs else InProgress
+pure def previousTab(tab: Tab): Tab =
+  if (tab == InProgress) Logs else if (tab == Merged) InProgress else if (tab == ClosedPulls) Merged
+  else if (tab == Issues) ClosedPulls else Issues
 pure def canFlip(t: Terminal): bool = t.project != "" and t.asking == NotAsking and not(t.quitting)
-pure def flip(t: Terminal): Terminal =
-  { ...t, tab: if (t.tab == PullRequests) Logs else PullRequests, finished: false }
-pure def canShowFinished(t: Terminal, on: bool): bool =
-  t.project != "" and t.tab == PullRequests and t.asking == NotAsking and not(t.quitting) and t.finished != on
-pure def showFinished(t: Terminal, on: bool): Terminal = { ...t, finished: on }
-pure def alwaysFinishedShowsOnlyOnPullRequests(t: Terminal): bool =
-  t.finished implies (t.project != "" and t.tab == PullRequests)
+pure def flip(t: Terminal): Terminal = { ...t, tab: nextTab(t.tab) }
+pure def canFlipBack(t: Terminal): bool = t.project != "" and t.asking == NotAsking and not(t.quitting)
+pure def flipBack(t: Terminal): Terminal = { ...t, tab: previousTab(t.tab) }
+pure def alwaysAListOpensOnPullRequestsInProgress(t: Terminal): bool = t.project == "" implies t.tab == InProgress
+pure def lawTabsComeBackAround(tab: Tab): bool = previousTab(nextTab(tab)) == tab
 pure def sometimesReadingAProjectLog(t: Terminal): bool = t.project != "" and t.tab == Logs
-pure def sometimesShowingFinished(t: Terminal): bool = t.finished
+pure def sometimesReadingAProjectsIssues(t: Terminal): bool = t.project != "" and t.tab == Issues
 ```
 
 ### While the terminal asks something, the keys answer it and nothing else moves
@@ -96,8 +101,8 @@ pure def sometimesTypingInAProject(t: Terminal): bool = t.project != "" and t.as
 
 ### What cannot be undone is done only from a confirmation the person answered yes
 
-Removing an account, a GitHub account or a trace, and unfollowing a
-project, each ask first and name what goes; `y` does it, any other key keeps
+Removing an account, a GitHub account or a trace, closing a pull request,
+and unfollowing a project, each ask first and name what goes; `y` does it, any other key keeps
 it. The terminal does the removal only once this machine has accepted the
 `confirm`, so a confirmation shown while something else was being asked does
 nothing.

@@ -35,7 +35,7 @@ function cliRow(program: Cli, tools: CliTools, emphasized: boolean): Row {
 }
 
 function standingOf(state: AccountSpec.Account, active: boolean) {
-  return Words.standing(state, active);
+  return Words.accountStanding(state, active);
 }
 
 export function AccountsArea({ height, active }: { height: number; active: boolean }) {

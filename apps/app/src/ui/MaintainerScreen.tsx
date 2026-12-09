@@ -1,8 +1,7 @@
 // spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/index.md, "Story: See that it is running"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose"; spec/app/maintainer/issue.md, "Story: Watch issues and fix real bugs automatically"
 import { Button, Checkbox, Dialog, DialogContent, DialogTitle, EmptyState, Input, Label, Select, Spinner, Textarea, cn } from "@repo/ui";
-import { Effect, Exit, Stream } from "effect";
 import { Bug, ChevronDown, ChevronRight, GitMerge, GitPullRequest, GitPullRequestClosed, MessageSquareWarning, RotateCw, SlidersHorizontal, Terminal, X } from "lucide-react";
-import { type KeyboardEvent, useCallback, useId, useRef, useState, useSyncExternalStore } from "react";
+import { type KeyboardEvent, useId, useRef, useState } from "react";
 import { useMachine as useRoster } from "../../gen/app__accounts__roster.react.ts";
 import { useMachine as useLink } from "../../gen/app__boat.react.ts";
 import { memoryOf, placeFor } from "../../gen/app__boat.ts";
@@ -10,190 +9,25 @@ import { costCents } from "../../gen/app__boat__box.ts";
 import { useMachine as useBox } from "../../gen/app__boat__box.react.ts";
 import { useMachine as useGitHub } from "../../gen/app__github.react.ts";
 import { useMachine as useProject } from "../../gen/app__maintainer.react.ts";
-import { type CycleScope, type GuardedPolicy, type HandlingMode, type Project, type Shown, maxParallel, minParallel, shown } from "../../gen/app__maintainer.ts";
+import { type Project, maxParallel, minParallel, shown } from "../../gen/app__maintainer.ts";
 import { useMachine as useWatch } from "../../gen/app__maintainer__ci.react.ts";
-import { type Health, maxAttempts as maxCiAttempts } from "../../gen/app__maintainer__ci.ts";
-import { Machine as IssueMachine } from "../../gen/app__maintainer__issue.effect.vibe";
+import { maxAttempts as maxCiAttempts } from "../../gen/app__maintainer__ci.ts";
 import { useMachine as useIssue } from "../../gen/app__maintainer__issue.react.ts";
-import { type Stage as IssueStage, maxAttempts as maxIssueAttempts } from "../../gen/app__maintainer__issue.ts";
-import { Machine as PrMachine } from "../../gen/app__maintainer__pr.effect.vibe";
+import { maxAttempts as maxIssueAttempts } from "../../gen/app__maintainer__issue.ts";
 import { useMachine as usePull } from "../../gen/app__maintainer__pr.react.ts";
-import { type Ci, type Pr, type Stage, type Why, maxAttempts, mayTouchGuarded } from "../../gen/app__maintainer__pr.ts";
+import { type Pr, type Stage, maxAttempts } from "../../gen/app__maintainer__pr.ts";
 import * as Accounts from "../accounts.vibe";
-import { confines } from "../agent.vibe";
 import * as Boat from "../boat.vibe";
 import * as GitHub from "../github.vibe";
 import * as Maintainer from "../maintainer.vibe";
 import type { Repository } from "../repo.vibe";
-import type { BranchCi, BranchStatus, IssueEntry, ProjectEntry, ProposedPull, Provider, PullEntry } from "../world.ts";
-import { Dot, Failed, Out, Row, Screen, Tip, type TipSide, type Tone } from "./bits.tsx";
-import { type Acting, createIncrementalStore, dollars, issueShown, lasting, projectTold, providerNames, pullCloseReasons, pullStageMeta, useAct, useDirectory, useLocalGitHub, useSloperator } from "./here.ts";
+import type { BranchStatus, IssueEntry, ProjectEntry, ProposedPull, Provider, PullEntry } from "../world.ts";
+import { Dot, Failed, Out, Row, Screen, Tip, type TipSide } from "./bits.tsx";
+import { type Acting, dollars, lasting, projectTold, providerNames, pullStageMeta, useAct, useDirectory, useLocalGitHub, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
+import { checks, cycleOptions, cycleShort, guardedPolicies, guardedPolicyLabels, handlingModeLabels, handlingModeShort, handlingModes, isMergedStage, isOpenPullStage, isWorkingStage, models, orgPolicyUrl, shownAs, useIssueStages, usePullStages, pullView, branchView, issueView, projectTabs } from "./words.ts";
 
-type Standing = { tone: Tone; label: string };
-
-const shownAs: Record<Shown, Standing> = {
-  ShownStopped: { tone: "Idle", label: "Stopped" },
-  ShownWatching: { tone: "Ok", label: "Watching" },
-  ShownWorking: { tone: "Live", label: "Working" },
-  ShownHeld: { tone: "Warn", label: "Held" },
-  ShownStalled: { tone: "Bad", label: "Stalled" },
-};
-const checks: Record<Ci, Standing> = {
-  NoChecks: { tone: "Idle", label: "No checks" },
-  Pending: { tone: "Live", label: "CI running" },
-  Passing: { tone: "Ok", label: "CI passing" },
-  Failing: { tone: "Bad", label: "CI failing" },
-};
-const whys: Record<Why, string> = {
-  NoReason: "",
-  OutOfAttempts: "Out of tries",
-  Refused: "Refused",
-  Guarded: "Changes guarded files",
-  NeedsABox: "Outside code needs a box",
-  MergeRefused: "GitHub refused the merge",
-  NoVerdict: "No verdict",
-  CannotPush: "Fix not pushed",
-};
-const healths: Record<Health, Standing> = {
-  Green: { tone: "Ok", label: "green" },
-  Red: { tone: "Bad", label: "red" },
-  Fixing: { tone: "Live", label: "fixing" },
-  Proposed: { tone: "Warn", label: "fix proposed" },
-  GaveUp: { tone: "Bad", label: "gave up" },
-};
-const branchStatuses: Record<BranchCi, Standing> = {
-  Checking: { tone: "Idle", label: "checking…" },
-  NotFound: { tone: "Warn", label: "not found" },
-  Pending: { tone: "Live", label: "running" },
-  NoChecks: { tone: "Idle", label: "no checks" },
-  Passing: { tone: "Ok", label: "green" },
-  Failing: { tone: "Bad", label: "failing" },
-};
-const models: Record<Provider, readonly string[]> = {
-  Claude: ["opus", "sonnet", "haiku", "fable", "opus[1m]", "sonnet[1m]"],
-  ChatGPT: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-5.4", "gpt-5.3-codex"],
-  Grok: ["grok-4.7", "grok-code"],
-  Antigravity: ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high", "gemini-4-neon-medium"],
-};
 const customModelValue = "__custom__";
-const guardedPolicies: readonly GuardedPolicy[] = ["GuardedNone", "GuardedInsiders", "GuardedAll"];
-const guardedPolicyLabels: Record<GuardedPolicy, string> = {
-  GuardedNone: "Ask me (none)",
-  GuardedInsiders: "Auto-fix & merge insiders",
-  GuardedAll: "Auto-fix & merge all",
-};
-const handlingModes: readonly HandlingMode[] = ["FixAndMerge", "LeaveReview"];
-const handlingModeLabels: Record<HandlingMode, string> = {
-  FixAndMerge: "Fix & merge automatically",
-  LeaveReview: "Leave review for author, then merge",
-};
-const handlingModeShort: Record<HandlingMode, string> = {
-  FixAndMerge: "fix & merge",
-  LeaveReview: "leave review",
-};
-const cycleOptions: readonly { readonly value: CycleScope; readonly label: string; readonly tip: string }[] = [
-  { value: "CycleAccount", label: "Account", tip: "Stay on the selected account only" },
-  { value: "CycleProvider", label: "Provider", tip: "Cycle active accounts from this provider" },
-  { value: "CycleAll", label: "All", tip: "Cycle active accounts across Claude, ChatGPT, and Antigravity" },
-];
-const cycleShort: Record<CycleScope, string> = {
-  CycleAccount: "account",
-  CycleProvider: "provider",
-  CycleAll: "all",
-};
-
-function isWorkingStage(stage: Stage | undefined): boolean {
-  return stage === "Reviewing" || stage === "Fixing" || stage === "Merging";
-}
-
-function isMergedStage(stage: Stage | undefined): boolean {
-  return stage === "Merged" || stage === "MergedExternally";
-}
-
-function isOpenPullStage(stage: Stage | undefined): boolean {
-  return stage !== undefined && stage !== "Unseen" && !isMergedStage(stage) && stage !== "Closed";
-}
-
-function handedWhy(state: Pr, project: Project, boxed: boolean): string {
-  if (state.why !== "NeedsABox") return whys[state.why];
-  if (!mayTouchGuarded(state.guarded, state.outside, project.guardedPolicy)) return whys.Guarded;
-  return boxed && !confines[project.provider] ? `${providerNames[project.provider]} cannot be held to a box` : whys.NeedsABox;
-}
-
-function inProgressRank(stage: Stage | undefined): number {
-  if (stage === "NeedsPerson") return 0;
-  if (isWorkingStage(stage)) return 1;
-  if (stage === "Approved") return 2;
-  if (stage === "WaitingForAuthor") return 3;
-  return 4;
-}
-
-function issueRank(stage: IssueStage | undefined): number {
-  if (stage === "NeedsPerson") return 0;
-  if (stage === "Fixing" || stage === "Triaging") return 1;
-  if (stage === "Found") return 2;
-  if (stage === "Proposed") return 3;
-  if (stage === "Skipped") return 4;
-  return 5;
-}
-
-function usePullStages(id: string, pulls: readonly PullEntry[]): ReadonlyMap<number, Stage> {
-  const { world } = useSloperator();
-  const [store] = useState(() => createIncrementalStore<number, Stage>());
-  useSyncExternalStore(store.subscribeLifecycle, store.lifecycleSnapshot, store.lifecycleSnapshot);
-  const numbersKey = pulls.map((pull) => pull.number).join(",");
-  const subscribe = useCallback((notify: () => void) => store.subscribe(notify, () => {
-    const numbers = numbersKey === "" ? [] : numbersKey.split(",").map(Number);
-    store.sync(
-      id,
-      numbers.map((number) => ({ id: String(number), key: number })),
-      (number) => {
-        const runtime = world.pull(id, number);
-        if (runtime.cachedContext === undefined) return undefined;
-        const now = runtime.runSyncExit(Effect.flatMap(PrMachine, (machine) => machine.get()));
-        return Exit.isSuccess(now) ? now.value.stage : undefined;
-      },
-      (number, onValue) => world.pull(id, number).runFork(
-        Effect.gen(function* () {
-          const machine = yield* PrMachine;
-          yield* Stream.runForEach(machine.changes, (state) => Effect.sync(() => { onValue(state.stage); }));
-        }),
-      ),
-    );
-  }), [store, world, id, numbersKey]);
-  const getSnapshot = useCallback(() => store.snapshot(id), [store, id]);
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
-
-function useIssueStages(id: string, issues: readonly IssueEntry[]): ReadonlyMap<number, IssueStage> {
-  const { world } = useSloperator();
-  const [store] = useState(() => createIncrementalStore<number, IssueStage>());
-  useSyncExternalStore(store.subscribeLifecycle, store.lifecycleSnapshot, store.lifecycleSnapshot);
-  const numbersKey = issues.map((issue) => issue.number).join(",");
-  const subscribe = useCallback((notify: () => void) => store.subscribe(notify, () => {
-    const numbers = numbersKey === "" ? [] : numbersKey.split(",").map(Number);
-    store.sync(
-      id,
-      numbers.map((number) => ({ id: String(number), key: number })),
-      (number) => {
-        const runtime = world.issue(id, number);
-        if (runtime.cachedContext === undefined) return undefined;
-        const now = runtime.runSyncExit(Effect.flatMap(IssueMachine, (machine) => machine.get()));
-        return Exit.isSuccess(now) ? now.value.stage : undefined;
-      },
-      (number, onValue) => world.issue(id, number).runFork(
-        Effect.gen(function* () {
-          const machine = yield* IssueMachine;
-          yield* Stream.runForEach(machine.changes, (state) => Effect.sync(() => { onValue(state.stage); }));
-        }),
-      ),
-    );
-  }), [store, world, id, numbersKey]);
-  const getSnapshot = useCallback(() => store.snapshot(id), [store, id]);
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
-
 function ProjectRowStatus({ entry, state, open }: { entry: ProjectEntry; state: Project; open: (id: string) => void }) {
   const at = useDirectory((directory) => directory.at);
   const { tone, label } = shownAs[shown(state, at)];
@@ -267,8 +101,6 @@ function ProjectRow({ entry, open }: { entry: ProjectEntry; open: (id: string) =
   );
 }
 
-const orgPolicyUrl = /https:\/\/github\.com\/organizations\/[A-Za-z0-9-]+\/settings\/oauth_application_policy/;
-
 function RefusalText({ text }: { text: string }) {
   const match = orgPolicyUrl.exec(text);
   if (!match) return <>{text}</>;
@@ -323,27 +155,10 @@ function PullRow({
   tipSide?: TipSide;
 }) {
   const { world } = useSloperator();
-  const { state, can } = usePull(world.pull(id, pull.number));
+  const { state } = usePull(world.pull(id, pull.number));
   const [expanded, setExpanded] = useState(false);
   if (!state || state.stage === "Unseen") return null;
-  const done = isMergedStage(state.stage) || state.stage === "Closed";
-  const guardedTag = state.guarded
-    ? pull.guardedFiles.length > 0
-      ? `guarded (${pull.guardedFiles.slice(0, 2).join(", ")}${pull.guardedFiles.length > 2 ? ` +${pull.guardedFiles.length - 2}` : ""})`
-      : "guarded"
-    : "";
-  const refusalWhy = state.stage === "NeedsPerson" && (state.why === "CannotPush" || state.why === "MergeRefused")
-    ? (pull.refusal || (state.why === "MergeRefused" ? pull.said : ""))
-    : "";
-  const oauthRefusal = /OAuth|oauth_application_policy/i.test(refusalWhy);
-  const closedNote = state.stage === "Closed" ? pullCloseReasons[state.closedBy] : "";
-  const handedReason = handedWhy(state, project, boxed);
-  const showReviewNote = state.stage === "NeedsPerson" || state.stage === "WaitingForAuthor" || state.stage === "Fixing" || state.stage === "Closed";
-  const reviewNote = showReviewNote && refusalWhy === "" ? pull.said : "";
-  const guardedBlocked = state.stage === "NeedsPerson" && state.why === "Guarded" && !mayTouchGuarded(state.guarded, state.outside, project.guardedPolicy);
-  const autoRetryScheduled = state.stage === "NeedsPerson" && state.why === "OutOfAttempts" && state.attempts < maxAttempts;
-  const hasDetails = pull.said !== "" || pull.refusal !== "" || pull.guardedFiles.length > 0 || state.changesRequested || closedNote !== "" || state.why !== "NoReason";
-  const meta = [pull.author, state.outside ? "outside" : "", guardedTag, closedNote, handedReason, reviewNote].filter((part) => part !== "").join(" · ");
+  const { done, refusalWhy, oauthRefusal, closedNote, handedReason, guardedBlocked, autoRetryScheduled, hasDetails, meta, canRetry, retryLabel, canClose } = pullView(pull, state, project, boxed);
   const attemptsText = `${state.attempts} of ${maxAttempts} fix attempts used`;
   return (
     <li className={cn("flex shrink-0 flex-col border-b border-border px-4 py-3.5 transition-colors duration-fast ease-standard first:rounded-t-lg last:rounded-b-lg last:border-b-0 hover:bg-surface-raised/40", done && "opacity-75")}>
@@ -395,7 +210,7 @@ function PullRow({
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {state.stage === "NeedsPerson" && can({ type: "close" }) && (
+          {canClose && (
             <Button
               variant="ghost"
               size="sm"
@@ -405,14 +220,14 @@ function PullRow({
               Close PR
             </Button>
           )}
-          {can({ type: "retry" }) && !guardedBlocked && (
+          {canRetry && (
             <Button
               variant={state.stage === "WaitingForAuthor" ? "ghost" : "outline"}
               size="sm"
               disabled={acting.busy}
               onClick={() => void acting.act(Maintainer.retry(id, pull.number))}
             >
-              {state.stage === "WaitingForAuthor" ? "Re-review" : "Retry"}
+              {retryLabel}
             </Button>
           )}
           {state.attempts > 0 && (
@@ -475,13 +290,11 @@ function PullRow({
 
 function IssueRow({ id, issue, acting, tipSide = "top" }: { id: string; issue: IssueEntry; acting: Acting; tipSide?: TipSide }) {
   const { world } = useSloperator();
-  const { state, can } = useIssue(world.issue(id, issue.number));
+  const { state } = useIssue(world.issue(id, issue.number));
   const [expanded, setExpanded] = useState(false);
   if (!state || state.stage === "Unseen") return null;
-  const shownInfo = issueShown(state);
-  const done = state.stage === "Closed" || state.stage === "Skipped";
+  const { done, meta, canRetry: canRetryIssue, ...shownInfo } = issueView(issue, state);
   const hasDetails = issue.said !== "";
-  const meta = [issue.author, issue.said].filter((part) => part !== "").join(" · ");
   const attemptsText = `${state.attempts} of ${maxIssueAttempts} fix attempts used`;
   return (
     <li className={cn("flex shrink-0 flex-col border-b border-border px-4 py-3.5 transition-colors duration-fast ease-standard first:rounded-t-lg last:rounded-b-lg last:border-b-0 hover:bg-surface-raised/40", done && "opacity-75")}>
@@ -515,7 +328,7 @@ function IssueRow({ id, issue, acting, tipSide = "top" }: { id: string; issue: I
           {meta !== "" && <span title={meta} className="truncate text-xs text-muted-foreground">{meta}</span>}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {can({ type: "retry" }) && (
+          {canRetryIssue && (
             <Button
               variant="outline"
               size="sm"
@@ -540,19 +353,6 @@ function IssueRow({ id, issue, acting, tipSide = "top" }: { id: string; issue: I
       )}
     </li>
   );
-}
-
-function branchStanding(health: Health | undefined, watching: boolean, ci: BranchCi): { readonly tone: Tone; readonly label: string; readonly tip: string } {
-  if (ci === "NotFound") return { tone: "Warn", label: "not found", tip: "Branch not found on GitHub — check spelling/case" };
-  if (watching && health === "Fixing") return { ...healths.Fixing, tip: "Fixing failing CI" };
-  if (ci === "Pending") {
-    const suffix = watching && health === "Proposed" ? " · fix proposed" : "";
-    return { tone: "Live", label: "running", tip: `CI running${suffix}` };
-  }
-  if (watching && health === "GaveUp") return { ...healths.GaveUp, tip: "CI fix gave up after max attempts" };
-  if (watching && health === "Proposed" && ci !== "Passing") return { ...healths.Proposed, tip: "CI fix PR proposed" };
-  const polled = branchStatuses[ci];
-  return { ...polled, tip: polled.label };
 }
 
 function Branch({
@@ -581,15 +381,9 @@ function Branch({
   acting: Acting;
 }) {
   const { world } = useSloperator();
-  const { state, can } = useWatch(world.ci(id, branch));
-  const standing = branchStanding(state?.health, state?.watching ?? false, status?.ci ?? "Checking");
-  const shortSha = (status?.sha || sha).slice(0, 7);
-  const runUrl = status?.url ?? "";
-  const hasRefusal = branchRefusal !== undefined && branchRefusal !== "";
-  const oauthRefusal = hasRefusal && /OAuth|oauth_application_policy/i.test(branchRefusal);
-  const canRetryProposed = state?.health === "Proposed" && proposedPull !== undefined && (proposedStage === "NeedsPerson" || proposedStage === "Closed");
-  const showRetry = watchingActive && (state?.health === "GaveUp" || canRetryProposed) && can({ type: "retry" });
-  const proposedStageMeta = proposedStage !== undefined && proposedStage !== "Unseen" ? pullStageMeta[proposedStage] : undefined;
+  const { state } = useWatch(world.ci(id, branch));
+  const { tone: standingTone, label: standingLabel, tip: standingTip, shortSha, runUrl, hasRefusal, oauthRefusal, showRetry, proposedStageMeta } = branchView({ watch: state, status, sha, refusal: branchRefusal, proposedPull, proposedStage, watchingActive });
+  const standing = { tone: standingTone, label: standingLabel, tip: standingTip };
   return (
     <li className="flex flex-col gap-1.5 border-b border-border py-1.5 text-xs last:border-b-0">
       <div className="flex flex-wrap items-center gap-2.5">
@@ -621,7 +415,7 @@ function Branch({
       {hasRefusal && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-destructive/30 bg-destructive/5 px-2 py-1">
           <p title={branchRefusal} className="min-w-52 basis-52 flex-1 font-mono text-xs wrap-break-word text-destructive">
-            <RefusalText text={branchRefusal} />
+            <RefusalText text={branchRefusal ?? ""} />
           </p>
           {oauthRefusal && canUseGh && (
             <Button variant="outline" size="sm" className="shrink-0" disabled={acting.busy} onClick={onUseGh}>Use gh CLI</Button>
@@ -1054,28 +848,7 @@ function ProjectActivity({
   const tabsId = useId();
   const tabButtonsRef = useRef<Partial<Record<DetailTab, HTMLButtonElement | null>>>({});
 
-  const visiblePulls = entry.pulls.filter((pull) => {
-    const stage = pullStages.get(pull.number);
-    return stage !== undefined && stage !== "Unseen";
-  });
-  const inProgressPulls = visiblePulls
-    .filter((pull) => isOpenPullStage(pullStages.get(pull.number)))
-    .toSorted((one, other) => inProgressRank(pullStages.get(one.number)) - inProgressRank(pullStages.get(other.number)) || one.number - other.number);
-  const mergedPulls = visiblePulls
-    .filter((pull) => isMergedStage(pullStages.get(pull.number)))
-    .toSorted((one, other) => other.number - one.number);
-  const closedPulls = visiblePulls
-    .filter((pull) => pullStages.get(pull.number) === "Closed")
-    .toSorted((one, other) => other.number - one.number);
-  const visibleIssues = issues
-    .filter((issue) => {
-      const stage = issueStages.get(issue.number);
-      return stage !== undefined && stage !== "Unseen";
-    })
-    .toSorted((one, other) => issueRank(issueStages.get(one.number)) - issueRank(issueStages.get(other.number)) || one.number - other.number);
-
-  const needsYouCount = inProgressPulls.filter((pull) => pullStages.get(pull.number) === "NeedsPerson").length;
-  const issuesNeedYou = visibleIssues.filter((issue) => issueStages.get(issue.number) === "NeedsPerson").length;
+  const { inProgress: inProgressPulls, merged: mergedPulls, closed: closedPulls, issues: visibleIssues, needsYou: needsYouCount, issuesNeedYou } = projectTabs(entry, pullStages, issueStages);
 
   const selectTab = (next: DetailTab, moveFocus: boolean) => {
     setTab(next);

@@ -50,7 +50,7 @@ export function TracesArea({ height, active }: { height: number; active: boolean
     }
     rows.push({
       id: `trace/${entry.id}`,
-      line: <Text><Dot tone={shown.tone} /> <Said tone={shown.tone}>{shown.chip}</Said> {ref} <Text color="gray">· {entry.kind} · {Words.traceAge(at - entry.at)} · {Words.traceSize(entry.bytes)} · {hasReason ? `${shown.label} · ${entry.why}` : shown.label}</Text></Text>,
+      line: <Text><Dot tone={shown.tone} /> <Said tone={shown.tone}>{Words.traceChips[now]}</Said> {ref} <Text color="gray">· {entry.kind} · {Words.traceAge(at - entry.at)} · {Words.traceSize(entry.bytes)} · {hasReason ? `${shown.label} · ${entry.why}` : shown.label}</Text></Text>,
       ...(TraceSpec.onThisMac(state) && !busy ? { enter: { key: "enter", label: "open", run: () => {
         void act(Traces.read(entry.id)).then((text) => {
           if (text !== undefined) asker.ask({ kind: "Reading", title: ref, about: `${Words.traceSize(entry.bytes)} · ${Traces.mediaOf(entry)} · sha256 ${entry.sha256}`, text });

@@ -13,6 +13,7 @@ import { everyRunning, failed, macPty, ran, type Running } from "./processes.ts"
 import { requester } from "./requests.ts";
 
 const pathMark = "__SLOPERATOR_PATH__";
+const environmentNames: readonly string[] = ["HOME", "SSH_CONNECTION", "BASH_ENV"];
 const answerWait = 30;
 const installTimeout = 300;
 const pathRetrySeconds = 60;
@@ -161,7 +162,9 @@ export function nodeHost(options: NodeHostOptions): NodeHost {
   const run = (command: Command, heard?: (line: string) => void): Effect.Effect<Ran, HostFailed> => Effect.gen(function* () {
     const what = `run ${command.program}`;
     if (!isAllowedProgram(command.program)) return yield* Effect.fail(failed(what, `${command.program} is not an allowed program`));
-    const blocked = Object.keys(command.env ?? {}).find(isBlockedEnvKey);
+    const bashEnv = command.env?.BASH_ENV;
+    const bashEnvInside = bashEnv !== undefined && typeof inside(support, bashEnv) === "string" && (yield* Effect.promise(() => noSymlinks(support, bashEnv))) === "";
+    const blocked = Object.keys(command.env ?? {}).find((key) => isBlockedEnvKey(key) && !(key === "BASH_ENV" && bashEnvInside));
     if (blocked !== undefined) return yield* Effect.fail(failed(what, `environment variable ${blocked} is not allowed`));
     const searchedPath = yield* pathOf;
     const program = locate(command.program, searchedPath);
@@ -261,6 +264,11 @@ export function nodeHost(options: NodeHostOptions): NodeHost {
   const layer = Layer.succeed(Host, Host.of({
     support,
     simulated: false,
+    platform: system === "MacOS" ? "macos" : "linux",
+    environment: (names: readonly string[]) => Effect.succeed(Object.fromEntries(names.flatMap((name) => {
+      const value = environmentNames.includes(name) ? env[name] ?? "" : "";
+      return value === "" ? [] : [[name, value] as const];
+    }))),
     run,
     install,
     say,

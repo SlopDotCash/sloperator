@@ -139,10 +139,9 @@ export function Terminal({ cell, board, support, onQuit }: TerminalProps) {
   const place: Place = {
     project: state.project,
     tab: state.tab,
-    finished: state.finished,
     pick: (project) => void send({ type: "pick", project }),
     flip: () => void send({ type: "flip" }),
-    showFinished: (on) => void send({ type: "showFinished", on }),
+    flipBack: () => void send({ type: "flipBack" }),
   };
   const area = (() => {
     switch (state.area) {
@@ -164,7 +163,7 @@ export function Terminal({ cell, board, support, onQuit }: TerminalProps) {
         <Nav area={state.area} narrow={columns < 100} />
         {banners.map((banner) => <Text key={banner.key} color={toneColor[banner.tone]} wrap="wrap">{banner.text}</Text>)}
         <Box flexDirection="column" height={bodyHeight} overflow="hidden">
-          {fullScreen ? null : <Boundary key={state.area} active={free}>{area}</Boundary>}
+          <Box display={fullScreen ? "none" : "flex"} flexDirection="column"><Boundary key={state.area} active={free}>{area}</Boundary></Box>
           {shown ? <Asked key={shown.turn} question={shown.asked} answered={answered} confirmed={confirmed} height={bodyHeight} /> : null}
         </Box>
         {attention !== "" ? <Text color="yellow" wrap="truncate-end">Needs you: {attention}</Text> : null}
