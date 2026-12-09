@@ -478,7 +478,7 @@ effect function placed(project: FundedEntry, handle: string, dir: string, outsid
     try Boat.releaseBox(boxOf(project.id))
     if (error._tag !== "NoBox") throw error
     if (outside) throw new Aside({ why: `no container could be had (${error.why})` })
-    try note(logOf(project.id), `No box (${error.why}): working on this Mac`, "Bad")
+    try note(logOf(project.id), `No box (${error.why}): working on this computer`, "Bad")
     return unplaced
   }
 }
@@ -655,7 +655,7 @@ effect function ran(project: FundedEntry, entry: ItemEntry, handle: string, dir:
   return asked(project, handle, dir, ready.ask, ready.readOnly, ready.place) catch effect (error) => {
     if (!(error instanceof CannotConfine)) throw error
     if (entry.kind === "Review") throw new Aside({ why: `${error.why}, and someone else's code runs only confined to a container` })
-    try note(logOf(project.id), `${error.why}: working on this Mac`, "Bad")
+    try note(logOf(project.id), `${error.why}: working on this computer`, "Bad")
     return try asked(project, handle, dir, workAsk(project, entry, handle, branchOf(project, entry), unplaced), false, unplaced)
   }
 }

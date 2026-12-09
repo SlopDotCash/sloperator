@@ -90,8 +90,9 @@ export function holdFolder(folder: string, me: number = process.pid): Held {
       mkdirSync(taking, { mode: 0o700 });
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
-      if (Date.now() - statSync(taking).mtimeMs < 30_000) return { held: false, holder: found.holder };
-      rmSync(taking, { recursive: true, force: true });
+      const claimed = statSync(taking, { throwIfNoEntry: false });
+      if (claimed !== undefined && Date.now() - claimed.mtimeMs < 30_000) return { held: false, holder: found.holder };
+      if (claimed !== undefined) rmSync(taking, { recursive: true, force: true });
       continue;
     }
     try {

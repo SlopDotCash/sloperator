@@ -458,7 +458,7 @@ effect function signingIn() {
   if (begun.status === 503) {
     const problem = problemOf(begun.body)
     if (problem.error === "github_oauth_not_configured") {
-      throw new SignInFailed({ why: "Browser sign-in via app.slop.cash is not configured yet. Sign in with gh on this Mac instead." })
+      throw new SignInFailed({ why: "Browser sign-in via app.slop.cash is not configured yet. Sign in with gh on this computer instead." })
     }
     throw new SignInFailed({ why: problem.message || problem.error || "app.slop.cash is temporarily unavailable" })
   }

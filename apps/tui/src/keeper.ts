@@ -156,7 +156,10 @@ function layered(ring: Vault, plain: ReturnType<typeof privateFile>): Vault {
   return {
     kind: ring.kind,
     keep: (name, value) => Effect.andThen(ring.keep(name, value), Effect.suspend(() => (name in plain.entries() ? plain.keep(name, "") : Effect.void))),
-    recall: (name) => Effect.flatMap(ring.recall(name), (found) => (found !== "" ? Effect.succeed(found) : plain.recall(name))),
+    recall: (name) => Effect.matchEffect(ring.recall(name), {
+      onFailure: (error) => (name in plain.entries() ? plain.recall(name) : Effect.fail(error)),
+      onSuccess: (found) => (found !== "" ? Effect.succeed(found) : plain.recall(name)),
+    }),
   };
 }
 

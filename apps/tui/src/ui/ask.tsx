@@ -1,5 +1,6 @@
 // spec/tui/index.md, "While the terminal asks something, the keys answer it and nothing else moves"; spec/tui/index.md, "What cannot be undone is done only from a confirmation the person answered yes"
 import { Box, Text, useInput, usePaste } from "ink";
+import { stop, useKeys } from "./keys.ts";
 import { useRef, useState } from "react";
 import type { Question } from "./asking.ts";
 import { keyName } from "./rows.ts";
@@ -34,14 +35,17 @@ export function Field({ question, answered }: { question: Extract<Question, { ki
     change({ text: text.slice(0, at) + clean + text.slice(at), at: at + clean.length });
   };
   usePaste((pasted) => { put(pasted); });
-  useInput((input, key) => {
+  useKeys((input, key) => {
     const name = keyName(input, key);
     const { text, at } = liveRef.current;
-    if (name === "esc") return answered();
+    if (name === "esc") {
+      answered();
+      return stop;
+    }
     if (name === "enter") {
       answered();
       question.done(text);
-      return;
+      return stop;
     }
     if (name === "ctrl-n" && question.multiline) return put("\n");
     if (name === "left") return change({ text, at: Math.max(0, at - 1) });
@@ -51,8 +55,9 @@ export function Field({ question, answered }: { question: Extract<Question, { ki
     if (name === "ctrl-u") return change({ text: text.slice(at), at: 0 });
     if (name === "backspace") return at === 0 ? undefined : change({ text: text.slice(0, at - 1) + text.slice(at), at: at - 1 });
     if (name === "delete") return change({ text: text.slice(0, at) + text.slice(at + 1), at });
-    if (key.ctrl || key.meta || input === "") return;
+    if (key.ctrl || key.meta || input === "") return undefined;
     put(input);
+    return undefined;
   });
   const { text, at } = draft;
   const before = text.slice(0, at);
@@ -80,27 +85,31 @@ function Chooser({ question, answered, height }: { question: Extract<Question, {
   };
   const shown = shownFor(view.filter);
   const index = Math.min(view.at, Math.max(0, shown.length - 1));
-  useInput((input, key) => {
+  useKeys((input, key) => {
     const name = keyName(input, key);
     const { filter, at } = liveRef.current;
     const now = shownFor(filter);
     const here = Math.min(at, Math.max(0, now.length - 1));
-    if (name === "esc") return answered();
+    if (name === "esc") {
+      answered();
+      return stop;
+    }
     if (name === "up") return change({ filter, at: Math.max(0, here - 1) });
     if (name === "down") return change({ filter, at: Math.min(now.length - 1, here + 1) });
     if (name === "pageup") return change({ filter, at: Math.max(0, here - 10) });
     if (name === "pagedown") return change({ filter, at: Math.min(now.length - 1, here + 10) });
     if (name === "enter") {
       const picked = now[here];
-      if (!picked) return;
+      if (!picked) return undefined;
       answered();
       question.pick(picked.id);
-      return;
+      return stop;
     }
-    if (!question.filter) return;
+    if (!question.filter) return undefined;
     if (name === "backspace") return change({ filter: filter.slice(0, -1), at: 0 });
-    if (key.ctrl || key.meta || input === "" || name !== input) return;
-    change({ filter: filter + input.replaceAll(/[\r\n]+/g, ""), at: 0 });
+    if (key.ctrl || key.meta || input === "" || name !== input) return undefined;
+    change({ filter: filter + input, at: 0 });
+    return undefined;
   });
   usePaste((pasted) => {
     if (!question.filter) return;
@@ -125,7 +134,7 @@ function Chooser({ question, answered, height }: { question: Extract<Question, {
 }
 
 function Reader({ question, answered, height, width }: { question: Extract<Question, { kind: "Reading" }>; answered: () => void; height: number; width: number }) {
-  const room = Math.max(3, height - 5);
+  const room = Math.max(3, height - 5 - (question.about ? 1 : 0));
   const across = Math.max(20, width - 4);
   const lines = question.text.split("\n").flatMap((line, number) => {
     const pieces = line === "" ? [""] : Array.from({ length: Math.ceil(line.length / across) }, (_, index) => line.slice(index * across, (index + 1) * across));
@@ -138,24 +147,28 @@ function Reader({ question, answered, height, width }: { question: Extract<Quest
     liveRef.current = Math.min(last, Math.max(0, next));
     setTop(liveRef.current);
   };
-  useInput((input, key) => {
+  useKeys((input, key) => {
     const name = keyName(input, key);
-    if (name === "esc" || name === "enter" || name === "q") return answered();
+    if (name === "esc" || name === "enter" || name === "q") {
+      answered();
+      return stop;
+    }
     if (name === "up" || name === "k") return scroll(liveRef.current - 1);
     if (name === "down" || name === "j") return scroll(liveRef.current + 1);
     if (name === "pageup") return scroll(liveRef.current - room);
     if (name === "pagedown" || name === " ") return scroll(liveRef.current + room);
     if (name === "home" || name === "g") return scroll(0);
     if (name === "end" || name === "G") return scroll(last);
+    return undefined;
   });
   const shown = lines.slice(top, top + room);
   const total = question.text.split("\n").length;
   return (
     <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1}>
-      <Text bold>{question.title}</Text>
+      <Text bold wrap="truncate-end">{question.title}</Text>
       {question.about ? <Text color="gray" wrap="truncate-end">{question.about}</Text> : null}
       {shown.map((line) => <Text key={line.key} wrap="truncate-end">{line.text === "" ? " " : line.text}</Text>)}
-      <Text color="gray">lines {(shown[0]?.number ?? 0) + 1}–{(shown.at(-1)?.number ?? 0) + 1} of {total} · ↑↓ pgup pgdn scroll · esc close</Text>
+      <Text color="gray" wrap="truncate-end">lines {(shown[0]?.number ?? 0) + 1}–{(shown.at(-1)?.number ?? 0) + 1} of {total} · ↑↓ pgup pgdn scroll · esc close</Text>
     </Box>
   );
 }

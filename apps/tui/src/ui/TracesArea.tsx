@@ -1,7 +1,7 @@
 // spec/app/traces/index.md, "Story: Store my traces in slop.cash"
 import { Text } from "ink";
 import { useCallback, useState } from "react";
-import { Engine, TraceMachine, TraceSpec, Traces, Words, useAct, useDirectory, useSloperator } from "@repo/app";
+import { Engine, TraceMachine, Traces, Words, useAct, useDirectory, useSloperator } from "@repo/app";
 import { useAsker } from "./asking.ts";
 import { failureRow } from "./failure.tsx";
 import { Dot, Rows, Said } from "./kit.tsx";
@@ -30,15 +30,15 @@ export function TracesArea({ height, active }: { height: number; active: boolean
     const now = Words.traceStanding(state, entry);
     const shown = Words.traceShown[now];
     const ref = Words.traceRef(entry);
-    const hasReason = (now === "Refused" || now === "Withheld") && entry.why !== "";
+    const choices = Words.traceChoices(state, entry);
+    const hasReason = choices.why !== "";
     const open = expanded.includes(entry.id);
     const actions: Action[] = [];
     if (hasReason) actions.push({ key: "w", label: open ? "hide why" : "why", run: () => { setExpanded(open ? expanded.filter((id) => id !== entry.id) : [...expanded, entry.id]); } });
     if (entry.url !== "") actions.push({ key: "o", label: "open its pull request", run: () => void act(Engine.opened(entry.url)) });
-    const contributing = entry.kind === "Contributor" && (state.linked || state.stage === "Recording");
-    if (contributing && TraceSpec.enabled(state, { type: "withhold" }) && !busy) actions.push({ key: "h", label: "withhold", run: () => void act(Traces.withhold(entry.id)) });
-    if (contributing && TraceSpec.enabled(state, { type: "shareAgain" }) && !busy) actions.push({ key: "s", label: "share with slop.cash", run: () => void act(Traces.share(entry.id)) });
-    if (TraceSpec.enabled(state, { type: "discard" }) && !busy) {
+    if (choices.withhold && !busy) actions.push({ key: "h", label: "withhold", run: () => void act(Traces.withhold(entry.id)) });
+    if (choices.share && !busy) actions.push({ key: "s", label: "share with slop.cash", run: () => void act(Traces.share(entry.id)) });
+    if (choices.remove && !busy) {
       const stored = state.stage === "Stored";
       actions.push({ key: "x", label: "remove from this computer", run: () => asker.ask({
         kind: "Confirming",
@@ -50,8 +50,8 @@ export function TracesArea({ height, active }: { height: number; active: boolean
     }
     rows.push({
       id: `trace/${entry.id}`,
-      line: <Text><Dot tone={shown.tone} /> <Said tone={shown.tone}>{Words.traceChips[now]}</Said> {ref} <Text color="gray">· {entry.kind} · {Words.traceAge(at - entry.at)} · {Words.traceSize(entry.bytes)} · {hasReason ? `${shown.label} · ${entry.why}` : shown.label}</Text></Text>,
-      ...(TraceSpec.onThisMac(state) && !busy ? { enter: { key: "enter", label: "open", run: () => {
+      line: <Text><Dot tone={shown.tone} /> <Said tone={shown.tone}>{Words.traceChips[now]}</Said> {ref} <Text color="gray">· {entry.kind} · {Words.traceAge(at - entry.at)} · {Words.traceSize(entry.bytes)} · {choices.subtitle}</Text></Text>,
+      ...(choices.open && !busy ? { enter: { key: "enter", label: "open", run: () => {
         void act(Traces.read(entry.id)).then((text) => {
           if (text !== undefined) asker.ask({ kind: "Reading", title: ref, about: `${Words.traceSize(entry.bytes)} · ${Traces.mediaOf(entry)} · sha256 ${entry.sha256}`, text });
         });

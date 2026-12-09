@@ -9,7 +9,7 @@ import { dmgDownload, releases, useDirectory, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
 import { MaintainerScreen } from "./MaintainerScreen.tsx";
 import { SlopMark, SlopWordmark } from "./SlopMark.tsx";
-import { useProjectPhases } from "./words.ts";
+import { projectsBusy, useProjectPhases } from "./words.ts";
 
 const views = ["Accounts", "Maintainer", "Contributor"] as const;
 export type View = (typeof views)[number];
@@ -23,13 +23,7 @@ const viewIcon: Record<View, LucideIcon> = {
 
 function MaintainerNavDot() {
   const projectIds = useDirectory((directory) => directory.projects.map((entry) => entry.id));
-  const phases = useProjectPhases(projectIds);
-  let working = 0;
-  let held = 0;
-  for (const phase of phases.values()) {
-    if (phase === "Working") working += 1;
-    else if (phase === "Held") held += 1;
-  }
+  const { working, held } = projectsBusy(useProjectPhases(projectIds));
   if (working > 0) return <Dot tone="Live" label={working === 1 ? "1 project working" : `${working} projects working`} />;
   if (held > 0) return <Dot tone="Warn" label={held === 1 ? "1 project held" : `${held} projects held`} />;
   return null;

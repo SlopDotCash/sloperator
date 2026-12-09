@@ -1,6 +1,6 @@
 import { Effect, Exit, Stream } from "effect";
 import { useCallback, useState, useSyncExternalStore } from "react";
-import { type Account, full, room } from "../../gen/app__accounts.ts";
+import { type Account, full, hasSession, room } from "../../gen/app__accounts.ts";
 import { type Size, milliDollarsPerHourOf } from "../../gen/app__boat.ts";
 import type { Phase } from "../../gen/app__boat__box.ts";
 import { type Item, type Stage as ItemStage, droppedAsRefused } from "../../gen/app__contributor__item.ts";
@@ -12,8 +12,9 @@ import { type Issue, type Stage as IssueStage, enabled as enabledIssue } from ".
 import { Machine as PrMachine } from "../../gen/app__maintainer__pr.effect.vibe";
 import { type Ci, type Pr, type Stage, type Why, enabled as enabledPr, maxAttempts, mayTouchGuarded } from "../../gen/app__maintainer__pr.ts";
 import { Machine as TraceMachine } from "../../gen/app__traces.effect.vibe";
-import { type Trace, waitsForSignIn } from "../../gen/app__traces.ts";
-import { providers } from "../accounts.vibe";
+import { type Slop, enabled as enabledSlop, mayWrite } from "../../gen/app__slop.ts";
+import { type Trace, enabled as enabledTrace, onThisMac, waitsForSignIn } from "../../gen/app__traces.ts";
+import { cycleProviders, providers } from "../accounts.vibe";
 import { confines } from "../agent.vibe";
 import type { AccountEntry, BranchCi, BranchStatus, FundedEntry, IssueEntry, ItemEntry, Pairing, ProjectEntry, ProposedPull, Provider, PullEntry, TraceEntry } from "../world.ts";
 import type { Tone } from "./bits.tsx";
@@ -606,3 +607,70 @@ export function projectCounts(pulls: readonly PullEntry[], pullStages: ReadonlyM
 }
 
 export const counted = (count: number, one: string, many: string = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
+
+export const settingsOpenAtFirst = (project: Project): boolean => project.phase === "Stopped" || project.model === "";
+
+export const watchingCi = (project: Project): boolean => project.phase !== "Stopped" && project.fixCi;
+
+export const showsBranches = (project: Project): boolean => project.fixCi || project.branches.length > 0;
+
+export const containerOffered = (project: Project, allowed: boolean, boatOffered: boolean): boolean => allowed && (boatOffered || project.inBox);
+
+export const changesRequestedOnGitHub = (state: Pr): boolean => state.stage === "Approved" && state.changesRequested;
+
+export const placementHere = (inBox: boolean): string => (inBox ? "on this computer (boat.dev signed out)" : "on this computer");
+
+export function startProviders(saved: Provider, chosen: Provider, accounts: readonly AccountEntry[]): readonly Provider[] {
+  const offered = cycleProviders.filter((each) => each === saved || each === chosen || accounts.some((entry) => entry.provider === each));
+  return offered.length > 0 ? offered : cycleProviders;
+}
+
+export interface TraceChoices {
+  readonly open: boolean;
+  readonly withhold: boolean;
+  readonly share: boolean;
+  readonly remove: boolean;
+  readonly why: string;
+  readonly subtitle: string;
+}
+
+export function traceChoices(state: Trace, entry: TraceEntry): TraceChoices {
+  const now = traceStanding(state, entry);
+  const contributing = entry.kind === "Contributor" && (state.linked || state.stage === "Recording");
+  const why = now === "Refused" || now === "Withheld" ? entry.why : "";
+  return {
+    open: onThisMac(state),
+    withhold: contributing && enabledTrace(state, { type: "withhold" }),
+    share: contributing && enabledTrace(state, { type: "shareAgain" }),
+    remove: enabledTrace(state, { type: "discard" }),
+    why,
+    subtitle: why === "" ? traceShown[now].label : `${traceShown[now].label} · ${why}`,
+  };
+}
+
+export const showsSession = (provider: Provider, state: Account): boolean => hasSession(provider) && (state.session >= 0 || (state.long < 0 && provider !== "ChatGPT"));
+
+export function projectsBusy(phases: ReadonlyMap<string, ProjectPhase>): { readonly working: number; readonly held: number } {
+  const all = [...phases.values()];
+  return { working: all.filter((phase) => phase === "Working").length, held: all.filter((phase) => phase === "Held").length };
+}
+
+export interface SlopApproval {
+  readonly granted: boolean;
+  readonly asking: boolean;
+  readonly offered: boolean;
+  readonly allowed: boolean;
+  readonly waitingLabel: string;
+}
+
+export function slopApproval(state: Slop, at: number, waitingCount: number): SlopApproval {
+  const granted = mayWrite(state, at);
+  const asking = state.link === "Asking";
+  return {
+    granted,
+    asking,
+    offered: !granted && !asking && waitingCount > 0,
+    allowed: enabledSlop(state, { type: "ask" }) || enabledSlop(state, { type: "expire", at }),
+    waitingLabel: counted(waitingCount, "trace") + " waiting for upload",
+  };
+}

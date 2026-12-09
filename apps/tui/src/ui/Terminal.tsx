@@ -13,6 +13,7 @@ import { Asked } from "./ask.tsx";
 import { AskContext, type Asker, type Question, accepted } from "./asking.ts";
 import { ContributorArea } from "./ContributorArea.tsx";
 import { DiagnosticsArea } from "./DiagnosticsArea.tsx";
+import { stop, useKeys } from "./keys.ts";
 import { keyName, toneColor } from "./rows.ts";
 import { MaintainerArea, type Place } from "./MaintainerArea.tsx";
 import { PinsContext } from "./pins.ts";
@@ -30,12 +31,7 @@ function Nav({ area, narrow, tiny }: { area: Area; narrow: boolean; tiny: boolea
   const traces = useDirectory((directory) => directory.traces);
   const waiting = Words.useWaitingTraces(traces);
   const badBefore = useDirectory((directory) => (directory.logs.app ?? []).some((line) => line.tone === "Bad"));
-  let working = 0;
-  let heldProjects = 0;
-  for (const phase of phases.values()) {
-    if (phase === "Working") working += 1;
-    else if (phase === "Held") heldProjects += 1;
-  }
+  const { working, held: heldProjects } = Words.projectsBusy(phases);
   const mark = (name: Area) => {
     if (name === "Maintainer") return working > 0 ? <Text color="cyan"> ●{working}</Text> : heldProjects > 0 ? <Text color="yellow"> ●</Text> : null;
     if (name === "Contributor" && queue?.on) return held !== "" || queue.hold !== "NotHeld" ? <Text color="yellow"> ●</Text> : queue.current !== "" ? <Text color="cyan"> ●</Text> : null;
@@ -106,19 +102,32 @@ export function Terminal({ cell, board, support, onQuit }: TerminalProps) {
   useInput((input, key) => {
     if (key.ctrl && input === "c") quitNow();
   });
-  useInput((input, key) => {
+  useKeys((input, key) => {
     const name = keyName(input, key);
     const area = areas[Number(name) - 1];
-    if (/^[1-5]$/.test(name) && area) return void send({ type: "go", area });
-    if (name === "?") return asker.ask({ kind: "Helping" });
-    if (name === "q") return asker.ask({ kind: "Confirming", text: "Quit Sloperator?", detail: "The maintainer and contributor loops stop until it is started again.", yes: "quit", run: quitNow });
-    if (name === "esc" && state?.project !== "") return void send({ type: "leave" });
+    if (/^[1-5]$/.test(name) && area) {
+      void send({ type: "go", area });
+      return stop;
+    }
+    if (name === "?") {
+      asker.ask({ kind: "Helping" });
+      return stop;
+    }
+    if (name === "q") {
+      asker.ask({ kind: "Confirming", text: "Quit Sloperator?", detail: "The maintainer and contributor loops stop until it is started again.", yes: "quit", run: quitNow });
+      return stop;
+    }
+    if (name === "esc" && state?.project !== "") {
+      void send({ type: "leave" });
+      return stop;
+    }
     if (name === "D") {
       setDismissedBad(appLogs?.length ?? 0);
       setDismissedUnreadable(true);
       setDismissedKeeper(true);
       board.dismiss();
     }
+    return undefined;
   }, { isActive: free });
 
   if (!state) return <Text color="gray">Starting…</Text>;

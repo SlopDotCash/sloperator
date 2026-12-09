@@ -8,7 +8,6 @@ import type { Queue } from "../../gen/app__contributor.ts";
 import { useMachine as useItem } from "../../gen/app__contributor__item.react.ts";
 import { maxAttempts } from "../../gen/app__contributor__item.ts";
 import { useMachine as useTrace } from "../../gen/app__traces.react.ts";
-import { onThisMac } from "../../gen/app__traces.ts";
 import * as Contributor from "../contributor.vibe";
 import * as Traces from "../traces.vibe";
 import type { FundedEntry, ItemEntry, TraceEntry } from "../world.ts";
@@ -16,7 +15,7 @@ import { Dot, Failed, Out, Row, Screen, Tip, type Tone } from "./bits.tsx";
 import { type Acting, clock, contributorShown, money, providerNames, useAct, useDirectory, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
 import { SlopSignIn } from "./SlopSignIn.tsx";
-import { cycleOptions, kinds, pullOf, shownOf, traceAge, traceRef, traceShown, traceSize, traceStanding, useWaitingTraces, poolShown, feeAsked } from "./words.ts";
+import { cycleOptions, kinds, pullOf, shownOf, traceAge, traceRef, traceShown, traceSize, traceStanding, useWaitingTraces, poolShown, feeAsked, traceChoices } from "./words.ts";
 
 function ItemRow({ entry, fees }: { entry: ItemEntry; fees: readonly string[] }) {
   const { world } = useSloperator();
@@ -96,15 +95,16 @@ interface TraceRowProps {
 
 function TraceRow({ entry, opening, onOpen, onAskRemove }: TraceRowProps) {
   const { world } = useSloperator();
-  const { state, can } = useTrace(world.trace(entry.id));
+  const { state } = useTrace(world.trace(entry.id));
   const { act, busy, failed, why } = useAct();
   const [expanded, setExpanded] = useState(false);
   if (!state) return null;
   const now = traceStanding(state, entry);
   const ref = traceRef(entry);
   const disabled = busy || opening;
-  const hasReason = (now === "Refused" || now === "Withheld") && entry.why !== "";
-  const subtitle = hasReason ? `${traceShown[now].label} · ${entry.why}` : traceShown[now].label;
+  const choices = traceChoices(state, entry);
+  const hasReason = choices.why !== "";
+  const subtitle = choices.subtitle;
   return (
     <li className="flex flex-col gap-2 px-4 py-3 transition-colors duration-fast ease-standard first:rounded-t-lg last:rounded-b-lg hover:bg-surface-raised/40">
       <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-2">
@@ -133,12 +133,12 @@ function TraceRow({ entry, opening, onOpen, onAskRemove }: TraceRowProps) {
           <span className="w-16 shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums">{now === "StoredOnly" ? "–" : traceSize(entry.bytes)}</span>
           <TraceAge recordedAt={entry.at} />
           <div className="flex shrink-0 items-center gap-1.5">
-            {onThisMac(state) && <Button variant="ghost" size="sm" disabled={disabled} aria-label={`Open the trace of ${ref}`} onClick={() => onOpen(entry)}>Open</Button>}
-            {entry.kind === "Contributor" && (state.linked || state.stage === "Recording") && can({ type: "withhold" }) && <Button variant="outline" size="sm" disabled={disabled} aria-label={`Withhold the trace of ${ref}`} onClick={() => void act(Traces.withhold(entry.id))}>Withhold</Button>}
-            {entry.kind === "Contributor" && (state.linked || state.stage === "Recording") && can({ type: "shareAgain" }) && <Button variant="outline" size="sm" disabled={disabled} aria-label={`Share the trace of ${ref} with slop.cash`} onClick={() => void act(Traces.share(entry.id))}>Share</Button>}
-            {can({ type: "discard" }) && (
-              <Tip text="Remove cleaned trace from this Mac" align="end">
-                <Button variant="ghost" size="sm" disabled={disabled} aria-label={`Remove the trace of ${ref} from this Mac`} onClick={() => onAskRemove(entry, state.stage === "Stored")}>Remove</Button>
+            {choices.open && <Button variant="ghost" size="sm" disabled={disabled} aria-label={`Open the trace of ${ref}`} onClick={() => onOpen(entry)}>Open</Button>}
+            {choices.withhold && <Button variant="outline" size="sm" disabled={disabled} aria-label={`Withhold the trace of ${ref}`} onClick={() => void act(Traces.withhold(entry.id))}>Withhold</Button>}
+            {choices.share && <Button variant="outline" size="sm" disabled={disabled} aria-label={`Share the trace of ${ref} with slop.cash`} onClick={() => void act(Traces.share(entry.id))}>Share</Button>}
+            {choices.remove && (
+              <Tip text="Remove cleaned trace from this computer" align="end">
+                <Button variant="ghost" size="sm" disabled={disabled} aria-label={`Remove the trace of ${ref} from this computer`} onClick={() => onAskRemove(entry, state.stage === "Stored")}>Remove</Button>
               </Tip>
             )}
           </div>
@@ -220,15 +220,15 @@ function RecentTraces({ traces, waitingCount }: { traces: readonly TraceEntry[];
       </Dialog>
       <Dialog open={removing !== undefined} onOpenChange={(next) => { if (!next) setRemoving(undefined); }}>
         <DialogContent>
-          <DialogTitle>Remove {removing ? traceRef(removing.entry) : ""} from this Mac?</DialogTitle>
+          <DialogTitle>Remove {removing ? traceRef(removing.entry) : ""} from this computer?</DialogTitle>
           <p className="text-sm text-muted-foreground">
             {removing?.stored
-              ? "Deletes the cleaned trace copy on this Mac. What slop.cash already holds is permanent and stays there."
-              : "Deletes the cleaned trace file from this Mac."}
+              ? "Deletes the cleaned trace copy on this computer. What slop.cash already holds is permanent and stays there."
+              : "Deletes the cleaned trace file from this computer."}
           </p>
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setRemoving(undefined)}>Keep</Button>
-            <Button variant="destructive" onClick={() => void confirmRemove()}>Remove from this Mac</Button>
+            <Button variant="destructive" onClick={() => void confirmRemove()}>Remove from this computer</Button>
           </div>
         </DialogContent>
       </Dialog>

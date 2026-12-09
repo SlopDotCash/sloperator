@@ -305,7 +305,7 @@ export effect function upload(id: string) {
     const why = text === "" ? "its file is gone" : `the cleaned file still holds ${found.join(", ")}`
     try send(id, { type: "withhold" })
     try change(id, { why })
-    try note(logKey, `The trace of #${entry.pull} stays on this Mac: ${why}`, "Bad")
+    try note(logKey, `The trace of #${entry.pull} stays on this computer: ${why}`, "Bad")
     return "Withheld" as const
   }
   const size = try sync(() => measured(text))

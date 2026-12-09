@@ -84,8 +84,7 @@ interface SettingsFacts {
 
 function settingsRows({ id, state, accounts, asker, acting, can, boatOffered }: SettingsFacts): Row[] {
   const rows: Row[] = [];
-    const listed = Accounts.cycleProviders.filter((each) => each === state.provider || accounts.some((account) => account.provider === each));
-    const offeredProviders = listed.length > 0 ? listed : Accounts.cycleProviders;
+    const offeredProviders = Words.startProviders(state.provider, state.provider, accounts);
     const save = (provider: Provider, account: string, model: string) => void acting.act(Maintainer.setAgent(id, provider, account, model.trim()));
     const chooseModel = (provider: Provider, account: string) => asker.ask({
       kind: "Choosing",
@@ -130,7 +129,7 @@ function settingsRows({ id, state, accounts, asker, acting, can, boatOffered }: 
       actions: offered && !acting.busy ? [{ key: " ", label: on ? "turn off" : "turn on", run: () => { set(!on); } }] : [],
     });
     rows.push(toggle("wait", "Wait for CI before merging", state.waitForCi, can({ type: "setWaitForCi", on: !state.waitForCi }), (on) => void acting.act(Maintainer.setWaitForCi(id, on))));
-    rows.push(toggle("box", "Run in a container", state.inBox, can({ type: "setInBox", on: !state.inBox }) && (boatOffered || state.inBox), (on) => void acting.act(Maintainer.setInBox(id, on))));
+    rows.push(toggle("box", "Run in a container", state.inBox, Words.containerOffered(state, can({ type: "setInBox", on: !state.inBox }), boatOffered), (on) => void acting.act(Maintainer.setInBox(id, on))));
     rows.push(toggle("fixci", "Watch CI and fix", state.fixCi, can({ type: "setFixCi", on: !state.fixCi }), (on) => void acting.act(Maintainer.setFixCi(id, on))));
     rows.push(toggle("outside", "Allow outside code on this computer", state.runsOutsideCode, can({ type: "setRunsOutsideCode", on: !state.runsOutsideCode }), (on) => void acting.act(Maintainer.setRunsOutsideCode(id, on))));
     rows.push(toggle("issues", "Watch issues (bugs only): triages open issues for real bugs, skips ones already handled, and opens fix PRs", state.watchIssues, can({ type: "setWatchIssues", on: !state.watchIssues }), (on) => void acting.act(Maintainer.setWatchIssues(id, on))));
@@ -206,7 +205,7 @@ function Detail({ entry, height, active, place, leave }: { entry: ProjectEntry; 
   const spendingId = state.account || roster?.active || "";
   const spending = accounts.find((account) => account.id === spendingId)?.label;
   const placement = !boxed
-    ? state.inBox ? "on this computer: boat.dev is signed out" : "on this computer"
+    ? Words.placementHere(state.inBox)
     : matching.length > 1 ? `${matching.length} boat.dev boxes`
       : !box || box.phase === "NoBox" ? "in a boat.dev box"
         : [boxEntry?.name || "boat.dev box", `${box.size} ${BoatSpec.memoryOf(box.size)} GB`, box.phase.toLowerCase(), lasting(box.upFor), dollars(BoxSpec.costCents(box))].join(" · ");
@@ -232,7 +231,7 @@ function Detail({ entry, height, active, place, leave }: { entry: ProjectEntry; 
   });
   rows.push(...failureRow("project", acting.failed, acting.why));
 
-  const settingsOpen = settingsToggled ?? (state.phase === "Stopped" || state.model === "");
+  const settingsOpen = settingsToggled ?? Words.settingsOpenAtFirst(state);
   rows.push({
     id: "settings",
     line: <Text><Text bold>{settingsOpen ? "▾" : "▸"} Settings</Text> <Text color="gray">{[providerNames[state.provider], state.model || "no model", `cycles ${Words.cycleShort[state.cycleScope]}`, Words.handlingModeShort[state.handlingMode], state.waitForCi ? "wait for CI" : "no CI wait", `${state.parallel} ${state.parallel === 1 ? "job" : "jobs"}`, state.watchIssues ? "issues" : ""].filter((part) => part !== "").join(" · ")}</Text></Text>,
@@ -240,8 +239,8 @@ function Detail({ entry, height, active, place, leave }: { entry: ProjectEntry; 
   });
   if (settingsOpen) rows.push(...settingsRows({ id, state, accounts, asker, acting, can, boatOffered: boat.state.offered }));
 
-  if (state.fixCi || state.branches.length > 0) {
-    const watchingActive = state.phase !== "Stopped" && state.fixCi;
+  if (Words.showsBranches(state)) {
+    const watchingActive = Words.watchingCi(state);
     const defaultSuggested = Words.suggestsBase(state.branches, entry.base);
     rows.push({
       id: "branches",
@@ -305,7 +304,7 @@ function Detail({ entry, height, active, place, leave }: { entry: ProjectEntry; 
     if (Words.orgPolicyLink(view.refusalWhy) !== "") actions.push({ key: "p", label: "open the organization's OAuth policy", run: () => { open(Words.orgPolicyLink(view.refusalWhy)); } });
     rows.push({
       id: key,
-      line: <Text>  <Dot tone={stage.tone} /> <Said tone={stage.tone}>{stage.label}</Said> #{pull.number} {pull.title}{!view.done ? <Text> <Said tone={Words.checks[pr.ci].tone}>{Words.checks[pr.ci].label}</Said></Text> : null}{pr.attempts > 0 ? <Text color="gray"> · {pr.attempts}/{PrSpec.maxAttempts} fixes</Text> : null}{pr.stage === "Approved" && pr.changesRequested ? <Text color="yellow"> · changes requested on GitHub</Text> : null}{view.autoRetryScheduled ? <Text color="gray"> · tries again by itself</Text> : null}{view.meta !== "" ? <Text color="gray"> · {view.meta.split("\n")[0]}</Text> : null}</Text>,
+      line: <Text>  <Dot tone={stage.tone} /> <Said tone={stage.tone}>{stage.label}</Said> #{pull.number} {pull.title}{!view.done ? <Text> <Said tone={Words.checks[pr.ci].tone}>{Words.checks[pr.ci].label}</Said></Text> : null}{pr.attempts > 0 ? <Text color="gray"> · {pr.attempts}/{PrSpec.maxAttempts} fixes</Text> : null}{Words.changesRequestedOnGitHub(pr) ? <Text color="yellow"> · changes requested on GitHub</Text> : null}{view.autoRetryScheduled ? <Text color="gray"> · tries again by itself</Text> : null}{view.meta !== "" ? <Text color="gray"> · {view.meta.split("\n")[0]}</Text> : null}</Text>,
       ...(view.hasDetails ? { enter: { key: "enter", label: opened ? "hide details" : "details", run: () => { toggleDetails(key); } } } : {}),
       actions,
     });

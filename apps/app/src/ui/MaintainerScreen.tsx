@@ -25,7 +25,7 @@ import type { BranchStatus, IssueEntry, ProjectEntry, ProposedPull, Provider, Pu
 import { Dot, Failed, Out, Row, Screen, Tip, type TipSide } from "./bits.tsx";
 import { type Acting, dollars, lasting, projectTold, providerNames, pullStageMeta, useAct, useDirectory, useLocalGitHub, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
-import { checks, cycleOptions, cycleShort, guardedPolicies, guardedPolicyLabels, handlingModeLabels, handlingModeShort, handlingModes, isMergedStage, models, orgPolicyUrl, shownAs, useIssueStages, usePullStages, pullView, branchView, issueView, projectTabs, projectCounts } from "./words.ts";
+import { checks, cycleOptions, cycleShort, guardedPolicies, guardedPolicyLabels, handlingModeLabels, handlingModeShort, handlingModes, isMergedStage, models, orgPolicyUrl, shownAs, useIssueStages, usePullStages, pullView, branchView, issueView, projectTabs, projectCounts, changesRequestedOnGitHub, startProviders, placementHere, settingsOpenAtFirst, watchingCi, containerOffered, showsBranches } from "./words.ts";
 
 const customModelValue = "__custom__";
 function ProjectRowStatus({ entry, state, open }: { entry: ProjectEntry; state: Project; open: (id: string) => void }) {
@@ -166,7 +166,7 @@ function PullRow({
               <span className="mr-1.5 font-mono text-xs text-muted-foreground tabular-nums">#{pull.number}</span>
               {pull.title}
             </Out>
-            {state.stage === "Approved" && state.changesRequested && (
+            {changesRequestedOnGitHub(state) && (
               <Tip text="Human reviewer requested changes" side={tipSide} className="shrink-0">
                 <MessageSquareWarning size={14} aria-label="Changes requested" className="shrink-0 text-warn" />
               </Tip>
@@ -427,8 +427,7 @@ function Agent({ id, project, acting }: { id: string; project: Project; acting: 
   const [model, setModel] = useState(project.model);
   const presets = models[provider];
   const [custom, setCustom] = useState(() => project.model !== "" && !models[project.provider].includes(project.model));
-  const offeredProviders = Accounts.cycleProviders.filter((each) => each === project.provider || each === provider || accounts.some((entry) => entry.provider === each));
-  const providersToList = offeredProviders.length > 0 ? offeredProviders : Accounts.cycleProviders;
+  const providersToList = startProviders(project.provider, provider, accounts);
   const providerAccounts = accounts.filter((entry) => entry.provider === provider);
   const removedAccount = account !== "" && !providerAccounts.some((entry) => entry.id === account);
   const changed = provider !== project.provider || account !== project.account || model.trim() !== project.model;
@@ -556,7 +555,7 @@ function usePlacementSummary(id: string, boxed: boolean, inBox: boolean): string
   const matching = useDirectory((directory) => directory.boxes.filter((entry) => Boat.belongsToProject(entry.id, id)));
   const boxEntry = matching.find((entry) => entry.id === id) ?? matching[0];
   const box = useBox(world.box(boxEntry?.id ?? id)).state;
-  if (!boxed) return inBox ? "on this Mac (boat.dev signed out)" : "on this Mac";
+  if (!boxed) return placementHere(inBox);
   if (matching.length > 1) return `${matching.length} boat.dev boxes`;
   if (!box || box.phase === "NoBox") return "in a boat.dev box";
   return [boxEntry?.name || "boat.dev box", `${box.size} ${memoryOf(box.size)} GB`, box.phase.toLowerCase(), lasting(box.upFor), dollars(costCents(box))].join(" · ");
@@ -628,8 +627,8 @@ function ProjectSettings({
   const guardedPolicyId = useId();
   const handlingModeId = useId();
   const { id } = entry;
-  const settingsOpen = settingsToggled ?? (state.phase === "Stopped" || state.model === "");
-  const watchingActive = state.phase !== "Stopped" && state.fixCi;
+  const settingsOpen = settingsToggled ?? settingsOpenAtFirst(state);
+  const watchingActive = watchingCi(state);
   const settingsSummary = [
     providerNames[state.provider],
     state.model || "no model",
@@ -697,9 +696,9 @@ function ProjectSettings({
           </div>
           <div className="grid grid-cols-1 gap-x-6 gap-y-2.5 border-t border-border pt-4 sm:grid-cols-2">
             <Toggle label="Wait for CI before merging" on={state.waitForCi} offered={can({ type: "setWaitForCi", on: !state.waitForCi })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setWaitForCi(id, on))} />
-            <Toggle label="Run in a container" on={state.inBox} offered={can({ type: "setInBox", on: !state.inBox }) && (boatOffered || state.inBox)} busy={acting.busy} set={(on) => void acting.act(Maintainer.setInBox(id, on))} />
+            <Toggle label="Run in a container" on={state.inBox} offered={containerOffered(state, can({ type: "setInBox", on: !state.inBox }), boatOffered)} busy={acting.busy} set={(on) => void acting.act(Maintainer.setInBox(id, on))} />
             <Toggle label="Watch CI and fix" on={state.fixCi} offered={can({ type: "setFixCi", on: !state.fixCi })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setFixCi(id, on))} />
-            <Toggle label="Allow outside code on this Mac" on={state.runsOutsideCode} offered={can({ type: "setRunsOutsideCode", on: !state.runsOutsideCode })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setRunsOutsideCode(id, on))} />
+            <Toggle label="Allow outside code on this computer" on={state.runsOutsideCode} offered={can({ type: "setRunsOutsideCode", on: !state.runsOutsideCode })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setRunsOutsideCode(id, on))} />
             <Toggle
               label="Watch issues (bugs only)"
               tip="Watches open issues, triages for real AI-resolvable bugs, skips already-handled issues, and opens fix PRs"
@@ -761,7 +760,7 @@ function ProjectSettings({
           </div>
         </div>
       )}
-      {(state.fixCi || state.branches.length > 0) && (
+      {showsBranches(state) && (
         <div className="flex flex-col gap-2 border-t border-border px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Watched branches ({state.branches.length})</span>

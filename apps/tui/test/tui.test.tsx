@@ -1,9 +1,10 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { Effect, Exit, Layer, ManagedRuntime } from "effect";
+import { Box } from "ink";
 import { build } from "vite";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { Accounts, Engine, Host, type HostFailed, appVersion, worldOver } from "@repo/app";
@@ -47,6 +48,20 @@ it('Does what a confirmation asks only once the terminal has accepted the yes, a
   await cell.dispose();
 });
 
+it('Reads a long trace in a small terminal with its title, what it is and where it is always in view (spec/tui/index.md, "Story: Run Sloperator in a terminal")', async () => {
+  const text = Array.from({ length: 40 }, (_, line) => `{"line":${line},"text":"${"x".repeat(line % 3 === 0 ? 120 : 10)}"}`).join("\n");
+  const reader = shown(<Box width={50} height={16}><Asked question={{ kind: "Reading", title: "ada-lovelace/difference-engine #45", about: "817 B · application/x-ndjson · sha256 c26d3fd0a1b2c3d4e5f6", text }} answered={() => undefined} confirmed={() => Promise.resolve(false)} height={16} width={50} /></Box>);
+  for (const key of ["", "G", "k", keys.home]) {
+    if (key !== "") await reader.press(key);
+    const lines = reader.frame().split("\n").filter((line) => line.trim() !== "");
+    expect(lines.length, reader.frame()).toBeLessThanOrEqual(16);
+    expect(lines[1], reader.frame()).toContain("ada-lovelace/difference-engine #45");
+    expect(lines[2]).toContain("817 B");
+    expect(lines.some((line) => line.includes("of 40")), reader.frame()).toBe(true);
+  }
+  reader.close();
+});
+
 it('Moves between every area with one key, reads the keys, and quits only when asked twice or at ctrl-c (spec/tui/index.md, "Story: Run Sloperator in a terminal")', async () => {
   const tui = start();
   await tui.sees("› GitHub");
@@ -73,6 +88,13 @@ it('Moves between every area with one key, reads the keys, and quits only when a
   await tui.missing("Quit Sloperator?");
   expect(tui.quits()).toBe(0);
   await tui.press("1");
+  await tui.sees("› GitHub");
+  const focused = () => tui.frame().split("\n").find((line) => line.startsWith("›"));
+  await tui.press("j", "j", "j");
+  const third = focused();
+  await tui.press(keys.home, "jjj");
+  expect(focused()).toBe(third);
+  await tui.press("kkk");
   await tui.sees("› GitHub");
   await tui.press("q");
   await tui.sees("Quit Sloperator?");
@@ -141,8 +163,7 @@ it('Adds subscription accounts, signs in with a pasted code, shows what is left,
   await tui.focusOn("Sign in to Claude");
   await tui.press("e");
   await tui.sees("Code from the browser");
-  await tui.type("sim-code");
-  await tui.press(keys.enter);
+  await tui.press("sim-code\r");
   await tui.time("5 seconds");
   await tui.sees(/Claude · 2 accounts/);
   await tui.missing("Sign in to Claude in your browser");
@@ -217,7 +238,7 @@ it('Follows a repository, chooses what it starts with, how it cycles and its mod
   await tui.press("\u007f\u007f\u007f");
   await tui.missing("analytical-engines/mill");
   await tui.sees("› ada-lovelace/difference-engine");
-  await tui.press(keys.enter);
+  await tui.press("e\r");
   await tui.sees(/ada-lovelace\/difference-engine Stopped/);
   await tui.sees("▾ Settings");
   await tui.focusOn("Starts with");
@@ -337,8 +358,7 @@ it('Turns the contributor on, works the best paid funded project first, shows ea
   await tui.sees(/Account Claude · ada@/);
   await tui.focusOn("Model");
   await tui.press(keys.enter);
-  await tui.type("sonnet");
-  await tui.press(keys.enter);
+  await tui.press("sonnet\r");
   await tui.sees("Model sonnet");
   await tui.focusOn("Contributor");
   await tui.press("o");
@@ -507,6 +527,13 @@ it('Keeps sign-ins in the system keyring when it answers and keeps using it, oth
   expect(silent.vault.kind).toBe(keyringOf(system));
   expect(silent.warning).toContain("did not answer");
   expect(existsSync(path.join(ringed, "secrets.json"))).toBe(false);
+  const locked = path.join(folder(), "locked");
+  writeFileSync(locked, "#!/bin/sh\necho 'the keyring is locked' >&2\nexit 2\n", { mode: 0o700 });
+  writeFileSync(path.join(ringed, "secrets.json"), JSON.stringify({ "github/bob": "gho_BOB" }), { mode: 0o600 });
+  const erring = await Effect.runPromise(chooseVault(system, ringed, () => locked, env));
+  expect(await Effect.runPromise(erring.vault.recall("github/bob"))).toBe("gho_BOB");
+  expect(JSON.stringify(await Effect.runPromiseExit(erring.vault.recall("github/zed")))).toContain("locked");
+  rmSync(path.join(ringed, "secrets.json"));
   const gone = await Effect.runPromise(chooseVault(system, ringed, () => "", env));
   expect(gone.vault.kind).toBe(keyringOf(system));
   expect(gone.warning).toContain("was not found");
@@ -544,12 +571,13 @@ it('Keeps sign-ins in the system keyring when it answers and keeps using it, oth
 
 it('Lets exactly one of several terminals started at once take over a lock left by a process that ended (spec/tui/index.md, "One terminal works a data folder at a time")', () => {
   const places = path.join(root, "src", "places.ts");
-  const contender = `import { holdFolder } from ${JSON.stringify(places)};\nconst held = holdFolder(process.argv[1]);\nprocess.stdout.write(held.held ? "held" : "refused");\nif (held.held) await new Promise((done) => { process.stdin.once("end", done); process.stdin.resume(); });\n`;
-  const race = `import { spawn } from "node:child_process";\nimport { writeFileSync } from "node:fs";\nimport path from "node:path";\nconst support = process.argv[1];\nwriteFileSync(path.join(support, "terminal.lock"), "2147483646 0\\n");\nconst children = Array.from({ length: 6 }, () => spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(contender)}, support], { stdio: ["pipe", "pipe", "inherit"] }));\nconst said = await Promise.all(children.map((child) => new Promise((done) => { child.stdout.once("data", (chunk) => { done(String(chunk)); }); child.once("exit", (code) => { done("exit " + code); }); })));\nfor (const child of children) child.stdin.end();\nprocess.stdout.write(said.join(","));\n`;
-  for (let round = 0; round < 5; round += 1) {
+  const contender = `import { holdFolder } from ${JSON.stringify(places)};\nprocess.stdout.write("ready");\nawait new Promise((go) => { process.stdin.once("data", go); });\nlet said;\ntry { const held = holdFolder(process.argv[1]); said = held.held ? "held" : "refused"; } catch (error) { said = "threw " + String(error); }\nprocess.stdout.write(said);\nif (said === "held") await new Promise((done) => { process.stdin.once("end", done); process.stdin.resume(); });\nprocess.stdin.destroy();\n`;
+  const race = `import { spawn } from "node:child_process";\nimport { writeFileSync } from "node:fs";\nimport path from "node:path";\nconst support = process.argv[1];\nwriteFileSync(path.join(support, "terminal.lock"), "2147483646 0\\n");\nconst next = (child) => new Promise((done) => { child.stdout.once("data", (chunk) => { done(String(chunk)); }); child.once("exit", (code) => { done("exit " + code); }); });\nconst children = Array.from({ length: 12 }, () => spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(contender)}, support], { stdio: ["pipe", "pipe", "inherit"] }));\nawait Promise.all(children.map(next));\nconst answers = children.map(next);\nfor (const child of children) child.stdin.write("go");\nconst said = await Promise.all(answers);\nfor (const child of children) child.stdin.end();\nprocess.stdout.write(said.join(","));\n`;
+  for (let round = 0; round < 10; round += 1) {
     const said = spawnSync(process.execPath, ["--input-type=module", "-e", race, folder()], { encoding: "utf8", timeout: 30_000 }).stdout.split(",");
+    expect(said.filter((one) => one !== "held" && one !== "refused"), said.join(",")).toEqual([]);
     expect(said.filter((one) => one === "held"), said.join(",")).toHaveLength(1);
-    expect(said.filter((one) => one === "refused")).toHaveLength(5);
+    expect(said.filter((one) => one === "refused")).toHaveLength(11);
   }
 });
 

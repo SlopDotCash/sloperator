@@ -742,7 +742,7 @@ export effect function takeLocal(provider: Provider) {
   }
   const now = try seconds()
   if (!seen.alive || (seen.ends > 0 && seen.ends <= now)) {
-    throw new SignInFailed({ why: `${vendors[provider].program} is not signed in on this Mac` })
+    throw new SignInFailed({ why: `${vendors[provider].program} is not signed in on this computer` })
   }
   const id = try minted(provider)
   const expires = lapsesAt(seen, now)
