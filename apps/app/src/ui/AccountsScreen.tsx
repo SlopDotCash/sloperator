@@ -3,7 +3,7 @@ import { Alert, Button, Checkbox, Dialog, DialogContent, DialogTitle, Input, Lab
 import { Box, ChevronDown, ChevronRight, GitBranch, KeyRound, Laptop, Terminal } from "lucide-react";
 import { useState } from "react";
 import { useMachine as useAccount } from "../../gen/app__accounts.react.ts";
-import { type Account, hasSession, room } from "../../gen/app__accounts.ts";
+import { type Account, room } from "../../gen/app__accounts.ts";
 import { useMachine as useRoster } from "../../gen/app__accounts__roster.react.ts";
 import { readyOthers } from "../../gen/app__accounts__roster.ts";
 import { useMachine as useBoatLink } from "../../gen/app__boat.react.ts";
@@ -19,7 +19,7 @@ import type { AccountEntry, BoxEntry, Provider } from "../world.ts";
 import { Dot, Failed, Meter, Out, Row, Screen, Tip, type Tone } from "./bits.tsx";
 import { type Acting, type CliTools, type LocalAccounts, type VendorSignIn, dayOf, dollars, lasting, longNamed, providerNames, resetting, useAct, useCliTools, useDirectory, useLocalAccounts, useLocalGitHub, useSloperator, useVendorSignIn } from "./here.ts";
 import { LogView } from "./LogView.tsx";
-import { boxPhases, hourly, nextReset, sizes, vendorSigning, accountStanding } from "./words.ts";
+import { boxPhases, hourly, nextReset, sizes, vendorSigning, accountStanding, showsSession } from "./words.ts";
 
 function ActiveResetCountdown({ used, reset }: { used: number; reset: number }) {
   const at = useDirectory((directory) => directory.at);
@@ -328,7 +328,7 @@ function AccountRow({ entry, provider, acting, signingIn, onAgain, onRemove }: P
   if (!state || !roster.state) return null;
   const isActive = roster.state.active === entry.id;
   const meta = [entry.plan, entry.ends > 0 ? `ends ${dayOf(entry.ends)}` : ""].filter((part) => part !== "").join(" · ");
-  const showSession = hasSession(provider) && (state.session >= 0 || (state.long < 0 && provider !== "ChatGPT"));
+  const showSession = showsSession(provider, state);
   const sessionReset = state.session > 0 && state.sessionReset > 0 ? <ActiveResetCountdown used={state.session} reset={state.sessionReset} /> : undefined;
   const longReset = state.long > 0 && state.longReset > 0 ? <ActiveResetCountdown used={state.long} reset={state.longReset} /> : undefined;
   return (
@@ -339,7 +339,7 @@ function AccountRow({ entry, provider, acting, signingIn, onAgain, onRemove }: P
           <div className="flex items-center gap-1.5">
             <span className={cn("truncate text-sm text-foreground", isActive ? "font-semibold" : "font-medium")}>{entry.label}</span>
             {entry.local && (
-              <Tip text="Local CLI account on this Mac">
+              <Tip text="Local CLI account on this computer">
                 <Laptop size={13} aria-label="Local CLI account" className="shrink-0 text-muted-foreground" />
               </Tip>
             )}
@@ -665,7 +665,7 @@ function BoatSection({ tools }: { tools: CliTools }) {
         )
       ) : !signedIn ? (
         <p className="rounded-lg border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
-          Optional: connect boat.dev to run repository builds, tests, and outside contributor code in isolated cloud containers instead of on this Mac.
+          Optional: connect boat.dev to run repository builds, tests, and outside contributor code in isolated cloud containers instead of on this computer.
         </p>
       ) : (
         <div className="flex flex-col gap-3">
@@ -824,8 +824,8 @@ export function AccountsScreen() {
           <DialogTitle>Remove {removingAccount?.label}?</DialogTitle>
           <p className="text-sm text-muted-foreground">
             {removingAccount?.local
-              ? "Removes this account from Sloperator only. Your local CLI sign-in and files on this Mac are not touched."
-              : "It is signed out on this Mac and its sign-in is deleted."}
+              ? "Removes this account from Sloperator only. Your local CLI sign-in and files on this computer are not touched."
+              : "It is signed out on this computer and its sign-in is deleted."}
           </p>
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setRemovingAccount(undefined)}>Keep</Button>
@@ -837,7 +837,7 @@ export function AccountsScreen() {
       <Dialog open={removingGitHub !== undefined} onOpenChange={(open) => { if (!open) setRemovingGitHub(undefined); }}>
         <DialogContent>
           <DialogTitle>Remove {removingGitHub}?</DialogTitle>
-          <p className="text-sm text-muted-foreground">Its saved token is deleted from this Mac. Projects using it will pause until another account is signed in.</p>
+          <p className="text-sm text-muted-foreground">Its saved token is deleted from this computer. Projects using it will pause until another account is signed in.</p>
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setRemovingGitHub(undefined)}>Keep</Button>
             <Button variant="destructive" onClick={() => { if (removingGitHub) void confirmRemoveGitHub(removingGitHub); }}>Remove</Button>

@@ -165,7 +165,7 @@ export effect function refresh() {
   if (signedIn && now.link !== "SignedIn") try link({ type: "finishSignIn" })
   if (!signedIn && now.link === "SignedIn") {
     try link({ type: "signOut" })
-    try note(boatLog, "boat.dev is signed out: work runs on this Mac", "Bad")
+    try note(boatLog, "boat.dev is signed out: work runs on this computer", "Bad")
   }
   try edit((directory) => ({ ...directory, boat: { who, missing: asked.code === 127, refused } }))
   return signedIn
@@ -281,7 +281,7 @@ effect function started(id: string, needGb: number) {
     try note(id, `Starting a ${size} box (${memoryOf(size)} GB) for a ${needGb} GB job`)
     const name = woken(id, typeOf[size]) catch effect (error) => {
       try box(id, { type: "failToStart" })
-      try note(id, `No box: ${error.why}. Working on this Mac`, "Bad")
+      try note(id, `No box: ${error.why}. Working on this computer`, "Bad")
       try refresh()
       throw error
     }

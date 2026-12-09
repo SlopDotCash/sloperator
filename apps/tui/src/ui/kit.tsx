@@ -1,6 +1,7 @@
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
 import { type ReactNode, useRef, useState } from "react";
 import type { Tone } from "@repo/app";
+import { stop, useKeys } from "./keys.ts";
 import { type Action, type Row, hints, keyName, selectable, toneColor } from "./rows.ts";
 
 export function Dot({ tone }: { tone: Tone }) {
@@ -31,7 +32,7 @@ export function Rows({ rows, height, active, keys = [], empty = "Nothing here ye
     cursorRef.current = next;
     setChosen(next);
   };
-  useInput((input, key) => {
+  useKeys((input, key) => {
     const name = keyName(input, key);
     if (name === "up" || name === "k") return move(-1);
     if (name === "down" || name === "j") return move(1);
@@ -40,11 +41,10 @@ export function Rows({ rows, height, active, keys = [], empty = "Nothing here ye
     if (name === "home") return move(-choices.length);
     if (name === "end") return move(choices.length);
     const here = choices[indexOf(cursorRef.current)];
-    if (name === "enter") return here?.enter?.run();
-    const own = here?.actions?.find((action) => action.key === name);
-    if (own) return own.run();
-    const shared = keys.find((action) => action.key === name);
-    if (shared) shared.run();
+    const chosenAction = name === "enter" ? here?.enter : here?.actions?.find((action) => action.key === name) ?? keys.find((action) => action.key === name);
+    if (!chosenAction) return undefined;
+    chosenAction.run();
+    return stop;
   }, { isActive: active });
 
   const focusIndex = focused ? rows.indexOf(focused) : -1;

@@ -471,13 +471,13 @@ export effect function setWaitForCi(id: string, on: boolean) {
 
 export effect function setInBox(id: string, on: boolean) {
   try project(id, { type: "setInBox", on })
-  try note(id, on ? "Work runs in a boat.dev box" : "Work runs on this Mac")
+  try note(id, on ? "Work runs in a boat.dev box" : "Work runs on this computer")
   try soon(id)
 }
 
 export effect function setRunsOutsideCode(id: string, on: boolean) {
   try project(id, { type: "setRunsOutsideCode", on })
-  try note(id, on ? "Outside contributors' code may run on this Mac" : "Outside contributors' code runs only in a box")
+  try note(id, on ? "Outside contributors' code may run on this computer" : "Outside contributors' code runs only in a box")
   try soon(id)
 }
 
@@ -846,7 +846,7 @@ effect function barred(state: Pr, now: Project, provider: Provider = now.provide
   if (mayRunCode(state.outside, boxed && confines[provider], now.runsOutsideCode)) return ""
   if (!boxed) return "its fix would run an outside contributor's code, which runs only in a boat.dev box here, and none is in use"
   if (confines[now.provider] && !confines[provider]) return ""
-  return `its fix would run an outside contributor's code, and ${provider} cannot be held to a box. Choose Claude, or allow outside code on this Mac`
+  return `its fix would run an outside contributor's code, and ${provider} cannot be held to a box. Choose Claude, or allow outside code on this computer`
 }
 
 const confinedTo = (state: Pr, now: Project, place: Place, provider: Provider = now.provider): Confinement | undefined =>
@@ -1216,7 +1216,7 @@ effect function fixed(id: string, entry: ProjectEntry, now: Project, pull: Repo.
             ? try resolveAgent(entry, now, true)
             : choice
           const confine = confinedTo(state, now, place, fixChoice.provider)
-          try note(id, `#${pull.number}: fixing ${confine ? `held to box ${confine.name}` : place._tag === "Boxed" ? `in box ${place.name}` : "on this Mac"}, try ${state.attempts + 1} of ${maxAttempts}`)
+          try note(id, `#${pull.number}: fixing ${confine ? `held to box ${confine.name}` : place._tag === "Boxed" ? `in box ${place.name}` : "on this computer"}, try ${state.attempts + 1} of ${maxAttempts}`)
           const needsConflictMerge = resolvingConflict || synced.conflicted
           const approvedNote = alreadyApproved
             ? "This pull request is already approved on its code changes and only needs CI green so it can merge. Do NOT stop or defer failing checks as base-branch drift to fix separately."

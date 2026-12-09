@@ -218,7 +218,7 @@ export function AccountsArea({ height, active }: { height: number; active: boole
       if (!state) continue;
       const { tone, label } = standingOf(state, roster.state.active === entry.id);
       const meta = [entry.plan, entry.ends > 0 ? `ends ${dayOf(entry.ends)}` : ""].filter((part) => part !== "").join(" · ");
-      const showSession = AccountSpec.hasSession(provider) && (state.session >= 0 || (state.long < 0 && provider !== "ChatGPT"));
+      const showSession = Words.showsSession(provider, state);
       const longLabel = longNamed(state.long < 0 ? Accounts.vendors[provider].longDays : state.longDays);
       const actions: Action[] = [];
       if (state.login === "Lapsed" && !signingBusy && !acting.busy) actions.push({ key: "r", label: "sign in again", run: () => void beginAdd(entry) });
