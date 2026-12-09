@@ -4039,7 +4039,7 @@ it.effect('Crash recovery reconciles desynced rosters, clears stale doing, recov
   }
 })
 
-it.effect('Maintainer issue watching triages bugs only, opens fix PRs with marker comments, skips already-handled issues at zero LLM cost, passes custom issuePrompt, and tracks close and reopen (spec/app/maintainer/issue.md, "Story: Watch issues and fix real bugs automatically"; spec/app/maintainer/index.md, "The person can customize pull-request close criteria and watch issues for bugs")', () => effect {
+it.effect('Maintainer issue watching triages bugs only, opens fix PRs titled as the repository asks with marker comments, skips already-handled issues at zero LLM cost, passes custom issuePrompt, and tracks close and reopen (spec/app/maintainer/issue.md, "Story: Watch issues and fix real bugs automatically"; spec/app/maintainer/index.md, "The person can customize pull-request close criteria and watch issues for bugs")', () => effect {
   const { sim, repo, layer } = following([
     { number: 901, title: "Fix issue 104 already", body: "Fixes #104", rounds: ["approve"] },
   ], (found) => {
@@ -4056,6 +4056,7 @@ it.effect('Maintainer issue watching triages bugs only, opens fix PRs with marke
     if (/^(Triage|Fix) issue #\d+ of /m.test(prompt)) issuePrompts.push(prompt)
     return undefined
   })
+  sim.scripts.unshift((prompt) => (prompt.includes("Fix issue #101 of") && prompt.includes('{"title":"..."}') ? 'Fixed the carry.\n\n{"title":"fix: carry bit no longer overflows on column 9"}' : undefined))
   provide layer {
     try begun()
     try Maintainer.setWatchIssues(id, true)
@@ -4088,7 +4089,7 @@ it.effect('Maintainer issue watching triages bugs only, opens fix PRs with marke
     const reopened102 = try Maintainer.issueNow(id, 102)
     try Effect.try(() => assert.deepStrictEqual(
       [
-        [i101.stage, i101.pullNumber === openedFixPr?.number, openedFixPr?.body.includes("Fixes #101") === true],
+        [i101.stage, i101.pullNumber === openedFixPr?.number, openedFixPr?.body.includes("Fixes #101") === true, openedFixPr?.title],
         comments101.some((comment) => comment.body.includes(`<!-- sloperator:issue:pr-opened pr=#${openedFixPr?.number ?? 0} -->`)),
         [i102.stage, i102.skipReason, comments102.length],
         [i103.stage, i103.skipReason],
@@ -4100,7 +4101,7 @@ it.effect('Maintainer issue watching triages bugs only, opens fix PRs with marke
         [reopened102.stage, reopened102.skipReason, issuePrompts.length > promptCountBeforeReopen],
       ],
       [
-        ["Proposed", true, true],
+        ["Proposed", true, true, "fix: carry bit no longer overflows on column 9"],
         true,
         ["Skipped", "NotABug", 0],
         ["Skipped", "AlreadyHandled"],

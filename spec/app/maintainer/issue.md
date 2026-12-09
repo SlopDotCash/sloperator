@@ -86,7 +86,8 @@ pure def stepOnlyTriagedBugIsFixed(before: Issue, via: str, after: Issue): bool 
 ### A bug fix arrives as a pull request, and bounded attempts prevent infinite retries
 
 Sloperator implements the fix on a dedicated branch, opens a pull request
-referencing the issue, and comments on the issue with a marker so it is never
+referencing the issue, titled the way the repository asks pull request titles
+to be written, and comments on the issue with a marker so it is never
 handled twice. A fix that cannot be made spends an attempt and returns to
 `Found`, handing over after the third try. A transient block or restart defers
 the fix without spending an attempt, while an unpushable or tool-owned-only
