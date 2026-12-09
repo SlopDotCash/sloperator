@@ -162,6 +162,35 @@ pure def stepRenewingKeepsTheAccount(before: Account, via: str, after: Account):
   via == "renew" implies (after == { ...before, expires: after.expires } and after.expires > before.expires)
 ```
 
+### An added account's agent runs every command as the person
+
+An added Antigravity account keeps its sign-in apart by giving the Antigravity CLI
+its own `HOME`, because that is the only place it looks for its file. The
+commands the agent runs must not inherit that: each one gets back the person's
+own `HOME`, and the person's own SSH marker and `BASH_ENV` (or none, as they had
+them), before it starts; the person's `BASH_ENV` is then read the way bash reads
+it, with `$HOME` and the like expanded and a missing file skipped quietly. So git, gh, mise and ssh read the person's own files and
+keys, follow `~` to the person's home, honour the person's global ignore file,
+and commit as the person. A local account, or one whose provider keeps its
+sign-in apart without moving `HOME`, changes nothing.
+
+```quint
+pure def runsApart(p: Provider, local: bool): bool = p == Antigravity and not(local)
+pure def restoresTheTools(p: Provider, local: bool, agent: bool): bool = agent and runsApart(p, local)
+```
+
+### An added Codex account keeps its sign-in in the Keychain on a Mac
+
+On a Mac an added Codex account's sign-in stays in the Keychain alone: a locked
+or refused Keychain fails the sign-in rather than leaving the token in a file.
+Elsewhere Codex uses the Secret Service when one runs and its file in the
+account's directory when none does, because a keyring that is not there would
+fail every sign-in.
+
+```quint
+pure def codexKeyringOnly(onMac: bool): bool = onMac
+```
+
 ### A sign-in the provider no longer renews has lapsed, and the person is asked to sign in again
 
 Its last usage stays on screen, marked as lapsed.

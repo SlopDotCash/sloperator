@@ -135,11 +135,12 @@ function request(ask: Ask): Effect.Effect<Answer, HostFailed> {
 export const tauriHost: Layer.Layer<Host> = Layer.effect(
   Host,
   Effect.map(
-    Effect.promise(() => invoke("host_reset").then(() => invoke<string>("host_support"))),
-    (support) =>
+    Effect.promise(() => invoke("host_reset").then(() => Promise.all([invoke<string>("host_support"), invoke<string>("host_platform")]))),
+    ([support, platform]) =>
       Host.of({
         support,
         simulated: false,
+        platform,
         run,
         install,
         say: (id: string, text: string) => call<undefined>(`say to ${id}`, "host_say", { id, text }),
@@ -152,6 +153,7 @@ export const tauriHost: Layer.Layer<Host> = Layer.effect(
         read: (path: string) => call<string>(`read ${path}`, "host_read", { path }),
         remove: (path: string) => call<undefined>(`remove ${path}`, "host_remove", { path }),
         list: (path: string) => call<readonly string[]>(`list ${path}`, "host_list", { path }),
+        environment: (names: readonly string[]) => call<Readonly<Record<string, string>>>("read the environment", "host_environment", { names }),
         notify: (title: string, body: string) => call<undefined>(`notify ${title}`, "host_notify", { title, body }),
         attention: (lines: readonly string[]) => call<undefined>("menu bar", "host_attention", { lines }),
       }),

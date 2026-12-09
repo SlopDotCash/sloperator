@@ -233,8 +233,12 @@ it.effect('With automatic switching off the person is asked, their choice resume
     try sync(() => { sim.vendors.flaky = true })
     const reconnected = try worked("ChatGPT")
     const named = [(try Accounts.entryOf(first)).label, (try Accounts.entryOf(first)).plan]
+    const store = () => sim.vendors.runs.findLast((each) => each.program === "codex")?.args.slice(0, 2)
+    const onLinux = store()
+    try sync(() => { sim.host.user.platform = "macos"; sim.host.user.keyring = true })
+    const onMac = [try worked("ChatGPT"), store()]
     try Effect.try(() => assert.deepStrictEqual(
-      [before, read, refused, resumed, nothing, firstBack, switched, allBack, reconnected, named],
+      [before, read, refused, resumed, nothing, firstBack, switched, allBack, reconnected, named, onLinux, onMac],
       [
         `Fixed it. ${first}`, ["SignedIn", 12, 3],
         ["OutOfUsage", `${first} spent asking manual 1/2`],
@@ -244,6 +248,8 @@ it.effect('With automatic switching off the person is asked, their choice resume
         `${first} ready quiet auto 1/2`,
         [["SignedIn", 0, 3], ["SignedIn", 0, 0], `${first} ready quiet auto 2/2`],
         `Fixed it. ${first}`, ["ada@analytical.engine", "plus"],
+        ["-c", 'cli_auth_credentials_store="auto"'],
+        [`Fixed it. ${first}`, ["-c", 'cli_auth_credentials_store="keyring"']],
       ],
     ))
   }
@@ -1648,6 +1654,56 @@ it.effect('CLI checks treat an unconfigured git shim as missing, installCli inst
   }
 })
 
+it.effect(`An added Antigravity account's agent commits as the person with their global ignore and includes, keeps gh signed in, and leaves a GIT_CONFIG_GLOBAL or BASH_ENV the person set, expanding $HOME in it and skipping a missing one quietly as bash does (spec/app/accounts/index.md, "An added account's agent runs every command as the person")`, () => effect {
+  const { sim, layer } = withFixer()
+  provide layer {
+    const agy = try Accounts.add("Antigravity")
+    try sync(() => { sim.vendors.attempts.push(() => ["git commit -m 'Fix it'", "gh auth status", "printenv WORK_MODE"]) })
+    const asThePerson = effect function () {
+      const done = try worked("Antigravity")
+      const run = sim.vendors.runs.findLast((each) => each.program === "agy")
+      const script = run?.env.BASH_ENV
+      const tools = script === undefined ? "" : (try sync(() => sim.host.files.read(script))) ?? ""
+      return [done, Object.keys(run?.env ?? {}).sort(), run?.commands.map((each) => each.sees), tools.split("\n").filter((line) => line !== "")]
+    }
+    const personsBashEnv = (value: string) => sync(() => {
+      sim.host.user.env = { ...sim.host.user.env, GIT_CONFIG_GLOBAL: "/home/ada/work.gitconfig", BASH_ENV: value }
+      sim.host.user.files.set("/home/ada/work.gitconfig", "user.name = Ada at Work\nuser.email = ada@work.example")
+      sim.host.user.files.set("/home/ada/.bash_env", "export WORK_MODE=on")
+    })
+    const plain = try asThePerson()
+    try personsBashEnv("$HOME/.bash_env")
+    const preset = try asThePerson()
+    try personsBashEnv("$HOME/.missing_env")
+    const missing = try asThePerson()
+    const restored = (bashEnv: readonly string[]) => ["export HOME='/home/ada'", "unset SSH_CONNECTION", ...bashEnv]
+    const sourcing = 'eval "sloperator_env=\\"$BASH_ENV\\""; [ -r "$sloperator_env" ] && . "$sloperator_env"; unset sloperator_env'
+    try Effect.try(() => assert.deepStrictEqual(
+      [plain, preset, missing],
+      [
+        [
+          `Fixed it. ${agy}`,
+          ["BASH_ENV", "HOME", "SSH_CONNECTION"],
+          ["Ada Lovelace <ada@analytical.engine>, signed, ignoring .env", "Logged in to github.com", ""],
+          restored(["unset BASH_ENV"]),
+        ],
+        [
+          `Fixed it. ${agy}`,
+          ["BASH_ENV", "HOME", "SSH_CONNECTION"],
+          ["Ada at Work <ada@work.example>", "Logged in to github.com", "on"],
+          restored(["export BASH_ENV='$HOME/.bash_env'", sourcing]),
+        ],
+        [
+          `Fixed it. ${agy}`,
+          ["BASH_ENV", "HOME", "SSH_CONNECTION"],
+          ["Ada at Work <ada@work.example>", "Logged in to github.com", ""],
+          restored(["export BASH_ENV='$HOME/.missing_env'", sourcing]),
+        ],
+      ],
+    ))
+  }
+})
+
 it.effect('Local accounts for Antigravity, Claude and Codex are discovered on this Mac, run with default env without duplicates, reflect ChatGPT Pro weekly-only limits and Claude usage, and remove without touching local profiles; persisted Gemini entries migrate to Antigravity (spec/app/accounts/index.md, "Story: See what is left on each account"; spec/app/accounts/roster.md, "Story: Switch the active account")', () => effect {
   const { sim, layer } = withFixer()
   provide layer {
@@ -1665,7 +1721,7 @@ it.effect('Local accounts for Antigravity, Claude and Codex are discovered on th
     const ranAll = [try worked("Antigravity", localAgy), try worked("Claude", localClaude), try worked("ChatGPT", localCodex)]
     const claudeUsageAfterRun = try glance(localClaude)
     const codexArgsUsed = sim.vendors.runs.find((each) => each.program === "codex")?.args ?? []
-    const codexSkippedKeyringOverride = !codexArgsUsed.includes(Accounts.credentialStore)
+    const codexSkippedKeyringOverride = !codexArgsUsed.some((arg) => arg.startsWith("cli_auth_credentials_store"))
     try Accounts.remove(localAgy)
     try Accounts.remove(localClaude)
     try Accounts.remove(localCodex)

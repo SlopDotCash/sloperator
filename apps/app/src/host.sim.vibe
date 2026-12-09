@@ -25,6 +25,7 @@ export function simulatedHost(sim: Sim, latency: number = 0) {
   return Layer.succeed(Host, {
     support,
     simulated: true,
+    get platform() { return sim.host.user.platform },
     run: effect (command, heard) => {
       try lag()
       const at = try Clock.currentTimeMillis
@@ -133,6 +134,10 @@ export function simulatedHost(sim: Sim, latency: number = 0) {
     read: (path) => filed(path, () => files.read(path) ?? ""),
     remove: (path) => path === support ? Effect.fail(new HostFailed({ what: path, why: "the support directory itself is kept" })) : filed(path, () => files.remove(path)),
     list: (path) => filed(path, () => files.list(path)),
+    environment: effect (names) => Object.fromEntries(names.flatMap((name) => {
+      const value = sim.host.user.env[name]
+      return value === undefined ? [] : [[name, value]]
+    })),
     notify: effect (title, body) => { sim.host.notified.push({ title, body }) },
     attention: effect (lines) => { sim.host.attention = lines },
   })

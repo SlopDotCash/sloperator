@@ -7,6 +7,13 @@ export interface Files {
   list(this: void, path: string): string[];
 }
 
+export interface SimUser {
+  env: Readonly<Record<string, string>>;
+  readonly files: Map<string, string>;
+  platform: string;
+  keyring: boolean;
+}
+
 export interface Waits {
   readonly waits: true;
   readonly lines: readonly string[];

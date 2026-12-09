@@ -650,8 +650,14 @@ fn is_blocked_env_key(key: &str) -> bool {
         || upper == "BASH_ENV"
 }
 
-fn validate_command_env(env: &HashMap<String, String>) -> Result<(), Failure> {
-    for key in env.keys() {
+fn validate_command_env(
+    env: &HashMap<String, String>,
+    support: Option<&Path>,
+) -> Result<(), Failure> {
+    for (key, value) in env {
+        if key == "BASH_ENV" && support.is_some_and(|root| inside_root(root, value).is_ok()) {
+            continue;
+        }
         if is_blocked_env_key(key) {
             return Err(failed(format!("environment variable {key} is not allowed")));
         }
@@ -1245,7 +1251,12 @@ async fn spawned(
             command.program
         )));
     }
-    validate_command_env(&command.env)?;
+    let support = if command.env.contains_key("BASH_ENV") {
+        Some(support_async(app.clone()).await?)
+    } else {
+        None
+    };
+    validate_command_env(&command.env, support.as_deref())?;
     let (_guard, mut stop_rx) = register_command(host, &command.id)?;
     let path = tokio::select! {
         path = path_of(host) => path,
@@ -1964,6 +1975,29 @@ async fn host_remove(app: AppHandle, path: String) -> Result<(), Failure> {
     }
 }
 
+const ENVIRONMENT_NAMES: &[&str] = &["HOME", "SSH_CONNECTION", "BASH_ENV"];
+
+fn environment_of(names: &[String]) -> HashMap<String, String> {
+    names
+        .iter()
+        .filter(|name| ENVIRONMENT_NAMES.contains(&name.as_str()))
+        .filter_map(|name| {
+            let value = std::env::var(name).ok()?;
+            (!value.is_empty()).then(|| (name.clone(), value))
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn host_platform() -> &'static str {
+    std::env::consts::OS
+}
+
+#[tauri::command]
+fn host_environment(names: Vec<String>) -> HashMap<String, String> {
+    environment_of(&names)
+}
+
 #[tauri::command]
 async fn host_list(app: AppHandle, path: String) -> Result<Vec<String>, Failure> {
     let root = support_async(app).await?;
@@ -2314,6 +2348,8 @@ pub fn run() {
             host_read,
             host_remove,
             host_list,
+            host_environment,
+            host_platform,
             host_request,
             host_keep,
             host_recall,
@@ -2590,6 +2626,17 @@ mod tests {
             results.push(handle.await.expect("task join"));
         }
         results
+    }
+
+    #[test]
+    fn environment_stays_within_its_allowlist() {
+        let names = vec![
+            "HOME".to_owned(),
+            "PATH".to_owned(),
+            "AWS_SECRET_ACCESS_KEY".to_owned(),
+        ];
+        let seen = environment_of(&names);
+        assert!(seen.keys().all(|name| name == "HOME"));
     }
 
     #[test]
@@ -3036,7 +3083,7 @@ mod tests {
         ok_env.insert("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned());
         ok_env.insert("BOAT_NO_UPDATE".to_owned(), "1".to_owned());
         ok_env.insert("CLAUDE_CONFIG_DIR".to_owned(), "/tmp/claude".to_owned());
-        assert!(validate_command_env(&ok_env).is_ok());
+        assert!(validate_command_env(&ok_env, None).is_ok());
 
         for forbidden in [
             "PATH",
@@ -3053,10 +3100,24 @@ mod tests {
             let mut bad = HashMap::new();
             bad.insert(forbidden.to_owned(), "/tmp/evil".to_owned());
             assert!(
-                validate_command_env(&bad).is_err(),
+                validate_command_env(&bad, None).is_err(),
                 "expected env guard to block {forbidden}"
             );
         }
+
+        let support = TempDir::new("bash-env");
+        let script = support.path.join("tools.sh");
+        std::fs::write(&script, "").expect("write");
+        let mut inside = HashMap::new();
+        inside.insert("BASH_ENV".to_owned(), script.to_string_lossy().into_owned());
+        assert!(validate_command_env(&inside, Some(&support.path)).is_ok());
+        assert!(validate_command_env(&inside, None).is_err());
+        let mut outside = HashMap::new();
+        outside.insert("BASH_ENV".to_owned(), "/tmp/evil".to_owned());
+        assert!(validate_command_env(&outside, Some(&support.path)).is_err());
+        let mut lower = HashMap::new();
+        lower.insert("bash_env".to_owned(), script.to_string_lossy().into_owned());
+        assert!(validate_command_env(&lower, Some(&support.path)).is_err());
     }
 
     #[tokio::test]

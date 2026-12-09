@@ -45,6 +45,7 @@ export function reasonOf(failure: HostFailed): Reason {
 export service Host {
   readonly support: string
   readonly simulated: boolean
+  readonly platform: string
   run(command: Command, heard?: (line: string) => void): Ran!HostFailed
   install(program: string, heard?: (line: string) => void): Ran!HostFailed
   say(id: string, text: string): void!HostFailed
@@ -57,6 +58,7 @@ export service Host {
   read(path: string): string!HostFailed
   remove(path: string): void!HostFailed
   list(path: string): readonly string[]!HostFailed
+  environment(names: readonly string[]): Readonly<Record<string, string>>!HostFailed
   notify(title: string, body: string): void!HostFailed
   attention(lines: readonly string[]): void!HostFailed
 }
