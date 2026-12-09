@@ -63,7 +63,9 @@ without the browser's CORS rules; symlink-safe file I/O under the app's support
 directory; system keychain storage (the Keychain on macOS, the Secret Service on
 Linux); opening browser URLs; native notifications; and updating the menu-bar
 tray (a StatusNotifier/AppIndicator tray icon on Linux). The window hides to the
-menu bar instead of closing and background throttling is off, so the loops keep running. The same
+menu bar instead of closing and background throttling is off, so the loops keep running.
+On Linux without a tray host (stock GNOME) closing the window quits instead, and
+a window menu's Quit (Ctrl+Q) always quits. The same
 engine runs in a browser on a simulated host, with fake vendor CLIs, GitHub,
 boat and slop.cash at the process and HTTP boundary: that build is the
 prototype, the test double, and what app.slop.cash serves.

@@ -19,7 +19,22 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --draft --title "Sloperator $GITHUB_REF_NAME" --generate-notes --verify-tag
+          fi
+
   macos:
+    needs: prepare
+    if: ${{ !cancelled() && needs.prepare.result != 'failure' }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -240,14 +255,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" release/*.dmg --clobber
-            gh release edit "$GITHUB_REF_NAME" --latest
-          else
-            gh release create "$GITHUB_REF_NAME" release/*.dmg --title "Sloperator $GITHUB_REF_NAME" --generate-notes --verify-tag
-          fi
+          gh release upload "$GITHUB_REF_NAME" release/*.dmg --clobber
 
   linux:
+    needs: prepare
+    if: ${{ !cancelled() && needs.prepare.result != 'failure' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -303,7 +315,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" --title "Sloperator $GITHUB_REF_NAME" --generate-notes --verify-tag --latest=false || true
-          fi
           gh release upload "$GITHUB_REF_NAME" release/* --clobber
+
+  publish:
+    needs: [macos, linux]
+    if: ${{ !cancelled() && github.ref_type == 'tag' && (needs.macos.result == 'success' || needs.linux.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MACOS: ${{ needs.macos.result }}
+          LINUX: ${{ needs.linux.result }}
+        run: |
+          latest=false
+          if [ "$MACOS" = success ]; then
+            highest="$({ gh release list --exclude-drafts --limit 200 --json tagName --jq '.[].tagName'; echo "$GITHUB_REF_NAME"; } | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+            if [ "$highest" = "$GITHUB_REF_NAME" ]; then
+              latest=true
+            fi
+          else
+            echo "::warning::publishing $GITHUB_REF_NAME without Sloperator.dmg (macos job: $MACOS); it is not marked Latest, so releases/latest/download/Sloperator.dmg keeps serving the last release that has one"
+          fi
+          if [ "$LINUX" != success ]; then
+            echo "::warning::publishing $GITHUB_REF_NAME without the Linux bundles (linux job: $LINUX)"
+          fi
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest="$latest"
+          gh release view "$GITHUB_REF_NAME" --json url,isDraft,assets --jq '{url, isDraft, assets: [.assets[].name]}'
