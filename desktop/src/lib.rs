@@ -2408,8 +2408,10 @@ mod tests {
     #[test]
     fn every_handled_host_command_is_declared_and_allowed() {
         let source = include_str!("lib.rs");
-        let start = source.find("generate_handler![").expect("handler list") + "generate_handler![".len();
-        let handled: Vec<&str> = source[start..start + source[start..].find(']').expect("handler list end")]
+        let start =
+            source.find("generate_handler![").expect("handler list") + "generate_handler![".len();
+        let handled: Vec<&str> = source
+            [start..start + source[start..].find(']').expect("handler list end")]
             .split(',')
             .map(str::trim)
             .filter(|name| !name.is_empty())
@@ -2417,8 +2419,14 @@ mod tests {
         let declared = include_str!("../build.rs");
         let allowed = include_str!("../capabilities/main.json");
         for name in &handled {
-            assert!(declared.contains(&format!("\"{name}\"")), "{name} is handled but not declared in build.rs");
-            assert!(allowed.contains(&format!("\"allow-{}\"", name.replace('_', "-"))), "{name} is handled but not allowed in capabilities/main.json");
+            assert!(
+                declared.contains(&format!("\"{name}\"")),
+                "{name} is handled but not declared in build.rs"
+            );
+            assert!(
+                allowed.contains(&format!("\"allow-{}\"", name.replace('_', "-"))),
+                "{name} is handled but not allowed in capabilities/main.json"
+            );
         }
     }
     use std::os::unix::fs::symlink;
