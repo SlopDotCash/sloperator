@@ -1,3 +1,5 @@
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -23,13 +25,19 @@ const APPIMAGE_ONLY: &[&str] = &[
 ];
 const PTY_COLUMNS: u32 = 1000;
 const PTY_ROWS: u32 = 50;
+const TRAY_WAIT: Duration = Duration::from_millis(300);
+const GH_MISSING: &str = "curl or wget is required to download gh (install gh with your distribution's package manager, for example `sudo apt install gh`, or from https://cli.github.com)";
 const GH_RECIPE: &str = r#"set -eu
+if command -v curl >/dev/null 2>&1; then fetch() { curl -fsSL "$1"; }
+elif command -v wget >/dev/null 2>&1; then fetch() { wget -qO- "$1"; }
+else echo "curl or wget is required to download gh" >&2; exit 1
+fi
 case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; armv7l|armv6l) arch=armv6 ;; *) echo "no gh build for $(uname -m)" >&2; exit 1 ;; esac
-tag="$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/cli/cli/releases/latest)"
-version="${tag##*/v}"
+version="$(fetch https://api.github.com/repos/cli/cli/releases/latest | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -n 1)"
+[ -n "$version" ] || { echo "could not read the latest gh version" >&2; exit 1; }
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-curl -fsSL "https://github.com/cli/cli/releases/download/v${version}/gh_${version}_linux_${arch}.tar.gz" | tar -xz -C "$work"
+fetch "https://github.com/cli/cli/releases/download/v${version}/gh_${version}_linux_${arch}.tar.gz" | tar -xz -C "$work"
 mkdir -p "$HOME/.local/bin"
 install -m 0755 "$work/gh_${version}_linux_${arch}/bin/gh" "$HOME/.local/bin/gh"
 "$HOME/.local/bin/gh" --version"#;
@@ -90,36 +98,75 @@ pub fn pty_command(program: &Path, args: &[String], shell: Option<&str>) -> Comm
 
 pub const PTY_SHELL: Option<&str> = Some("/bin/sh");
 
-fn appdir() -> Option<String> {
+fn appdir() -> Option<OsString> {
     std::env::var_os("APPIMAGE")?;
-    std::env::var("APPDIR").ok().filter(|dir| !dir.is_empty())
+    std::env::var_os("APPDIR").filter(|dir| !dir.is_empty())
 }
 
-fn inside(appdir: &str, part: &str) -> bool {
-    let root = appdir.trim_end_matches('/');
-    part == root || part.starts_with(&format!("{root}/"))
+fn root(appdir: &[u8]) -> &[u8] {
+    let mut end = appdir.len();
+    while end > 1 && appdir[end - 1] == b'/' {
+        end -= 1;
+    }
+    &appdir[..end]
+}
+
+fn inside(appdir: &[u8], part: &[u8]) -> bool {
+    let root = root(appdir);
+    part == root || (part.starts_with(root) && part.get(root.len()) == Some(&b'/'))
 }
 
 pub fn bundled(part: &str) -> bool {
-    appdir().is_some_and(|dir| inside(&dir, part))
+    appdir().is_some_and(|dir| inside(dir.as_bytes(), part.as_bytes()))
+}
+
+fn mentions(value: &[u8], appdir: &[u8]) -> bool {
+    let root = root(appdir);
+    value.windows(root.len()).any(|window| window == root)
+}
+
+fn host_data_dirs<'a>(appdir: &[u8], parts: &[&'a [u8]]) -> Vec<&'a [u8]> {
+    let mut rest = parts
+        .iter()
+        .copied()
+        .skip_while(|part| inside(appdir, part))
+        .peekable();
+    if rest.peek() == Some(&&b"/usr/share"[..]) {
+        rest.next();
+    }
+    rest.filter(|part| !inside(appdir, part)).collect()
 }
 
 fn scrubbed(
-    appdir: &str,
-    vars: impl Iterator<Item = (String, String)>,
-) -> Vec<(String, Option<String>)> {
+    appdir: &OsStr,
+    vars: impl Iterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, Option<OsString>)> {
+    let dir = appdir.as_bytes();
     vars.filter_map(|(key, value)| {
-        if APPIMAGE_ONLY.contains(&key.as_str()) {
+        if APPIMAGE_ONLY
+            .iter()
+            .any(|only| key.as_bytes() == only.as_bytes())
+        {
             return Some((key, None));
         }
-        if !value.contains(appdir.trim_end_matches('/')) {
+        let bytes = value.as_bytes();
+        if !mentions(bytes, dir) {
             return None;
         }
-        let kept: Vec<&str> = value
-            .split(':')
-            .filter(|part| !part.is_empty() && !inside(appdir, part))
+        let parts: Vec<&[u8]> = bytes
+            .split(|&byte| byte == b':')
+            .filter(|part| !part.is_empty())
             .collect();
-        Some((key, (!kept.is_empty()).then(|| kept.join(":"))))
+        let kept = if key == "XDG_DATA_DIRS" {
+            host_data_dirs(dir, &parts)
+        } else {
+            parts
+                .into_iter()
+                .filter(|part| !inside(dir, part))
+                .collect()
+        };
+        let restored = (!kept.is_empty()).then(|| OsString::from_vec(kept.join(&b':')));
+        Some((key, restored))
     })
     .collect()
 }
@@ -129,11 +176,17 @@ fn clean_std_env(command: &mut std::process::Command) {
         return;
     };
     command.current_dir(std::env::var_os("HOME").unwrap_or_else(|| "/".into()));
-    for (key, value) in scrubbed(&appdir, std::env::vars()) {
+    for (key, value) in scrubbed(&appdir, std::env::vars_os()) {
         match value {
             Some(value) => command.env(key, value),
             None => command.env_remove(key),
         };
+    }
+}
+
+pub fn prepare_process() {
+    if std::env::var_os("APPIMAGE").is_some() && std::env::var_os("APPIMAGE_GTK_THEME").is_none() {
+        std::env::set_var("GTK_THEME", "Adwaita:dark");
     }
 }
 
@@ -147,7 +200,7 @@ pub fn tray_icon<R: tauri::Runtime>(
     builder.icon(tauri::include_image!("icons/128x128.png"))
 }
 
-pub fn tray_shown() -> bool {
+fn tray_host_registered() -> bool {
     let Ok(connection) = zbus::blocking::Connection::session() else {
         return false;
     };
@@ -159,6 +212,12 @@ pub fn tray_shown() -> bool {
     )
     .and_then(|watcher| watcher.get_property::<bool>("IsStatusNotifierHostRegistered"))
     .unwrap_or(false)
+}
+
+pub fn tray_shown() -> bool {
+    let (told, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || told.send(tray_host_registered()));
+    heard.recv_timeout(TRAY_WAIT).unwrap_or(true)
 }
 
 pub fn app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
@@ -175,7 +234,13 @@ pub fn app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<(
     Ok(())
 }
 
-pub fn gh_fallback() -> Result<super::InstallSpec, Failure> {
+pub fn gh_fallback(path: &str) -> Result<super::InstallSpec, Failure> {
+    if super::locate_tool("curl", path).is_none() && super::locate_tool("wget", path).is_none() {
+        return Err(Failure {
+            reason: "Missing",
+            why: GH_MISSING.to_owned(),
+        });
+    }
     Ok(super::InstallSpec {
         program: "/bin/sh".into(),
         args: vec!["-c".to_owned(), GH_RECIPE.to_owned()],
@@ -251,10 +316,24 @@ mod tests {
         let _ = child.wait();
     }
 
+    fn scrub(
+        env: Vec<(OsString, OsString)>,
+    ) -> std::collections::HashMap<OsString, Option<OsString>> {
+        scrubbed(OsStr::new("/tmp/.mount_SloperPFhEIf"), env.into_iter())
+            .into_iter()
+            .collect()
+    }
+
+    fn texts(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        pairs
+            .iter()
+            .map(|(key, value)| (OsString::from(key), OsString::from(value)))
+            .collect()
+    }
+
     #[test]
     fn scrubbed_restores_what_apprun_and_the_gtk_hook_changed() {
-        let appdir = "/tmp/.mount_SloperPFhEIf";
-        let env = [
+        let result = scrub(texts(&[
             ("APPDIR", "/tmp/.mount_SloperPFhEIf"),
             ("APPIMAGE", "/home/a/Sloperator.AppImage"),
             ("GTK_THEME", "Adwaita:light"),
@@ -269,10 +348,8 @@ mod tests {
             ("GST_PLUGIN_SYSTEM_PATH_1_0", "/tmp/.mount_SloperPFhEIf/usr/lib/gstreamer-1.0:"),
             ("QT_QPA_PLATFORMTHEME", "gtk3"),
             ("OTHER", "/tmp/.mount_SloperPFhEIfX/kept"),
-        ]
-        .map(|(key, value)| (key.to_owned(), value.to_owned()));
-        let result: std::collections::HashMap<_, _> =
-            scrubbed(appdir, env.into_iter()).into_iter().collect();
+        ]));
+        let value = |key: &str| result.get(&OsString::from(key)).cloned();
         for gone in [
             "APPDIR",
             "APPIMAGE",
@@ -285,21 +362,64 @@ mod tests {
             "GSETTINGS_SCHEMA_DIR",
             "GST_PLUGIN_SYSTEM_PATH_1_0",
         ] {
-            assert_eq!(result.get(gone), Some(&None), "{gone}");
+            assert_eq!(value(gone), Some(None), "{gone}");
         }
         assert_eq!(
-            result.get("XDG_DATA_DIRS"),
-            Some(&Some("/usr/share:/usr/local/share:/usr/share".to_owned()))
+            value("XDG_DATA_DIRS"),
+            Some(Some(OsString::from("/usr/local/share:/usr/share")))
         );
         assert_eq!(
-            result.get("PATH"),
-            Some(&Some("/home/a/.local/bin:/usr/bin".to_owned()))
+            value("PATH"),
+            Some(Some(OsString::from("/home/a/.local/bin:/usr/bin")))
         );
         assert_eq!(
-            result.get("OTHER"),
-            Some(&Some("/tmp/.mount_SloperPFhEIfX/kept".to_owned()))
+            value("OTHER"),
+            Some(Some(OsString::from("/tmp/.mount_SloperPFhEIfX/kept")))
         );
-        assert!(!result.contains_key("QT_QPA_PLATFORMTHEME"));
+        assert_eq!(value("QT_QPA_PLATFORMTHEME"), None);
+    }
+
+    #[test]
+    fn scrubbed_drops_xdg_data_dirs_the_hook_made_from_nothing() {
+        let result = scrub(texts(&[(
+            "XDG_DATA_DIRS",
+            "/tmp/.mount_SloperPFhEIf/usr/share/:/tmp/.mount_SloperPFhEIf/usr/share:/usr/share:",
+        )]));
+        assert_eq!(result.get(&OsString::from("XDG_DATA_DIRS")), Some(&None));
+    }
+
+    #[test]
+    fn scrubbed_keeps_values_that_are_not_utf8() {
+        let latin1 = OsString::from_vec(b"/home/a/caf\xe9".to_vec());
+        let mixed =
+            OsString::from_vec(b"/tmp/.mount_SloperPFhEIf/usr/lib/:/home/a/caf\xe9/lib".to_vec());
+        let result = scrub(vec![
+            (OsString::from("OWD"), latin1.clone()),
+            (OsString::from("PROJECT"), latin1),
+            (OsString::from("LD_LIBRARY_PATH"), mixed),
+        ]);
+        assert_eq!(result.get(&OsString::from("OWD")), Some(&None));
+        assert!(!result.contains_key(&OsString::from("PROJECT")));
+        assert_eq!(
+            result.get(&OsString::from("LD_LIBRARY_PATH")),
+            Some(&Some(OsString::from_vec(b"/home/a/caf\xe9/lib".to_vec())))
+        );
+    }
+
+    #[test]
+    fn gh_fallback_needs_curl_or_wget() {
+        let empty =
+            std::env::temp_dir().join(format!("sloperator-gh-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).expect("dir");
+        let missing = gh_fallback(&empty.to_string_lossy()).expect_err("no downloader");
+        assert_eq!(missing.reason, "Missing");
+        let wget = empty.join("wget");
+        std::fs::write(&wget, "#!/bin/sh\n").expect("stub");
+        std::fs::set_permissions(&wget, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("chmod");
+        let plan = gh_fallback(&empty.to_string_lossy()).expect("wget is enough");
+        assert_eq!(plan.program, std::path::PathBuf::from("/bin/sh"));
+        let _ = std::fs::remove_dir_all(&empty);
     }
 
     #[test]

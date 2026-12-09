@@ -35,7 +35,7 @@ Data lives in `~/Library/Application Support/Sloperator`, secrets in the Keychai
 
 ### Linux
 
-Runs on x86-64 Linux with WebKitGTK 4.1 (Ubuntu 22.04+, Debian 12+, Fedora 39+, Arch). Each release ships `Sloperator-<version>-x86_64.AppImage`, `Sloperator-<version>-amd64.deb` and `Sloperator-<version>-x86_64.rpm`. Secrets go to the Secret Service (GNOME Keyring, KWallet or any `org.freedesktop.secrets` provider must be running) under `cash.slop.sloperator`; data lives in `$XDG_DATA_HOME/Sloperator` (`~/.local/share/Sloperator`). The tray icon needs a StatusNotifier/AppIndicator host (GNOME needs the AppIndicator extension). Closing the window hides it to the tray when one is shown and quits otherwise, and **Sloperator → Quit Sloperator** (Ctrl+Q) always quits. PTY sign-ins use util-linux `script`, and links open with `xdg-open`.
+Runs on x86-64 Linux with WebKitGTK 4.1 (Ubuntu 22.04+, Debian 12+, Fedora 39+, Arch). Each release ships `Sloperator-<version>-x86_64.AppImage`, `Sloperator-<version>-amd64.deb` and `Sloperator-<version>-x86_64.rpm`. Secrets go to the Secret Service (GNOME Keyring, KWallet or any `org.freedesktop.secrets` provider must be running) under `cash.slop.sloperator`; data lives in `$XDG_DATA_HOME/Sloperator` (`~/.local/share/Sloperator`). The tray icon needs a StatusNotifier/AppIndicator host (GNOME needs the AppIndicator extension). Closing the window hides it to the tray when a StatusNotifier host is registered and quits otherwise (an XEmbed-only tray, such as i3bar or XFCE without SNI, counts as none), and **Sloperator → Quit Sloperator** (Ctrl+Q) always quits. PTY sign-ins use util-linux `script`, and links open with `xdg-open`.
 
 Building locally needs Rust (stable) and the WebKitGTK toolchain:
 

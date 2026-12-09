@@ -98,7 +98,9 @@ pub fn app_menu<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> tauri::Result<
     Ok(())
 }
 
-pub fn gh_fallback() -> Result<super::InstallSpec, Failure> {
+pub fn prepare_process() {}
+
+pub fn gh_fallback(_path: &str) -> Result<super::InstallSpec, Failure> {
     Err(Failure {
         reason: "Missing",
         why: GH_MISSING.to_owned(),

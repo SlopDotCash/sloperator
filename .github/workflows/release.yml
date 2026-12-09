@@ -28,8 +28,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" --draft --title "Sloperator $GITHUB_REF_NAME" --generate-notes --verify-tag
+          for attempt in 1 2 3 4 5; do
+            if found="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id")"; then
+              break
+            fi
+            if [ "$attempt" = 5 ]; then
+              echo "::error::could not list releases to look for $GITHUB_REF_NAME"
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
+          if [ -z "$found" ]; then
+            prerelease=()
+            case "$GITHUB_REF_NAME" in
+              *-*) prerelease=(--prerelease) ;;
+            esac
+            gh release create "$GITHUB_REF_NAME" --draft "${prerelease[@]}" --title "Sloperator $GITHUB_REF_NAME" --generate-notes --verify-tag
           fi
 
   macos:
