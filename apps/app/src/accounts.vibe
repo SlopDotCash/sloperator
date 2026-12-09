@@ -16,21 +16,17 @@ export error AccountBusy { id: string; why: string }
 export interface Vendor {
   readonly program: Cli
   readonly home: string
-  readonly apart: (home: string) => Readonly<Record<string, string>>
+  readonly apart: (home: string, agent: boolean) => Readonly<Record<string, string>>
   readonly login: readonly string[]
   readonly logout: readonly string[]
   readonly longDays: number
 }
 
 export const credentialStore = 'cli_auth_credentials_store="auto"'
-const keyringUnreachable = "disabled:"
 const alone = (): Readonly<Record<string, string>> => ({})
-const agyApart = (home: string): Readonly<Record<string, string>> => ({
+const agyApart = (home: string, agent: boolean): Readonly<Record<string, string>> => ({
   XDG_CONFIG_HOME: `${home}/.config`,
-  XDG_DATA_HOME: `${home}/.local/share`,
-  XDG_CACHE_HOME: `${home}/.cache`,
-  XDG_STATE_HOME: `${home}/.local/state`,
-  DBUS_SESSION_BUS_ADDRESS: keyringUnreachable,
+  ...(agent ? { SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0" } : { DBUS_SESSION_BUS_ADDRESS: "disabled:" }),
 })
 export const providers: readonly Provider[] = ["Claude", "ChatGPT", "Grok", "Antigravity"]
 export const cycleProviders: readonly Provider[] = ["Claude", "ChatGPT", "Antigravity", "Grok"]
@@ -241,11 +237,11 @@ export function codexConfigArgs(entry: Pick<AccountEntry, "local">): readonly st
   return entry.local ? [] : ["-c", credentialStore]
 }
 
-effect function runCli(entry: Pick<AccountEntry, "id" | "provider" | "local">, args: readonly string[], more: More = {}, heard?: (line: string) => void) {
+effect function runCli(entry: Pick<AccountEntry, "id" | "provider" | "local">, args: readonly string[], more: More = {}, heard?: (line: string) => void, agent = false) {
   const host = try Host
   const vendor = vendors[entry.provider]
   const home = homeOf(host.support, entry)
-  const env = entry.local ? {} : { ...vendor.apart(home), [vendor.home]: home }
+  const env = entry.local ? {} : { ...vendor.apart(home, agent), [vendor.home]: home }
   const run = (passArgs: readonly string[]) => host.run({ program: vendor.program, args: passArgs, env, ...more }, heard)
   const first = try run(args)
   if (entry.local && entry.provider === "ChatGPT" && first.code !== 0 && codexConfigError.test(`${first.out}\n${first.err}`)) {
@@ -260,7 +256,7 @@ export effect function cli(entry: Pick<AccountEntry, "id" | "provider" | "local"
 }
 
 export effect function agentCli(entry: Pick<AccountEntry, "id" | "provider" | "local">, args: readonly string[], more: More = {}, heard?: (line: string) => void) {
-  const work = runCli(entry, args, more, heard)
+  const work = runCli(entry, args, more, heard, true)
   return entry.id === "" ? try work : try agentLocked(entry.id, work)
 }
 

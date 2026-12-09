@@ -15,6 +15,7 @@ export interface AgentRun {
   readonly program: string;
   readonly args: readonly string[];
   readonly cwd: string;
+  readonly env: Readonly<Record<string, string>>;
   readonly commands: readonly AgentCommand[];
 }
 
@@ -477,7 +478,8 @@ export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Par
       const known = vendorOf(command.program);
       if (!known) return undefined;
       if (command.args[0] === "--version") return ran(`${command.program} 1.0.0 (simulated)\n`);
-      const sharedKeyring = known.provider === "Antigravity" && command.env?.DBUS_SESSION_BUS_ADDRESS === undefined;
+      const fileTokens = command.env?.DBUS_SESSION_BUS_ADDRESS !== undefined || command.env?.SSH_CONNECTION !== undefined;
+      const sharedKeyring = known.provider === "Antigravity" && !(fileTokens && command.env?.XDG_CONFIG_HOME !== undefined);
       const home = sharedKeyring ? "" : command.env?.[known.home] ?? "";
       const found = seatAt(vendors, known, home, files);
       const seat = found ? settled(found, at) : undefined;
@@ -501,7 +503,7 @@ export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Par
         const working = seat?.signedIn === true && !out && !missingModel;
         const tried = working ? vendors.attempts.flatMap((attempt) => attempt(prompt, cwd) ?? []) : [];
         const commands = tried.map((line) => ({ command: line, where: wheres[command.program]?.(command.args, line) ?? "Refused" }));
-        vendors.runs.push({ program: command.program, args: command.args, cwd, commands });
+        vendors.runs.push({ program: command.program, args: command.args, cwd, env: command.env ?? {}, commands });
         const reply = scripts.map((script) => script(prompt, cwd, at)).find((answer) => answer !== undefined) ?? "Done.";
         if (working && seat && home !== "") {
           if (command.program === "claude") writeClaudeSession(files, home, cwd, `sim-${seat.runs}`, prompt, reply, commands, at);
