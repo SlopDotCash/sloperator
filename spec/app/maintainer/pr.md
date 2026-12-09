@@ -150,21 +150,36 @@ pure val eval_witness_canEdited =
 
 ### A pull request Sloperator opened itself never waits for its author
 
-Sloperator is the author of the pull requests it opens for issues and failing
-CI. When a review asks such a pull request for what only its author can give,
-Sloperator gives it: it rewrites the title or description on GitHub and
-reviews again, or signs off its own commits and pushes them. What it cannot
-give goes to the person, saying so. It never leaves its own pull request
-waiting for an author who is itself.
+Sloperator's own pull requests are the ones its project's GitHub account
+opened on a branch Sloperator made for an issue or a failing CI run. When a
+review asks one of them for what only its author can give, Sloperator gives
+it, and that counts as one of its tries: it rewrites the title or description
+on GitHub when the review names a different one, or signs off its own commits
+where they stand, without moving them onto a newer base, and pushes them only
+if nobody pushed to the branch meanwhile. The pull request is reviewed again
+on a later pass, never in the same one. A review that also asks for anything
+else, or names nothing that would change, sends it to the person, saying so;
+so does running out of tries. It never waits for an author who is itself, and
+nobody else's pull request is ever rewritten this way.
 
 ```quint
+pure def ownPullRequest(openedByThisAccount: bool, onABranchSloperatorMade: bool): bool =
+  openedByThisAccount and onABranchSloperatorMade
+pure def lawOnlySloperatorsOwnBranchesAreItsOwn(openedByThisAccount: bool, onABranchSloperatorMade: bool): bool =
+  ownPullRequest(openedByThisAccount, onABranchSloperatorMade) iff (openedByThisAccount and onABranchSloperatorMade)
 pure def authorOnlyOutcome(own: bool, canGive: bool): Stage =
   if (not(own)) WaitingForAuthor else if (canGive) Found else NeedsPerson
 pure def lawOwnPullRequestsNeverWaitForTheirAuthor(own: bool, canGive: bool): bool =
   own implies authorOnlyOutcome(own, canGive) != WaitingForAuthor
+pure def canAnswerAsAuthor(p: Pr): bool = p.stage == WaitingForAuthor and p.attempts < maxAttempts
+pure def answerAsAuthor(p: Pr): Pr = { ...p, stage: Found, why: NoReason, attempts: p.attempts + 1 }
+pure def stepAnsweringAsAuthorSpendsATry(before: Pr, via: str, after: Pr): bool =
+  via == "answerAsAuthor" implies (after.attempts == before.attempts + 1 and after.stage == Found)
 pure def canGiveUpAsAuthor(p: Pr): bool = p.stage == WaitingForAuthor
 pure def giveUpAsAuthor(p: Pr): Pr = handOver(AuthorOnly, p)
 pure def sometimesAnOwnPullRequestNeedsThePerson(p: Pr): bool = p.stage == NeedsPerson and p.why == AuthorOnly
+pure val eval_witness_canAnswerAsAuthor =
+  (("see", false, false), "beginReview", ("judge", AskAuthor, true, M::GuardedInsiders, M::FixAndMerge), "answerAsAuthor")
 pure val eval_witness_sometimesAnOwnPullRequestNeedsThePerson =
   (("see", false, false), "beginReview", ("judge", AskAuthor, true, M::GuardedInsiders, M::FixAndMerge), "giveUpAsAuthor")
 ```
