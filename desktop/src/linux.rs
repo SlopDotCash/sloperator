@@ -28,13 +28,18 @@ const PTY_ROWS: u32 = 50;
 const TRAY_WAIT: Duration = Duration::from_millis(300);
 const GH_MISSING: &str = "curl or wget is required to download gh (install gh with your distribution's package manager, for example `sudo apt install gh`, or from https://cli.github.com)";
 const GH_RECIPE: &str = r#"set -eu
-if command -v curl >/dev/null 2>&1; then fetch() { curl -fsSL "$1"; }
-elif command -v wget >/dev/null 2>&1; then fetch() { wget -qO- "$1"; }
+if command -v curl >/dev/null 2>&1; then
+  fetch() { curl -fsSL "$1"; }
+  moved() { curl -fsSI -o /dev/null -w '%{redirect_url}' "$1"; }
+elif command -v wget >/dev/null 2>&1; then
+  fetch() { wget -qO- "$1"; }
+  moved() { wget --max-redirect=0 -S --spider "$1" 2>&1 | sed -n 's/^ *[Ll]ocation: *//p' | tr -d '\r' | head -n 1; }
 else echo "curl or wget is required to download gh" >&2; exit 1
 fi
 case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; armv7l|armv6l) arch=armv6 ;; *) echo "no gh build for $(uname -m)" >&2; exit 1 ;; esac
-version="$(fetch https://api.github.com/repos/cli/cli/releases/latest | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -n 1)"
-[ -n "$version" ] || { echo "could not read the latest gh version" >&2; exit 1; }
+tag="$(moved https://github.com/cli/cli/releases/latest)"
+version="${tag##*/tag/v}"
+case "$version" in ''|*[!0-9.]*) echo "could not read the latest gh version from '$tag'" >&2; exit 1 ;; esac
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 fetch "https://github.com/cli/cli/releases/download/v${version}/gh_${version}_linux_${arch}.tar.gz" | tar -xz -C "$work"
@@ -57,8 +62,12 @@ fn parent_pid(pid: i32) -> Option<i32> {
     stat_fields(pid)?.get(1)?.parse().ok()
 }
 
-pub fn zombie(pid: i32) -> bool {
-    stat_fields(pid).is_some_and(|fields| fields.first().is_some_and(|state| state == "Z"))
+pub fn gone(pid: i32) -> bool {
+    stat_fields(pid).is_none_or(|fields| {
+        fields
+            .first()
+            .is_some_and(|state| matches!(state.as_str(), "Z" | "X" | "x"))
+    })
 }
 
 pub fn child_pids(ppid: i32) -> Vec<i32> {
@@ -217,7 +226,7 @@ fn tray_host_registered() -> bool {
 pub fn tray_shown() -> bool {
     let (told, heard) = std::sync::mpsc::channel();
     std::thread::spawn(move || told.send(tray_host_registered()));
-    heard.recv_timeout(TRAY_WAIT).unwrap_or(true)
+    heard.recv_timeout(TRAY_WAIT).unwrap_or(false)
 }
 
 pub fn app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
