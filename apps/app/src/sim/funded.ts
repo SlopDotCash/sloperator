@@ -162,7 +162,7 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
       if (rest.length === 2 && ask.method === "GET" && ask.headers?.accept === "application/vnd.github.diff") return { status: 200, body: diffOf(pull), headers: {} };
       if (rest[2] === "reviews" && ask.method === "GET") {
         const extra: SimReview[] = (funded.reviews.get(ref) ?? []).filter((reviewer) => !pull.reviews.some((entry) => entry.login === reviewer)).map((reviewer) => ({ login: reviewer, type: "User", state: "COMMENTED" }));
-        return answered(paged([...pull.reviews, ...extra].map((review) => ({ user: { login: review.login, type: review.type ?? "User" }, state: review.state })), url));
+        return answered(paged([...pull.reviews, ...extra].map((review) => ({ user: { login: review.login, type: review.type ?? "User" }, state: review.state, body: review.body ?? "", commit_id: review.commit_id ?? "" })), url));
       }
       if (rest[2] === "reviews" && ask.method === "POST") {
         funded.reviews.set(ref, [...(funded.reviews.get(ref) ?? []), login]);

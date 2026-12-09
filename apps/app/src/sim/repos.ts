@@ -4,7 +4,7 @@ import { isOAuthToken, tokenLogin, type SimGitHub } from "./github.ts";
 import { answered, bearer, ran, sentJson, type Part } from "./part.ts";
 
 export type Fate = "pass" | "fail" | "startup_failure" | "cancelled";
-export type Round = "approve" | "fix" | "refuse" | "close";
+export type Round = "approve" | "fix" | "author" | "refuse" | "close";
 export type May = "admin" | "push" | "pull";
 
 export interface SimCommit {
@@ -21,6 +21,8 @@ export interface SimReview {
   readonly login: string;
   readonly type?: "User" | "Bot";
   readonly state: "COMMENTED" | "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED";
+  readonly body?: string;
+  readonly commit_id?: string;
 }
 
 export interface SimPull {
@@ -100,6 +102,7 @@ export interface SimRepo {
   branches: Record<string, SimCommit[]>;
   issues: SimIssue[];
   ciSeconds: number;
+  checksStartAfter?: number;
   fixable: boolean;
   merges: MergeMethod[];
   workflows: string[];
@@ -300,7 +303,10 @@ function runIdFor(repo: SimRepo, scope: string, sha: string, workflow: string, p
   return id;
 }
 
+const checksStarted = (repo: SimRepo, commit: SimCommit, now: number) => now >= commit.at + (repo.checksStartAfter ?? 0);
+
 function runsOf(repo: SimRepo, scope: string, commit: SimCommit, now: number, held: boolean): Record<string, unknown>[] {
+  if (!checksStarted(repo, commit, now)) return [];
   const done = now >= commit.at + repo.ciSeconds;
   const run = (name: string, workflowId: number, primary: boolean, fate: Fate) => {
     const id = runIdFor(repo, scope, commit.sha, name, primary);
@@ -519,7 +525,7 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
     if (rest[0] === "commits" && rest[2] === "check-runs") {
       const commit = commitOf(repo, rest[1] ?? "");
       const awaiting = repo.pulls.some((found) => found.held && found.pushes.some((pushed) => pushed.sha === commit?.sha));
-      if (!commit || repo.ciSeconds < 0 || awaiting || commit.fate === "startup_failure") return answered({ total_count: 0, check_runs: [] });
+      if (!commit || repo.ciSeconds < 0 || awaiting || commit.fate === "startup_failure" || !checksStarted(repo, commit, now)) return answered({ total_count: 0, check_runs: [] });
       const done = now >= commit.at + repo.ciSeconds;
       const runs = [
         ...Array.from({ length: repo.checks }, (_, index) => ({ name: `lint ${index + 1}`, status: "completed", conclusion: "success" })),
@@ -598,7 +604,7 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
       }), url));
     }
     if (rest[2] === "reviews" && ask.method === "GET") {
-      return answered(paged(pull.reviews.map((review) => ({ user: { login: review.login, type: review.type ?? "User" }, state: review.state })), url));
+      return answered(paged(pull.reviews.map((review) => ({ user: { login: review.login, type: review.type ?? "User" }, state: review.state, body: review.body ?? "", commit_id: review.commit_id ?? "" })), url));
     }
     if (rest[2] === "merge" && ask.method === "PUT") return writes ? merge(state, repo, pull, now, sentJson(ask)) : answered({ message: "Must have admin rights to Repository." }, 403);
     if (rest[0] === "issues" && rest[2] === "comments" && ask.method === "GET") {
@@ -607,7 +613,8 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
     if ((rest[2] === "comments" || rest[2] === "reviews") && ask.method === "POST") {
       const sent = sentJson(ask);
       state.said.push({ repo: repo.id, number: pull.number, body: typeof sent === "object" && sent !== null && "body" in sent && typeof sent.body === "string" ? sent.body : "" });
-      if (rest[2] === "reviews") pull.reviews.push({ login, type: "User", state: reviewStateOf(sent) });
+      const commit = typeof sent === "object" && sent !== null && "commit_id" in sent && typeof sent.commit_id === "string" ? sent.commit_id : "";
+      if (rest[2] === "reviews") pull.reviews.push({ login, type: "User", state: reviewStateOf(sent), body: state.said.at(-1)?.body ?? "", commit_id: commit });
       return answered({ id: state.said.length }, 201);
     }
     return undefined;
@@ -956,7 +963,7 @@ export function maintainerAgent(state: SimRepos): Reply {
         const payload = pull.closeReason !== undefined ? { verdict: "close", closeReason: pull.closeReason, reasons } : { verdict: "close", reasons };
         return `I read the diff against the repository's rules.\n\n${reasons.join("\n")}\n\n${JSON.stringify(payload)}`;
       }
-      const reasons = round === "approve" ? ["One change, with a test that fails without it."] : round === "fix" ? [`${pull.files[0] ?? "The change"} has no test that fails without the fix.`] : ["It replaces working code with a rewrite nobody asked for."];
+      const reasons = round === "approve" ? ["One change, with a test that fails without it."] : round === "fix" ? [`${pull.files[0] ?? "The change"} has no test that fails without the fix.`] : round === "author" ? ["The title must follow Conventional Commits, as CONTRIBUTING.md asks."] : ["It replaces working code with a rewrite nobody asked for."];
       return `I read the diff against the repository's rules.\n\n${reasons.join("\n")}\n\n${JSON.stringify({ verdict: round, reasons })}`;
     }
     if (fix) {

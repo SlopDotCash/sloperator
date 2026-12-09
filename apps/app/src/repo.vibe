@@ -20,7 +20,7 @@ schema Base { ref: string }
 schema Merging { allow_merge_commit?: boolean | null; allow_squash_merge?: boolean | null; allow_rebase_merge?: boolean | null }
 schema PullFound { number: number; title: string; body?: string | null; html_url: string; draft?: boolean; user: Login | null; author_association: string; head: Head; base: Base }
 schema PullNow { state: string; merged: boolean; head: Head; maintainer_can_modify?: boolean; mergeable?: boolean | null; mergeable_state?: string | null }
-schema PullReview { user: Login | null; state: string; body?: string | null; submitted_at?: string | null }
+schema PullReview { user: Login | null; state: string; body?: string | null; submitted_at?: string | null; commit_id?: string | null }
 schema PullComment { user: Login | null; body?: string | null; path?: string; line?: number | null; created_at?: string }
 schema CommitHead { sha: string }
 schema FileFound { filename: string; previous_filename?: string }
@@ -478,6 +478,16 @@ export effect function approveActionRequiredRuns(handle: string, repo: string, s
 export effect function comment(handle: string, repo: string, number: number, body: string) {
   try validRepo(repo)
   try github(handle, "POST", `/repos/${repo}/issues/${number}/comments`, { body })
+}
+
+export effect function reviewsLeft(handle: string, repo: string, number: number, sha: string) {
+  try validRepo(repo)
+  const reviews = (try paged((page) => effect {
+    return try shaped(Schema.Array(PullReview), try github(handle, "GET", paging(`/repos/${repo}/pulls/${number}/reviews`, page)), "reviews")
+  }, listPages)).items
+  return reviews
+    .filter((item) => (item.user?.login ?? "").toLowerCase() === handle.toLowerCase() && item.commit_id === sha)
+    .map((item) => item.body ?? "")
 }
 
 export effect function review(handle: string, repo: string, number: number, sha: string, body: string) {
