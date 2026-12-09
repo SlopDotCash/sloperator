@@ -225,7 +225,7 @@ describe("project CLI", () => {
     expect(parsed.command).toBe("status");
     expect(parsed.data.specs).toContain("spec/index.md");
     expect(parsed.data.specs.some((spec) => spec.startsWith("spec/product/"))).toBe(false);
-    expect(parsed.data.packages.map((pkg) => pkg.name)).toEqual(["@repo/app", "@repo/cli", "@repo/design-system", "@repo/ui"]);
+    expect(parsed.data.packages.map((pkg) => pkg.name)).toEqual(["@repo/app", "@repo/tui", "@repo/cli", "@repo/design-system", "@repo/ui"]);
 
     const excludedTmp = fs.mkdtempSync(path.join(os.tmpdir(), "cli-status-exclude-"));
     try {

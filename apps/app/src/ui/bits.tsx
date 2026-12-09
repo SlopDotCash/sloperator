@@ -2,6 +2,7 @@ import { Alert, Button, cn } from "@repo/ui";
 import { Component, type ComponentProps, type ReactNode } from "react";
 import { opened } from "../engine.vibe";
 import { useSloperator } from "./here.ts";
+import { failures } from "./words.ts";
 
 export type Tone = "Ok" | "Warn" | "Bad" | "Idle" | "Live" | "Info";
 
@@ -153,40 +154,6 @@ export function Out({ href, className, onClick, ...props }: OutProps) {
   );
 }
 
-const failures: Record<string, string> = {
-  NoGitHub: "No GitHub account is signed in",
-  CannotConfine: "This subscription cannot be kept inside a container, so outside code was not run",
-  Missing: "A command-line tool this needs is not installed",
-  TimedOut: "It took too long and was stopped",
-  Offline: "The network is unreachable",
-  Unexpected: "Something went wrong inside Sloperator",
-  Rejected: "Not possible right now",
-  HostFailed: "This Mac could not do that",
-  SignInFailed: "Sign-in did not finish",
-  GitHubRefused: "GitHub refused",
-  NoSuchAccount: "That account is gone",
-  AccountBusy: "That account is currently running a job",
-  NoBox: "No box could be started",
-  BoatRefused: "boat.dev refused",
-  GitFailed: "git refused",
-  Unreadable: "GitHub answered something unreadable",
-  NoSuchProject: "That project is gone",
-  NotInstalled: "That CLI is not installed",
-  NoAccount: "No account signed in",
-  OutOfUsage: "Every account is out of usage",
-  AgentFailed: "The agent stopped",
-  SlopSignInFailed: "slop.cash approval did not finish",
-  SlopRefused: "slop.cash refused",
-  NotSignedIn: "Approve on slop.cash first",
-  NoSuchTrace: "That trace is gone",
-  StaysOnThisMac: "That trace stays on this Mac",
-  NotWaiting: "That trace is not waiting",
-  Held: "Held right now",
-  NotAnEvent: "That action could not be read",
-  NotAState: "Stored state could not be read",
-  Slow: "That step took too long and was stopped",
-  ModelUnavailable: "That model is not offered by this plan",
-};
 
 export interface FailedProps {
   tag: string;

@@ -73,11 +73,11 @@
       "env": ["VIBESTACK_QUINT_EVALUATOR"]
     },
     "//#check": {
-      "dependsOn": ["//#typecheck", "//#test", "@repo/app#build", "@repo/app#typecheck", "@repo/app#test", "@repo/ui#test:browser"],
+      "dependsOn": ["//#typecheck", "//#test", "@repo/app#build", "@repo/app#typecheck", "@repo/app#test", "@repo/ui#test:browser", "@repo/tui#build", "@repo/tui#typecheck", "@repo/tui#test"],
       "cache": false
     },
     "//#lint:js": {
-      "dependsOn": ["@repo/design-system#build", "@repo/app#typecheck"],
+      "dependsOn": ["@repo/design-system#build", "@repo/app#typecheck", "@repo/tui#typecheck"],
       "inputs": ["src/**", "test/**", "apps/**", "packages/**", "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,.alchemy,.wrangler,generated,storybook-static}/**", "!**/.DS_Store", "!**/*.{md,dfy,qnt,jsonl,png,svg,ico,woff2}", "!**/spec/**", "!{apps,packages}/**/gen/**", "package.json", "pnpm-workspace.yaml", "tsconfig.json", "*.config.js", "*.config.ts"],
       "outputs": [".cache/eslint"]
     },
