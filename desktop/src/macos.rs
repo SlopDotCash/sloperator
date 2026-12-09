@@ -56,7 +56,7 @@ pub fn child_pids(ppid: i32) -> Vec<i32> {
     pids
 }
 
-pub fn zombie(_pid: i32) -> bool {
+pub fn gone(_pid: i32) -> bool {
     false
 }
 

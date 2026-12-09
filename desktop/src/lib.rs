@@ -764,7 +764,7 @@ fn pid_alive(pid: i32) -> bool {
     }
     let rc = unsafe { libc::kill(pid, 0) };
     (rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
-        && !platform::zombie(pid)
+        && !platform::gone(pid)
 }
 
 fn pgid_alive(pgid: i32) -> bool {

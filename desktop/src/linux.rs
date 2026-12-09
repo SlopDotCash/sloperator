@@ -62,8 +62,12 @@ fn parent_pid(pid: i32) -> Option<i32> {
     stat_fields(pid)?.get(1)?.parse().ok()
 }
 
-pub fn zombie(pid: i32) -> bool {
-    stat_fields(pid).is_some_and(|fields| fields.first().is_some_and(|state| state == "Z"))
+pub fn gone(pid: i32) -> bool {
+    stat_fields(pid).is_none_or(|fields| {
+        fields
+            .first()
+            .is_some_and(|state| matches!(state.as_str(), "Z" | "X" | "x"))
+    })
 }
 
 pub fn child_pids(ppid: i32) -> Vec<i32> {
