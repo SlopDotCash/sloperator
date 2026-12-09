@@ -317,6 +317,7 @@ export function createIncrementalStore<K, V>(): IncrementalStore<K, V> {
   const emptyMap: ReadonlyMap<K, V> = new Map<K, V>();
   let currentScope = "";
   const fibers = new Map<string, Fiber.Fiber<unknown, unknown>>();
+  const tokens = new Map<string, object>();
   const values = new Map<K, V>();
   const byId = new Map<string, K>();
   let currentSnapshot: ReadonlyMap<K, V> = emptyMap;
@@ -329,6 +330,7 @@ export function createIncrementalStore<K, V>(): IncrementalStore<K, V> {
   const clearAll = () => {
     for (const fiber of fibers.values()) fiber.interruptUnsafe();
     fibers.clear();
+    tokens.clear();
     values.clear();
     byId.clear();
     currentSnapshot = emptyMap;
@@ -348,6 +350,7 @@ export function createIncrementalStore<K, V>(): IncrementalStore<K, V> {
         if (wanted.has(id)) continue;
         fiber.interruptUnsafe();
         fibers.delete(id);
+        tokens.delete(id);
         const removed = byId.get(id);
         if (removed !== undefined) values.delete(removed);
         byId.delete(id);
@@ -361,8 +364,10 @@ export function createIncrementalStore<K, V>(): IncrementalStore<K, V> {
           values.set(key, seeded);
           dirty = true;
         }
+        const token = {};
+        tokens.set(id, token);
         const fiber = subscribeKey(key, (value) => {
-          if (fibers.get(id) !== fiber) return;
+          if (tokens.get(id) !== token) return;
           if (Object.is(values.get(key), value)) return;
           values.set(key, value);
           currentSnapshot = new Map(values);

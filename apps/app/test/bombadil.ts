@@ -1,5 +1,5 @@
-// spec/app/github/index.md, "There is an active account whenever the person holds any"; spec/app/accounts/roster.md, "There is an active account whenever the person holds any, and the counts agree with it"; spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/contributor/index.md, "Story: Contribute where it pays most"; spec/app/traces/index.md, "Story: Store my traces in slop.cash"; spec/app/boat/box.md, "Story: Run a job off my Mac"
-import { always } from "@antithesishq/bombadil";
+// spec/app/github/index.md, "There is an active account whenever the person holds any"; spec/app/accounts/roster.md, "There is an active account whenever the person holds any, and the counts agree with it"; spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/index.md, "Story: See that it is running"; spec/app/contributor/index.md, "Story: Contribute where it pays most"; spec/app/traces/index.md, "Story: Store my traces in slop.cash"; spec/app/boat/box.md, "Story: Run a job off my Mac"
+import { always, eventually, now } from "@antithesishq/bombadil";
 import { extract } from "@antithesishq/bombadil/browser";
 export * from "@antithesishq/bombadil/browser/defaults";
 
@@ -57,6 +57,29 @@ const agrees = extract(({ window }) => {
     }),
   };
 });
+
+const pullTabs = extract(({ document, window }) => {
+  interface PullKept { readonly stage: string }
+  interface ProjectsKept { readonly projects?: readonly { readonly id: string; readonly pulls?: readonly { readonly number: number }[] }[] }
+  const read = (key: string): unknown => {
+    try {
+      return JSON.parse(window.localStorage.getItem(key) ?? "null");
+    } catch {
+      return null;
+    }
+  };
+  const id = document.querySelector("section[aria-label]")?.getAttribute("aria-label") ?? "";
+  if (!document.querySelector('[id$="-tab-inProgress"]') || id === "") return { shown: false, agrees: true };
+  const count = (name: string) => Number(document.querySelector(`[id$="-tab-${name}"] .tabular-nums`)?.textContent ?? "NaN");
+  const directory = read("directory") as ProjectsKept | null;
+  const stages: string[] = (directory?.projects?.find((entry) => entry.id === id)?.pulls ?? []).map((pull) => (read(`pull/${id}/${pull.number}`) as PullKept | null)?.stage ?? "Unseen");
+  const merged = stages.filter((stage) => stage === "Merged" || stage === "MergedExternally").length;
+  const closed = stages.filter((stage) => stage === "Closed").length;
+  const open = stages.filter((stage) => !["Unseen", "Merged", "MergedExternally", "Closed"].includes(stage)).length;
+  return { shown: true, agrees: count("inProgress") === open && count("merged") === merged && count("closed") === closed };
+});
+
+export const pullRequestTabsAgreeWithTheirStages = always(now(() => pullTabs.current.shown).implies(eventually(() => pullTabs.current.agrees).within(5, "seconds")));
 
 export const everyGitHubAccountHeldIsListed = always(() => agrees.current.github);
 
