@@ -11,6 +11,8 @@ fn main() {
             "host_read",
             "host_remove",
             "host_list",
+            "host_environment",
+            "host_platform",
             "host_request",
             "host_keep",
             "host_recall",

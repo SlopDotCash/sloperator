@@ -16,6 +16,8 @@
     "allow-host-read",
     "allow-host-remove",
     "allow-host-list",
+    "allow-host-environment",
+    "allow-host-platform",
     "allow-host-request",
     "allow-host-keep",
     "allow-host-recall",
