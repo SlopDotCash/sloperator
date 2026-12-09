@@ -18,6 +18,8 @@ const AccountEntry = Schema.Struct({ id: Schema.String, provider: Provider, labe
 const GitHubEntry = Schema.Struct({ handle: Schema.String, name: Schema.String, via: Schema.Literals(["OAuth", "Cli"]) });
 const PullEntry = Schema.Struct({ number: Schema.Number, title: Schema.String, author: Schema.String, url: Schema.String, branch: Schema.String, sha: Schema.String, said: Schema.String, refusal: Schema.String, guardedFiles: Schema.Array(Schema.String) });
 const ProposedPull = Schema.Struct({ number: Schema.Number, url: Schema.String });
+const BranchCi = Schema.Literals(["NoChecks", "Pending", "Passing", "Failing", "Checking", "NotFound"]);
+const BranchStatus = Schema.Struct({ ci: BranchCi, sha: Schema.String, url: Schema.String });
 const ProjectEntry = Schema.Struct({
   id: Schema.String,
   handle: Schema.String,
@@ -26,6 +28,7 @@ const ProjectEntry = Schema.Struct({
   proposed: Schema.Record(Schema.String, Schema.String),
   proposedPulls: Schema.optionalKey(Schema.Record(Schema.String, ProposedPull)),
   branchShas: Schema.Record(Schema.String, Schema.String),
+  branchStatus: Schema.Record(Schema.String, BranchStatus),
   branchRefusals: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   doing: Schema.String,
 });
@@ -60,6 +63,8 @@ export type AccountEntry = typeof AccountEntry.Type;
 export type GitHubEntry = typeof GitHubEntry.Type;
 export type PullEntry = typeof PullEntry.Type;
 export type ProposedPull = typeof ProposedPull.Type;
+export type BranchCi = typeof BranchCi.Type;
+export type BranchStatus = typeof BranchStatus.Type;
 export type ProjectEntry = typeof ProjectEntry.Type;
 export type ItemEntry = typeof ItemEntry.Type;
 export type FundedEntry = typeof FundedEntry.Type;
@@ -86,7 +91,7 @@ const emptyDirectory: Directory = {
 const blankAccount: AccountEntry = { id: "", provider: "Claude", label: "", plan: "", ends: 0 };
 const blankGitHub: GitHubEntry = { handle: "", name: "", via: "OAuth" };
 const blankPull: PullEntry = { number: 0, title: "", author: "", url: "", branch: "", sha: "", said: "", refusal: "", guardedFiles: [] };
-const blankProject: ProjectEntry = { id: "", handle: "", base: "", pulls: [], proposed: {}, branchShas: {}, doing: "" };
+const blankProject: ProjectEntry = { id: "", handle: "", base: "", pulls: [], proposed: {}, branchShas: {}, branchStatus: {}, doing: "" };
 const blankItem: ItemEntry = { id: "", title: "", url: "", kind: "Issue", number: 0, evidence: "", result: "", trace: "" };
 const blankFunded: FundedEntry = { id: "", repo: "", pool: 0, context: "", items: [], doing: "", base: "", shown: "", standing: "Open", inventoried: false, dryAt: 0, wanted: [] };
 const blankBox: BoxEntry = { id: "", name: "", seen: 0 };
@@ -120,6 +125,7 @@ function filled(stored: unknown): unknown {
         ...rest,
         pulls: each(blankPull, project.pulls),
         branchShas: isLoose(project.branchShas) ? project.branchShas : {},
+        branchStatus: isLoose(project.branchStatus) ? project.branchStatus : {},
         ...(isLoose(proposedPulls) ? { proposedPulls } : {}),
         ...(isLoose(branchRefusals) ? { branchRefusals } : {}),
       };
@@ -327,6 +333,11 @@ export function worldOver(storage: Storage): World {
       ...("handlingMode" in withProvider ? {} : { handlingMode: "FixAndMerge" }),
     };
   };
+  const ciSeed = (loose: Loose): Loose => (
+    loose.health === "GaveUp" && typeof loose.attempts === "number" && loose.attempts < Ci.maxAttempts
+      ? { ...loose, health: "Red" }
+      : loose
+  );
   const rosterFor = (provider: Provider): Cell<Roster.Machine> => {
     if (provider === "Antigravity" && storage.getItem("roster/Antigravity") === null) {
       const legacy = storage.getItem("roster/Gemini");
@@ -348,7 +359,7 @@ export function worldOver(storage: Storage): World {
     box: (id) => cell(`box/${id}`, Box, boxSeed),
     project: (id) => cell(`project/${id}`, Project, projectSeed),
     pull: (project, number) => cell(`pull/${project}/${number}`, Pr),
-    ci: (project, branch) => cell(`ci/${project}/${branch}`, Ci),
+    ci: (project, branch) => cell(`ci/${project}/${branch}`, Ci, ciSeed),
     item: (id) => cell(`item/${id}`, Item),
     trace: (id) => cell(`trace/${id}`, Trace),
     forget: async (prefix) => {

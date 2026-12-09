@@ -15,7 +15,7 @@ allow it. Why: [PRD, Maintainer](../../product/prd.md#maintainer).
 ### A pull request is its stage, its commits, its checks and how often Sloperator has worked on it
 
 Commits are counted: each push is one more. Each review that gives no
-verdict and each fix is one try, three at most. A pull request from outside
+verdict and each fix is one try, ten at most. A pull request from outside
 the repository's collaborators is marked so when it is first seen, and one
 that changes the files Sloperator and CI take their orders from (AGENTS.md,
 CONTRIBUTING.md, workflows, agent settings) is marked guarded.
@@ -26,13 +26,13 @@ import index as M from "./index"
 type Stage = Unseen | Found | Reviewing | Fixing | WaitingForAuthor | Approved | Merging | Merged | NeedsPerson | Closed
 type Ci = NoChecks | Pending | Passing | Failing
 type Verdict = Approve | AskForFix | Refuse
-type CloseReason = NotClosedByReview | Duplicate | Superseded | Useless | Adversarial
+type CloseReason = NotClosedByReview | Duplicate | Superseded | Useless | Adversarial | OffScope
 type Why = NoReason | OutOfAttempts | Refused | Guarded | NeedsABox | MergeRefused | NoVerdict | CannotPush
 type Pr = { stage: Stage, ci: Ci, head: int, approvedHead: int, attempts: int, why: Why, outside: bool,
   guarded: bool, changesRequested: bool, mergedCi: Ci, mergedWithoutWaiting: bool,
   mergedGuardedPolicy: M::GuardedPolicy, closedBy: CloseReason }
 
-pure val maxAttempts = 3
+pure val maxAttempts = 10
 pure val initial: Pr = { stage: Unseen, ci: NoChecks, head: 0, approvedHead: -1, attempts: 0, why: NoReason,
   outside: false, guarded: false, changesRequested: false, mergedCi: NoChecks, mergedWithoutWaiting: false,
   mergedGuardedPolicy: M::GuardedNone, closedBy: NotClosedByReview }
@@ -40,7 +40,7 @@ pure val initial: Pr = { stage: Unseen, ci: NoChecks, head: 0, approvedHead: -1,
 pure val guardedPolicyValues = Set(M::GuardedNone, M::GuardedInsiders, M::GuardedAll)
 pure val policyValues = Set(M::GuardedNone, M::GuardedInsiders, M::GuardedAll)
 pure val handlingModeValues = Set(M::FixAndMerge, M::LeaveReview)
-pure val reasonValues = Set(NotClosedByReview, Duplicate, Superseded, Useless, Adversarial)
+pure val reasonValues = Set(NotClosedByReview, Duplicate, Superseded, Useless, Adversarial, OffScope)
 
 pure def open(p: Pr): bool = p.stage != Unseen and p.stage != Merged and p.stage != Closed
 pure def canSee(p: Pr, outside: bool, guarded: bool): bool = p.stage == Unseen
@@ -61,7 +61,7 @@ pure def beginReview(p: Pr): Pr = { ...p, stage: Reviewing }
 
 An agent can stop short, or end with something that is not a verdict.
 Nothing was judged, so nothing is posted to the pull request and it is not
-refused. The lost review counts as one of the three tries; once none is
+refused. The lost review counts as one of the ten tries; once none is
 left the pull request waits for the person, and says that its review gave
 no verdict.
 
@@ -75,7 +75,12 @@ pure def stepOnlyAVerdictRefuses(before: Pr, via: str, after: Pr): bool =
 pure def sometimesAReviewGaveNoVerdict(p: Pr): bool = p.stage == NeedsPerson and p.why == NoVerdict
 pure def sometimesApprovedAfterALostReview(p: Pr): bool = p.stage == Approved and p.attempts > 0 and p.head == 0
 pure val eval_witness_sometimesAReviewGaveNoVerdict =
-  (("see", false, false), "beginReview", "loseReview", "beginReview", "loseReview", "beginReview", "loseReview")
+  (("see", false, false),
+   "beginReview", "loseReview", "beginReview", "loseReview",
+   "beginReview", "loseReview", "beginReview", "loseReview",
+   "beginReview", "loseReview", "beginReview", "loseReview",
+   "beginReview", "loseReview", "beginReview", "loseReview",
+   "beginReview", "loseReview", "beginReview", "loseReview")
 pure val eval_witness_sometimesApprovedAfterALostReview =
   (("see", false, false), "beginReview", "loseReview", "beginReview", ("judge", Approve, true, M::GuardedInsiders, M::FixAndMerge))
 ```
@@ -121,27 +126,35 @@ pure def judge(p: Pr, verdict: Verdict, mayRun: bool, guardedPolicy: M::GuardedP
 
 A normal refusal hands the pull request to the person and leaves it open on
 GitHub. Sloperator closes a pull request itself during review only with one
-of four explicit reasons: `Duplicate`, `Superseded`, `Useless`, or
-`Adversarial`. Approvals, fix requests, and general refusals never close a
-pull request.
+of four explicit reasons for any pull request — `Duplicate`, `Superseded`,
+`Useless`, or `Adversarial` — or `OffScope` for an outside contributor whose
+pull request does not conform to `CONTRIBUTING.md`, `AGENTS.md`, or the
+repository's goals. Approvals, fix requests, general refusals, and insider
+`OffScope` assessments never close a pull request.
 
 ```quint
 pure def isReviewCloseReason(reason: CloseReason): bool =
-  reason == Duplicate or reason == Superseded or reason == Useless or reason == Adversarial
+  reason == Duplicate or reason == Superseded or reason == Useless or reason == Adversarial or reason == OffScope
+pure def isAllowedCloseReason(outside: bool, reason: CloseReason): bool =
+  isReviewCloseReason(reason) and (reason == OffScope implies outside)
 pure def canCloseByReview(p: Pr, reason: CloseReason): bool =
-  p.stage == Reviewing and isReviewCloseReason(reason)
+  p.stage == Reviewing and isAllowedCloseReason(p.outside, reason)
 pure def closeByReview(p: Pr, reason: CloseReason): Pr =
   { ...p, stage: Closed, why: NoReason, closedBy: reason }
 pure def alwaysClosedByReviewHasAValidReason(p: Pr): bool =
-  p.closedBy != NotClosedByReview implies (p.stage == Closed and isReviewCloseReason(p.closedBy))
+  p.closedBy != NotClosedByReview implies (p.stage == Closed and isAllowedCloseReason(p.outside, p.closedBy))
 pure def stepJudgeNeverClosesAPullRequest(before: Pr, via: str, after: Pr): bool =
   via == "judge" implies after.stage != Closed
 pure def stepReviewOnlyClosesWithAValidReason(before: Pr, via: str, after: Pr): bool =
-  via == "closeByReview" implies (before.stage == Reviewing and after.stage == Closed and isReviewCloseReason(after.closedBy))
+  via == "closeByReview" implies (before.stage == Reviewing and after.stage == Closed and isAllowedCloseReason(before.outside, after.closedBy))
 pure def sometimesClosedByReview(p: Pr): bool =
   p.stage == Closed and isReviewCloseReason(p.closedBy)
+pure def sometimesOutsideOffScopePrClosed(p: Pr): bool =
+  p.stage == Closed and p.outside and p.closedBy == OffScope
 pure val eval_witness_sometimesClosedByReview =
   (("see", false, false), "beginReview", ("closeByReview", Duplicate))
+pure val eval_witness_sometimesOutsideOffScopePrClosed =
+  (("see", true, false), "beginReview", ("closeByReview", OffScope))
 ```
 
 ### A fix runs the code, so an outsider's code is fixed only in a container or with the person's leave
@@ -157,12 +170,12 @@ pure def lawOutsideCodeNeverRunsOnTheMacUnasked(outside: bool, inABox: bool, run
   (outside and not(inABox) and not(runsOutsideCode)) implies not(mayRunCode(outside, inABox, runsOutsideCode))
 ```
 
-### A fix is pushed to the pull request and reviewed again, at most three times
+### A fix is pushed to the pull request and reviewed again, at most ten times
 
 A fix that could not be made counts too. A pushed fix is one more commit,
-CI starts again on it, and it is reviewed again — including the third fix, so
-a third fix that passes review and CI can merge. If another fix is still
-needed after three tries, or a third fix could not be made, the pull request
+CI starts again on it, and it is reviewed again — including the tenth fix, so
+a tenth fix that passes review and CI can merge. If another fix is still
+needed after ten tries, or a tenth fix could not be made, the pull request
 goes to the person.
 
 ```quint
@@ -353,7 +366,7 @@ pure def alwaysWaitingForThePersonSaysWhy(p: Pr): bool = (p.stage == NeedsPerson
 ### The person can send a pull request back for another round, and GitHub can close it
 
 Sent back from `NeedsPerson` or `WaitingForAuthor`, it is reviewed again with
-three fresh tries. GitHub can close an open pull request at any stage.
+ten fresh tries. GitHub can close an open pull request at any stage.
 
 ```quint
 pure def canRetry(p: Pr): bool = p.stage == NeedsPerson or p.stage == WaitingForAuthor
@@ -386,6 +399,18 @@ pure def sometimesMergedWithoutWaiting(p: Pr): bool = p.stage == Merged and p.me
 pure def sometimesInsiderGuardedPrMerges(p: Pr): bool =
   p.stage == Merged and p.guarded and not(p.outside) and p.mergedGuardedPolicy == M::GuardedInsiders
 pure def sometimesOutOfAttempts(p: Pr): bool = p.stage == NeedsPerson and p.why == OutOfAttempts
+pure val eval_witness_sometimesOutOfAttempts =
+  (("see", false, false),
+   "beginReview", ("judge", AskForFix, true, M::GuardedInsiders, M::FixAndMerge), "giveUpFix",
+   "beginReview", ("judge", AskForFix, true, M::GuardedInsiders, M::FixAndMerge), "giveUpFix",
+   "beginReview", ("judge", AskForFix, true, M::GuardedInsiders, M::FixAndMerge), "giveUpFix",
+   "beginReview", ("judge", AskForFix, true, M::GuardedInsiders, M::FixAndMerge), "giveUpFix",
+   "beginReview", ("judge", AskForFix, true, M::GuardedInsiders, M::FixAndMerge), "giveUpFix",
+   "beginReview", ("judge", AskForFix, true, M::GuardedInsiders, M::FixAndMerge), "giveUpFix",
+   "beginReview", ("judge", AskForFix, true, M::GuardedInsiders, M::FixAndMerge), "giveUpFix",
+   "beginReview", ("judge", AskForFix, true, M::GuardedInsiders, M::FixAndMerge), "giveUpFix",
+   "beginReview", ("judge", AskForFix, true, M::GuardedInsiders, M::FixAndMerge), "giveUpFix",
+   "beginReview", ("judge", AskForFix, true, M::GuardedInsiders, M::FixAndMerge), "giveUpFix")
 pure val eval_witness_sometimesMergedAfterAFix =
   (("see", false, false), "beginReview", ("judge", AskForFix, true, M::GuardedInsiders, M::FixAndMerge), "pushFix", "beginReview",
    ("judge", Approve, true, M::GuardedInsiders, M::FixAndMerge), ("reportCi", Passing), ("merge", true, M::GuardedInsiders), "merged")

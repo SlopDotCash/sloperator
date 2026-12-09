@@ -15,7 +15,7 @@ the person selected, while the project's "watch CI and fix" is on
 type Health = Green | Red | Fixing | Proposed | GaveUp
 type Watch = { watching: bool, health: Health, attempts: int }
 
-pure val maxAttempts = 3
+pure val maxAttempts = 10
 pure val initial: Watch = { watching: false, health: Green, attempts: 0 }
 
 pure def canSetWatching(w: Watch, on: bool): bool = on != w.watching
@@ -26,7 +26,7 @@ pure def setWatching(w: Watch, on: bool): Watch =
 ### A failing run on a watched branch is noticed, whoever caused it
 
 A run that fails after a proposed fix merged is a new failure of the same
-breakage, and counts against the same three attempts.
+breakage, and counts against the same ten attempts.
 
 ```quint
 pure def canGoRed(w: Watch): bool = w.health == Green or w.health == Proposed
@@ -46,7 +46,7 @@ pure def canPropose(w: Watch): bool = w.health == Fixing
 pure def propose(w: Watch): Watch = { ...w, health: Proposed, attempts: w.attempts + 1 }
 ```
 
-### A fix that cannot be found is given up after three attempts, and the person is told
+### A fix that cannot be found is given up after ten attempts, and the person is told
 
 ```quint
 pure def canAbandon(w: Watch): bool = w.health == Fixing
@@ -97,14 +97,17 @@ pure val eval_witness_canNewCommit =
 
 ### The person can send a given-up branch back for another round
 
-Sent back, a given-up or proposed branch returns to red with three fresh tries.
+Sent back, a given-up or proposed branch returns to red with ten fresh tries.
 
 ```quint
 pure def canRetry(w: Watch): bool = w.health == GaveUp or w.health == Proposed
 pure def retry(w: Watch): Watch = { ...w, health: Red, attempts: 0 }
 pure def sometimesRetriedAfterGivingUp(w: Watch): bool = w.health == Red and w.attempts == 0 and w.watching
 pure val eval_witness_canRetry =
-  (("setWatching", true), "goRed", "beginFix", "abandon", "beginFix", "abandon", "beginFix", "abandon", "retry")
+  (("setWatching", true), "goRed",
+   "beginFix", "abandon", "beginFix", "abandon", "beginFix", "abandon", "beginFix", "abandon", "beginFix", "abandon",
+   "beginFix", "abandon", "beginFix", "abandon", "beginFix", "abandon", "beginFix", "abandon", "beginFix", "abandon",
+   "retry")
 ```
 
 ### A red branch can be fixed, and a fix can be given up
@@ -112,4 +115,8 @@ pure val eval_witness_canRetry =
 ```quint
 pure def sometimesFixedByItself(w: Watch): bool = w.health == Proposed and w.attempts == 1
 pure def sometimesGaveUp(w: Watch): bool = w.health == GaveUp
+pure val eval_witness_sometimesGaveUp =
+  (("setWatching", true), "goRed",
+   "beginFix", "abandon", "beginFix", "abandon", "beginFix", "abandon", "beginFix", "abandon", "beginFix", "abandon",
+   "beginFix", "abandon", "beginFix", "abandon", "beginFix", "abandon", "beginFix", "abandon", "beginFix", "abandon")
 ```

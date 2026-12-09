@@ -22,7 +22,7 @@ import * as Boat from "../boat.vibe";
 import * as GitHub from "../github.vibe";
 import * as Maintainer from "../maintainer.vibe";
 import type { Repository } from "../repo.vibe";
-import type { ProjectEntry, ProposedPull, Provider, PullEntry } from "../world.ts";
+import type { BranchCi, BranchStatus, ProjectEntry, ProposedPull, Provider, PullEntry } from "../world.ts";
 import { Dot, Failed, Out, Row, Screen, type Tone } from "./bits.tsx";
 import { type Acting, dollars, lasting, projectTold, providerNames, useAct, useDirectory, useLocalGitHub, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
@@ -61,6 +61,14 @@ const healths: Record<Health, Standing> = {
   Fixing: { tone: "Live", label: "fixing" },
   Proposed: { tone: "Warn", label: "fix proposed" },
   GaveUp: { tone: "Bad", label: "gave up" },
+};
+const branchStatuses: Record<BranchCi, Standing> = {
+  Checking: { tone: "Idle", label: "checking…" },
+  NotFound: { tone: "Warn", label: "not found" },
+  Pending: { tone: "Live", label: "running" },
+  NoChecks: { tone: "Idle", label: "no checks" },
+  Passing: { tone: "Ok", label: "green" },
+  Failing: { tone: "Bad", label: "failing" },
 };
 const badgeTone: Record<Tone, string> = {
   Ok: "border-ok/35 bg-ok/10 text-ok",
@@ -269,30 +277,59 @@ function PullRow({
           {state.stage === "WaitingForAuthor" ? "Re-review" : "Send back"}
         </Button>
       )}
-      <span role="meter" aria-label="Tries" aria-valuemin={0} aria-valuemax={maxAttempts} aria-valuenow={state.attempts} title={`${state.attempts} of ${maxAttempts} tries used`} className="flex shrink-0 gap-0.5">
-        {Array.from({ length: maxAttempts }, (_, index) => <span key={index} className={cn("h-3 w-1 rounded-full", index < state.attempts ? "bg-primary" : "bg-surface-raised")} />)}
-      </span>
+      {state.attempts > 0 && (
+        <span
+          role="meter"
+          aria-label="Fix attempts"
+          aria-valuemin={0}
+          aria-valuemax={maxAttempts}
+          aria-valuenow={state.attempts}
+          title={`${state.attempts} of ${maxAttempts} fix attempts used`}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-border bg-surface-well px-1.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums"
+        >
+          <span>{state.attempts}/{maxAttempts}</span>
+          <span className="h-1 w-8 overflow-hidden rounded-full bg-surface-raised">
+            <span
+              className={cn("block h-full rounded-full", state.attempts >= maxAttempts ? "bg-destructive" : "bg-primary")}
+              style={{ width: `${Math.min(100, Math.round((state.attempts / maxAttempts) * 100))}%` }}
+            />
+          </span>
+        </span>
+      )}
       {!done && state.stage !== "NeedsPerson" && state.stage !== "WaitingForAuthor" && <Dot tone={checks[state.ci].tone} label={checks[state.ci].label} />}
     </Row>
   );
 }
 
-function Branch({ id, branch, sha, proposedPull, proposedStage, acting }: { id: string; branch: string; sha: string; proposedPull?: ProposedPull; proposedStage?: Stage; acting: Acting }) {
+function Branch({ id, branch, sha, status, proposedPull, proposedStage, acting }: { id: string; branch: string; sha: string; status?: BranchStatus; proposedPull?: ProposedPull; proposedStage?: Stage; acting: Acting }) {
   const { world } = useSloperator();
   const { state, can } = useWatch(world.ci(id, branch));
-  const { tone, label } = healths[state?.health ?? "Green"];
-  const shortSha = sha.slice(0, 7);
+  const activeHealth = state && state.watching && state.health !== "Green" ? healths[state.health] : undefined;
+  const polled = branchStatuses[status?.ci ?? "Checking"];
+  const { tone, label } = activeHealth ?? polled;
+  const isNotFound = !activeHealth && status?.ci === "NotFound";
+  const shortSha = (status?.sha || sha).slice(0, 7);
+  const runUrl = status?.url ?? "";
   const canRetryProposed = state?.health === "Proposed" && (proposedStage === "NeedsPerson" || proposedStage === "Closed" || proposedPull === undefined);
   return (
-    <li className="flex items-center gap-2 rounded-sm border border-border-strong bg-surface-well py-1 pr-1 pl-2.5 text-xs">
-      <Dot tone={state?.watching ? tone : "Idle"} label={`${branch} is ${state?.watching ? label : "not watched"}`} />
+    <li
+      title={isNotFound ? "Branch not found on GitHub — check spelling/case" : undefined}
+      className="flex items-center gap-2 rounded-sm border border-border-strong bg-surface-well py-1 pr-1 pl-2.5 text-xs"
+    >
+      <Dot tone={tone} label={`${branch} is ${label}`} />
       <span className="font-mono font-medium text-foreground">{branch}</span>
-      {state?.watching && <span className={cn("inline-flex items-center rounded-sm border px-1.5 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>}
+      <span className={cn("inline-flex items-center rounded-sm border px-1.5 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
       {state?.health === "Proposed" && proposedPull && (
         <Out href={proposedPull.url} className="font-mono text-xs text-primary hover:underline">#{proposedPull.number}</Out>
       )}
-      {shortSha !== "" && <span className="font-mono text-muted-foreground tabular-nums">{shortSha}</span>}
-      {state && state.attempts > 0 && <span className="font-mono text-muted-foreground tabular-nums">{state.attempts}/{maxCiAttempts}</span>}
+      {shortSha !== "" && (
+        runUrl !== ""
+          ? <Out href={runUrl} className="font-mono text-muted-foreground tabular-nums hover:text-primary hover:underline">{shortSha}</Out>
+          : <span className="font-mono text-muted-foreground tabular-nums">{shortSha}</span>
+      )}
+      {state && state.attempts > 0 && (
+        <span title={`${state.attempts} of ${maxCiAttempts} fix attempts used`} className="font-mono text-muted-foreground tabular-nums">{state.attempts}/{maxCiAttempts}</span>
+      )}
       {(state?.health === "GaveUp" || canRetryProposed) && can({ type: "retry" }) && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Maintainer.retryCi(id, branch))}>Retry</Button>}
       <Button variant="ghost" size="sm" disabled={acting.busy} aria-label={`Stop watching ${branch}`} onClick={() => void acting.act(Maintainer.unwatchBranch(id, branch))}>×</Button>
     </li>
@@ -529,14 +566,14 @@ function ProjectSettings({
           </div>
         </div>
       )}
-      {state.fixCi && (
+      {(state.fixCi || state.branches.length > 0) && (
         <div className="flex flex-col gap-2 border-t border-border px-4 py-3">
           <span className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Watched branches ({state.branches.length})</span>
           <ul aria-label="Watched branches" className="flex flex-wrap items-center gap-2">
             {state.branches.map((name) => {
               const proposedPull = entry.proposedPulls?.[name];
               const proposedStage = proposedPull ? pullStages.get(proposedPull.number) : undefined;
-              return <Branch key={name} id={id} branch={name} sha={entry.branchShas[name] ?? ""} proposedPull={proposedPull} proposedStage={proposedStage} acting={acting} />;
+              return <Branch key={name} id={id} branch={name} sha={entry.branchShas[name] ?? ""} status={entry.branchStatus[name]} proposedPull={proposedPull} proposedStage={proposedStage} acting={acting} />;
             })}
             <li>
               <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); void watch(); }}>

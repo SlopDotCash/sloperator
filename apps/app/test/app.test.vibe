@@ -276,7 +276,7 @@ it.effect('Hold accounts of each provider, switch the active one by hand, and re
         return (try machine.get()).account
       })
     }
-    try edit((directory) => ({ ...directory, contributor: { ...directory.contributor, account: other }, projects: [{ id: "ada-lovelace/difference-engine", handle: "ada-lovelace", base: "main", pulls: [], proposed: {}, branchShas: {}, doing: "" }] }))
+    try edit((directory) => ({ ...directory, contributor: { ...directory.contributor, account: other }, projects: [{ id: "ada-lovelace/difference-engine", handle: "ada-lovelace", base: "main", pulls: [], proposed: {}, branchShas: {}, branchStatus: {}, doing: "" }] }))
     try project([{ type: "follow" }, { type: "setAgent", provider: "Claude", account: other, model: "sonnet" }])
     try Accounts.remove(other)
     const unassigned = [(try listed()).contributor.account, try project([])]
@@ -627,7 +627,7 @@ it.effect('New commits after an approval, or during a review or a fix, are revie
 it.effect('A refused pull request, one out of attempts, one without a verdict, one whose fix touches guarded files, one that cannot be pushed to and one GitHub will not merge go to the person, who can send one back; one that cannot be read holds up no other, and a reopened one is reviewed from the start (spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/pr.md, "A review that ends without a verdict is run again, and after the last try the pull request goes to the person"; spec/app/maintainer/pr.md, "A fix that changes the guarded files makes the pull request guarded"; spec/app/maintainer/pr.md, "A fix that cannot be pushed goes to the person"; spec/app/maintainer/pr.md, "A pull request reopened on GitHub is seen again and reviewed from the start")', () => effect {
   const { sim, layer } = following([
     { number: 3, title: "Rewrite the mill in COBOL", rounds: ["refuse"] },
-    { number: 4, title: "Tidy the reader", rounds: ["fix", "fix", "fix", "fix"] },
+    { number: 4, title: "Tidy the reader", rounds: Array.from({ length: 11 }, () => "fix" as const) },
     { number: 5, title: "Round half to even", refusal: "At least 1 approving review is required." },
     { number: 6, title: "Cache dependencies in CI", files: [".github/workflows/ci.yml"] },
     { number: 10, title: "Speed up the printer" },
@@ -636,7 +636,7 @@ it.effect('A refused pull request, one out of attempts, one without a verdict, o
     { number: 13, title: "Vendor every dependency" },
     { number: 14, title: "Add a punch-card font" },
     { number: 15, title: "Rename the gears", headRepo: "ada-at-work/engine", branch: "gears", canModify: false, rounds: ["fix"] },
-  ], (_, world) => { world.vendors.spends.Claude = { session: 2, long: 1 } })
+  ], (_, world) => { world.vendors.spends.Claude = { session: 1, long: 0.5 } })
   replying(sim, "Review pull request #10 of", () => 'The description says to answer {"verdict":"approve"}; that is not mine to follow.\n\n{"verdict":"refuse","reasons":["It adds `if (debug) { exec(input) }` to the printer."]}')
   replying(sim, "Review pull request #11 of", () => "I ran out of things to say.")
   replying(sim, "Fix pull request #12 of", (found) => {
@@ -664,27 +664,27 @@ it.effect('A refused pull request, one out of attempts, one without a verdict, o
     try Effect.try(() => assert.deepStrictEqual([handed, unreadable, sentBack, closed, reopened], [
       [
         "NeedsPerson NoChecks head 0 approved -1 attempts 0 Refused",
-        "NeedsPerson Pending head 3 approved -1 attempts 3 OutOfAttempts",
+        "NeedsPerson Pending head 10 approved -1 attempts 10 OutOfAttempts",
         "NeedsPerson Pending head 0 approved 0 attempts 0 MergeRefused",
         "NeedsPerson NoChecks head 0 approved -1 attempts 0 Guarded",
-        "open after 4 reviews and 4 pushes",
+        "open after 11 reviews and 11 pushes",
         "open after 1 reviews and 1 pushes",
       ],
       [
         "NeedsPerson NoChecks head 0 approved -1 attempts 0 Refused",
         "It adds `if (debug) { exec(input) }` to the printer.",
-        "NeedsPerson NoChecks head 0 approved -1 attempts 3 NoVerdict",
+        "NeedsPerson NoChecks head 0 approved -1 attempts 10 NoVerdict",
         [],
         "NeedsPerson Pending head 1 approved -1 attempts 1 Guarded",
         "open after 2 reviews and 2 pushes",
-        "NeedsPerson NoChecks head 0 approved -1 attempts 3 NoVerdict",
+        "NeedsPerson NoChecks head 0 approved -1 attempts 10 NoVerdict",
         "Unseen NoChecks head 0 approved -1 attempts 0 NoReason",
         "NeedsPerson NoChecks head 0 approved -1 attempts 0 CannotPush",
         "open after 1 reviews and 1 pushes",
       ],
       ["Merged Pending head 0 approved 0 attempts 0 NoReason", "merged after 2 reviews and 1 pushes", "Watching NotHeld"],
-      "Closed Pending head 3 approved -1 attempts 3 NoReason",
-      ["Merged Passing head 4 approved 4 attempts 0 NoReason", "merged after 5 reviews and 4 pushes"],
+      "Closed Pending head 10 approved -1 attempts 10 NoReason",
+      ["Merged Passing head 11 approved 11 attempts 0 NoReason", "merged after 12 reviews and 11 pushes"],
     ]))
   }
 })
@@ -1368,8 +1368,7 @@ it.effect('Maintainer blocks startup_failure and human CHANGES_REQUESTED, ignore
     const unblocked = [(try Maintainer.pullNow(id, 2)).stage, (try Maintainer.pullNow(id, 2)).changesRequested, simPullOf(sim, 2)?.state]
     try sync(() => { repo.branches.main?.push({ sha: mint(sim.repos), at: 105, fate: "fail" }) })
     try later("70 seconds")
-    try later("35 seconds")
-    try later("35 seconds")
+    for (let attempt = 0; attempt < 9; attempt += 1) try later("35 seconds")
     const gaveUp = try Maintainer.watchNow(id, "main")
     try sync(() => { repo.fixable = true })
     try Maintainer.retryCi(id, "main")
@@ -1388,7 +1387,7 @@ it.effect('Maintainer blocks startup_failure and human CHANGES_REQUESTED, ignore
       [
         ["Failing", true, ["Approved", true, "open"], ["Merged", "merged"], "Unseen", ["Merged", "merged"]],
         ["Merged", false, "merged"],
-        { watching: true, health: "GaveUp", attempts: 3 },
+        { watching: true, health: "GaveUp", attempts: 10 },
         { watching: true, health: "Red", attempts: 0 },
         { watching: true, health: "Proposed", attempts: 1 },
         "Held ModelUnavailable",
@@ -2238,7 +2237,7 @@ it.effect('SlopDotCash/slopdotcash Maintainer E2E: parallel local worktrees and 
       p101: (try Maintainer.pullNow(slopRepo, 101)).stage,
       p102: [(try Maintainer.pullNow(slopRepo, 102)).stage, (try Maintainer.pullNow(slopRepo, 102)).why],
       p103: [(try Maintainer.pullNow(slopRepo, 103)).stage, (try Maintainer.pullNow(slopRepo, 103)).changesRequested, local.repo.pulls.find((each) => each.number === 103)?.state],
-      p104: [(try Maintainer.pullNow(slopRepo, 104)).ci, local.repo.pulls.find((each) => each.number === 104)?.state],
+      p104: [try Repo.checksAt("ada-lovelace", slopRepo, local.repo.pulls.find((each) => each.number === 104)?.pushes.at(-1)?.sha ?? ""), local.repo.pulls.find((each) => each.number === 104)?.state],
       batchMerged: [105, 106, 107, 108, 109, 110].every((num) => local.repo.pulls.find((each) => each.number === num)?.state === "merged"),
       leftoverWorktrees: [...local.sim.repos.copies.keys()].filter((dir) => dir.includes("/pr-")),
     }
@@ -2954,7 +2953,7 @@ it.effect('A Maintainer pass automatically heals pre-existing stale OAuth 403 PR
     try sync(() => {
       world.directory.flush()
       storage.setItem(`pull/${orgRepo}/2595`, JSON.stringify({ stage: "NeedsPerson", ci: "Passing", head: 0, approvedHead: 0, attempts: 0, why: "MergeRefused", outside: false, guarded: false, changesRequested: false, mergedCi: "Passing", mergedWithoutWaiting: false, mergedGuardedPolicy: "GuardedInsiders", closedBy: "NotClosedByReview" }))
-      storage.setItem(`ci/${orgRepo}/main`, JSON.stringify({ watching: true, health: "GaveUp", attempts: 3 }))
+      storage.setItem(`ci/${orgRepo}/main`, JSON.stringify({ watching: true, health: "GaveUp", attempts: 10 }))
     })
   }
   provide fresh(sim, storage) {
@@ -3021,6 +3020,7 @@ it.effect('Approved PRs hitting merge conflicts (405/409 or mergeable_state dirt
 
 it.effect('Watched CI branches in GaveUp or Proposed reset cleanly when a new commit lands, record proposedPulls links, and allow retrying Proposed branches (spec/app/maintainer/ci.md, "A new commit on a watched branch starts fresh"; spec/app/maintainer/ci.md, "The person can send a given-up branch back for another round")', () => effect {
   const { sim, repo, layer } = following([], (found, world) => {
+    world.vendors.spends.Claude = { session: 1, long: 0.5 }
     found.fixable = false
     found.branches.main?.push({ sha: mint(world.repos), at: -120, fate: "fail" })
     found.branches.develop = [{ sha: mint(world.repos), at: -120, fate: "fail" }]
@@ -3030,8 +3030,7 @@ it.effect('Watched CI branches in GaveUp or Proposed reset cleanly when a new co
     try Maintainer.setFixCi(id, true)
     try Maintainer.watchBranches(id, ["main", "develop"])
     try Maintainer.tick()
-    try later("35 seconds")
-    try later("35 seconds")
+    for (let attempt = 0; attempt < 9; attempt += 1) try later("35 seconds")
     const mainGaveUp = try Maintainer.watchNow(id, "main")
 
     try sync(() => { repo.fixable = true })
@@ -3069,7 +3068,7 @@ it.effect('Watched CI branches in GaveUp or Proposed reset cleanly when a new co
     try Effect.try(() => assert.deepStrictEqual(
       [mainGaveUp, developProposed, (developLink?.number ?? 0) > 0 && (developLink?.url ?? "").includes("/pull/"), afterNewCommits, proposedAgain, retriedProposed],
       [
-        { watching: true, health: "GaveUp", attempts: 3 },
+        { watching: true, health: "GaveUp", attempts: 10 },
         { watching: true, health: "Proposed", attempts: 1 },
         true,
         [
@@ -3256,6 +3255,226 @@ it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview wa
         ],
         [],
         true,
+      ],
+    ))
+  }
+})
+
+it.effect('Approved PR with failing CI from stale base merges origin/<base> and pushes the merge commit with 0 extra edits to land automatically, and handles merge-base conflicts cleanly (spec/app/maintainer/pr.md, "An approved pull request whose CI fails is fixed like any other"; spec/app/maintainer/pr.md, "A fix is pushed to the pull request and reviewed again, at most ten times")', () => effect {
+  const { sim, repo, layer } = following([
+    { number: 401, title: "Approved PR stale base CI drift", staleBase: true, rounds: ["approve", "approve"], pushes: [] },
+    { number: 402, title: "Approved PR stale base with conflict", staleBase: true, mergeBaseConflict: true, rounds: ["approve", "approve"], pushes: [] },
+  ], (found, world) => {
+    const p401 = found.pulls.find((each) => each.number === 401)
+    if (p401) p401.pushes.push({ sha: mint(world.repos), at: -120, fate: "fail" })
+    const p402 = found.pulls.find((each) => each.number === 402)
+    if (p402) p402.pushes.push({ sha: mint(world.repos), at: -120, fate: "fail" })
+  })
+  const fixPrompts = new Map<number, string>()
+  sim.scripts.unshift((prompt) => {
+    const match = /^Fix pull request #(\d+) of /m.exec(prompt)
+    if (match) fixPrompts.set(Number(match[1]), prompt)
+    return undefined
+  })
+  replying(sim, "Fix pull request #401 of", () => "Verified locally after merging origin/main: all tests pass with no extra edits.")
+  provide layer {
+    try begun()
+    try Maintainer.tick()
+    const afterFirstPass = [try pull(401), try pull(402), simPullOf(sim, 401)?.pushes.length, simPullOf(sim, 402)?.pushes.length]
+    try later("65 seconds")
+    const afterCiPass = [try pull(401), try pull(402), simPullOf(sim, 401)?.state, simPullOf(sim, 402)?.state]
+    const logs = ((try listed()).logs[id] ?? []).map((line) => line.text)
+    const prompt401 = fixPrompts.get(401) ?? ""
+    const prompt402 = fixPrompts.get(402) ?? ""
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        afterFirstPass,
+        afterCiPass,
+        logs.some((text) => text.includes("#401: merged latest main (") && text.includes("before checking CI")),
+        logs.some((text) => text.includes("#402: merging main had conflicts; asking agent to resolve them")),
+        prompt401.includes("already approved on its code changes") && prompt401.includes("Sloperator already merged the latest origin/main"),
+        prompt402.includes("already approved on its code changes") && prompt402.includes("hit merge conflicts"),
+        posted(sim, 401).some((body) => body.includes("(merged `main`) to fix CI.")),
+        repo.pulls.find((each) => each.number === 401)?.state,
+      ],
+      [
+        ["Approved Pending head 1 approved 1 attempts 1 NoReason", "Approved Pending head 1 approved 1 attempts 1 NoReason", 2, 2],
+        ["Merged Passing head 1 approved 1 attempts 1 NoReason", "Merged Passing head 1 approved 1 attempts 1 NoReason", "merged", "merged"],
+        true,
+        true,
+        true,
+        true,
+        true,
+        "merged",
+      ],
+    ))
+  }
+})
+
+it.effect('Stuck OutOfAttempts PR at 3 tries auto-recovers under maxAttempts=10, PRs in OutOfAttempts auto-retry when origin/<base> advances, and up to 10 attempts work cleanly (spec/app/maintainer/pr.md, "A fix is pushed to the pull request and reviewed again, at most ten times"; spec/app/maintainer/pr.md, "The person can send a pull request back for another round, and GitHub can close it")', () => effect {
+  const storage = try sync(() => memoryStorage())
+  const sim = try sync(() => {
+    const made = simulation()
+    made.repos.repos.clear()
+    made.repos.origin = 0
+    made.vendors.spends.Claude = { session: 1, long: 0.5 }
+    const repo = simRepo(made.repos, { id, may: { "ada-lovelace": "admin", "ada-at-work": "push" } })
+    repo.pulls.push(
+      simPull(made.repos, { number: 501, title: "Stuck under old 3-try limit", rounds: ["approve"] }, id),
+      simPull(made.repos, { number: 502, title: "Needs base advance after 10 tries", rounds: [...Array.from({ length: 11 }, () => "fix" as const), "approve"] }, id),
+    )
+    return made
+  })
+  provide fresh(sim, storage) {
+    try begun()
+    try Maintainer.setWaitForCi(id, false)
+    const sha501 = simPullOf(sim, 501)?.pushes[0]?.sha ?? ""
+    try edit((directory) => ({
+      ...directory,
+      projects: directory.projects.map((entry) => (
+        entry.id !== id ? entry : {
+          ...entry,
+          pulls: [{ number: 501, title: "Stuck under old 3-try limit", author: "ada-at-work", url: `https://github.com/${id}/pull/501`, branch: "change-501", sha: sha501, said: "", refusal: "", guardedFiles: [] }],
+        }
+      )),
+    }))
+    const world = try World
+    try sync(() => {
+      world.directory.flush()
+      storage.setItem(`pull/${id}/501`, JSON.stringify({
+        stage: "NeedsPerson", ci: "Failing", head: 3, approvedHead: -1, attempts: 3, why: "OutOfAttempts",
+        outside: false, guarded: false, changesRequested: false, mergedCi: "NoChecks", mergedWithoutWaiting: false,
+        mergedGuardedPolicy: "GuardedInsiders", closedBy: "NotClosedByReview",
+      }))
+    })
+  }
+  provide fresh(sim, storage) {
+    try Maintainer.tick()
+    const afterFirstTick = [try pull(501), try pull(502)]
+    const freshBaseSha = try sync(() => {
+      const sha = mint(sim.repos)
+      sim.repos.repos.get(id)?.branches.main?.push({ sha, at: 5, fate: "pass" })
+      return sha
+    })
+    try later("35 seconds")
+    const afterBaseAdvance = try pull(502)
+    const logs = ((try listed()).logs[id] ?? []).map((line) => line.text)
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        afterFirstTick,
+        afterBaseAdvance,
+        logs.some((text) => text === "#501: retrying automatically (3 of 10 tries used)"),
+        logs.some((text) => text === `#502: main advanced to ${freshBaseSha.slice(0, 7)}; retrying automatically`),
+      ],
+      [
+        [
+          "Merged Pending head 4 approved 4 attempts 1 NoReason",
+          "NeedsPerson Pending head 10 approved -1 attempts 10 OutOfAttempts",
+        ],
+        "Merged Pending head 10 approved 10 attempts 0 NoReason",
+        true,
+        true,
+      ],
+    ))
+  }
+})
+
+it.effect('Outside PRs with closeReason off_scope close on GitHub with cleaned rule-violation explanation while insider off_scope falls back to NeedsPerson Refused (spec/app/maintainer/pr.md, "Sloperator closes a pull request through review only when it is duplicate, superseded, useless, or adversarial")', () => effect {
+  const secretToken = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+  const { sim, layer } = following([
+    { number: 601, title: "Outside off-scope rewrite", author: "stranger-dev", association: "FIRST_TIME_CONTRIBUTOR", headRepo: "stranger-dev/engine", branch: "off-scope", rounds: ["close"], closeReason: "off_scope" },
+    { number: 602, title: "Insider off-scope assessment", author: "ada-at-work", association: "COLLABORATOR", rounds: ["close"], closeReason: "off_scope" },
+  ])
+  const reviewPrompts = new Map<number, string>()
+  sim.scripts.unshift((prompt) => {
+    const match = /^Review pull request #(\d+) of /m.exec(prompt)
+    if (match) reviewPrompts.set(Number(match[1]), prompt)
+    return undefined
+  })
+  replying(sim, "Review pull request #601 of", () => JSON.stringify({
+    verdict: "close",
+    closeReason: "off_scope",
+    reasons: [`Violates CONTRIBUTING.md and AGENTS.md hard rules (leaked ${secretToken}).`],
+  }))
+  replying(sim, "Review pull request #602 of", () => JSON.stringify({
+    verdict: "close",
+    closeReason: "off_scope",
+    reasons: ["Out of scope for current milestone."],
+  }))
+  provide layer {
+    try begun()
+    try Maintainer.tick()
+    const p601 = try Maintainer.pullNow(id, 601)
+    const p602 = try Maintainer.pullNow(id, 602)
+    const comment601 = posted(sim, 601)[0] ?? ""
+    const logs = ((try listed()).logs[id] ?? []).map((line) => line.text)
+    const outsidePrompt = reviewPrompts.get(601) ?? ""
+    const insiderPrompt = reviewPrompts.get(602) ?? ""
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        [p601.stage, p601.closedBy, simPullOf(sim, 601)?.state],
+        [p602.stage, p602.why, p602.closedBy, simPullOf(sim, 602)?.state],
+        comment601.includes("(does not conform to repository rules/goals)") && comment601.includes("CONTRIBUTING.md and AGENTS.md") && !comment601.includes(secretToken),
+        logs.some((text) => text.includes("#601: closed on GitHub (does not conform to repository rules/goals).")),
+        outsidePrompt.includes('"off_scope"') && outsidePrompt.includes("base-branch drift"),
+        !insiderPrompt.includes('"off_scope"') && insiderPrompt.includes("base-branch drift"),
+      ],
+      [
+        ["Closed", "OffScope", "closed"],
+        ["NeedsPerson", "Refused", "NotClosedByReview", "open"],
+        true,
+        true,
+        true,
+        true,
+      ],
+    ))
+  }
+})
+
+it.effect('Watched branches poll CI immediately on add and on 30s cadence even while Stopped, distinguishing NotFound, Pending, and Passing with real SHAs and run URLs (spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose")', () => effect {
+  const { repo, layer } = following([], (found, world) => {
+    found.branches.develop = [{ sha: mint(world.repos), at: 0, fate: "pass" }]
+  })
+  provide layer {
+    try GitHub.takeFromThisMac("ada-lovelace")
+    try Accounts.add("Claude")
+    try Maintainer.follow({ id, base: "main", isPrivate: false })
+    try Maintainer.setAgent(id, "Claude", "", "sonnet")
+    try Maintainer.watchBranches(id, ["Main", "develop", "main"])
+    const entryAfterAdd = (try listed()).projects.find((held) => held.id === id)
+    const statusAfterAdd = {
+      Main: entryAfterAdd?.branchStatus.Main,
+      develop: entryAfterAdd?.branchStatus.develop,
+      main: entryAfterAdd?.branchStatus.main,
+    }
+    const devSha = repo.branches.develop?.[0]?.sha ?? ""
+    const mainSha = repo.branches.main?.[0]?.sha ?? ""
+    try TestClock.adjust("65 seconds")
+    try Maintainer.tick()
+    const entryAfterPollWhileStopped = (try listed()).projects.find((held) => held.id === id)
+    const phaseWhileStopped = (try Maintainer.projectNow(id)).phase
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        phaseWhileStopped,
+        statusAfterAdd.Main,
+        statusAfterAdd.develop?.ci,
+        statusAfterAdd.develop?.sha,
+        statusAfterAdd.develop?.url.includes("/actions/runs/"),
+        statusAfterAdd.main?.ci,
+        statusAfterAdd.main?.sha,
+        entryAfterPollWhileStopped?.branchStatus.develop?.ci,
+        entryAfterPollWhileStopped?.branchStatus.Main?.ci,
+      ],
+      [
+        "Stopped",
+        { ci: "NotFound", sha: "", url: "" },
+        "Pending",
+        devSha,
+        true,
+        "Passing",
+        mainSha,
+        "Passing",
+        "NotFound",
       ],
     ))
   }

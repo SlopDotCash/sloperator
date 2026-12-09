@@ -80,6 +80,13 @@ export interface BranchRun {
   readonly sha: string
   readonly run: number
   readonly url: string
+  readonly notFound?: boolean
+}
+
+export interface BaseSync {
+  readonly merged: boolean
+  readonly conflicted: boolean
+  readonly sha: string
 }
 
 export interface Issue {
@@ -304,18 +311,43 @@ export effect function mergePinned(handle: string, repo: string, number: number,
   }
 }
 
+function combineCi(first: Ci, second: Ci): Ci {
+  if (first === "Failing" || second === "Failing") return "Failing"
+  if (first === "Pending" || second === "Pending") return "Pending"
+  if (first === "Passing" || second === "Passing") return "Passing"
+  return "NoChecks"
+}
+
+export effect function branchHead(handle: string, repo: string, branch: string) {
+  try validRepo(repo)
+  return github(handle, "GET", `/repos/${repo}/commits/${encodeURIComponent(branch)}`)
+    |> Effect.map(%, (found) => Option.getOrUndefined(Schema.decodeUnknownOption(CommitHead)(found))?.sha ?? "")
+    catch () => ""
+}
+
 export effect function branchRun(handle: string, repo: string, branch: string) {
   try validRepo(repo)
-  const branchHead = github(handle, "GET", `/repos/${repo}/commits/${encodeURIComponent(branch)}`) |> Effect.map(%, (found) => Option.getOrUndefined(Schema.decodeUnknownOption(CommitHead)(found))?.sha ?? "") catch () => ""
-  const runs = (try shaped(Runs, try github(handle, "GET", paging(`/repos/${repo}/actions/runs?branch=${encodeURIComponent(branch)}${branchHead !== "" ? `&head_sha=${encodeURIComponent(branchHead)}` : ""}`, 1)), "runs")).workflow_runs
-  const targetSha = branchHead !== "" ? branchHead : (runs[0]?.head_sha ?? "")
+  let notFound = false
+  const headShaValue = github(handle, "GET", `/repos/${repo}/commits/${encodeURIComponent(branch)}`)
+    |> Effect.map(%, (found) => Option.getOrUndefined(Schema.decodeUnknownOption(CommitHead)(found))?.sha ?? "")
+    catch effect (error) => {
+      if (error instanceof GitHubRefused && (error.status === 404 || error.status === 422)) {
+        notFound = true
+        return ""
+      }
+      throw error
+    }
+  if (notFound) return { ci: "NoChecks", sha: "", run: 0, url: "", notFound: true } satisfies BranchRun
+  const runs = (try shaped(Runs, try github(handle, "GET", paging(`/repos/${repo}/actions/runs?branch=${encodeURIComponent(branch)}${headShaValue !== "" ? `&head_sha=${encodeURIComponent(headShaValue)}` : ""}`, 1)), "runs")).workflow_runs
+  const targetSha = headShaValue !== "" ? headShaValue : (runs[0]?.head_sha ?? "")
   const head = targetSha === "" ? [] : runs.filter((run) => run.head_sha === targetSha)
   const latest = head[0]
-  if (!latest) return { ci: "NoChecks", sha: targetSha, run: 0, url: "" } satisfies BranchRun
   const broken = head.find((run) => broke.includes(run.conclusion ?? ""))
-  const ci: Ci = broken ? "Failing" : head.some((run) => run.status !== "completed") ? "Pending" : "Passing"
+  const workflowCi: Ci = !latest ? "NoChecks" : broken ? "Failing" : head.some((run) => run.status !== "completed" || run.conclusion === "action_required") ? "Pending" : "Passing"
+  const checkCi: Ci = targetSha === "" ? "NoChecks" : (checksAt(handle, repo, targetSha) catch () => "NoChecks" as Ci)
+  const ci = combineCi(workflowCi, checkCi)
   const shown = broken ?? latest
-  return { ci, sha: targetSha, run: shown.id, url: shown.html_url } satisfies BranchRun
+  return { ci, sha: targetSha, run: shown?.id ?? 0, url: shown?.html_url ?? "", notFound: false } satisfies BranchRun
 }
 
 export effect function failedRunForSha(handle: string, repo: string, sha: string) {
@@ -654,6 +686,20 @@ export effect function checkOutCommit(handle: string, dir: string, sha: string, 
 
 export effect function headSha(handle: string, dir: string) {
   return try git(handle, dir, ["rev-parse", "HEAD"], diffSeconds)
+}
+
+export effect function syncBase(handle: string, dir: string, baseBranch: string) {
+  const ref = `origin/${baseBranch}`
+  const sha = try git(handle, dir, ["rev-parse", "HEAD"], diffSeconds)
+  const ancestor = try spawned(handle, dir, ["merge-base", "--is-ancestor", ref, "HEAD"], diffSeconds)
+  if (ancestor.code !== 1) return { merged: false, conflicted: false, sha } satisfies BaseSync
+  const merged = try spawned(handle, dir, ["merge", "--no-edit", ref], gitSeconds)
+  if (merged.code === 0) {
+    const after = try git(handle, dir, ["rev-parse", "HEAD"], diffSeconds)
+    return { merged: after !== sha, conflicted: false, sha: after } satisfies BaseSync
+  }
+  try ignore(spawned(handle, dir, ["merge", "--abort"], diffSeconds))
+  return { merged: false, conflicted: true, sha } satisfies BaseSync
 }
 
 export effect function changedFilesBetween(handle: string, dir: string, fromSha: string, toSha: string) {

@@ -11,6 +11,7 @@ export interface SimCommit {
   sha: string;
   at: number;
   fate: Fate;
+  parents?: string[];
 }
 
 export interface SimReview {
@@ -44,6 +45,8 @@ export interface SimPull {
   mergeable?: boolean | null;
   mergeableState?: string;
   closeReason?: string;
+  staleBase?: boolean;
+  mergeBaseConflict?: boolean;
   state: "open" | "merged" | "closed";
 }
 
@@ -96,6 +99,7 @@ export interface SimCopy {
   head: string;
   branch: string;
   dirty: boolean;
+  merging?: boolean;
   changedFiles?: string[];
   reached: string[];
   lineage: string[];
@@ -172,7 +176,7 @@ export function simRepos(): SimRepos {
     simPull(state, { number: 42, title: "Add a Bernoulli number example", author: "charles-b", association: "CONTRIBUTOR", headRepo: stranger, branch: "bernoulli", arrives: 20, rounds: ["fix", "approve"], files: ["examples/bernoulli.ts"] }, engine.id),
     simPull(state, { number: 43, title: "Cache dependencies in CI", arrives: 45, files: [".github/workflows/ci.yml"] }, engine.id),
     simPull(state, { number: 44, title: "Rewrite the mill in COBOL", author: "mary-s", association: "FIRST_TIME_CONTRIBUTOR", headRepo: "mary-s/difference-engine", branch: "cobol", arrives: 90, rounds: ["refuse"], files: ["src/mill.cbl"] }, engine.id),
-    simPull(state, { number: 45, title: "Tidy the punch-card reader", arrives: 180, rounds: ["fix", "fix", "fix", "fix"], files: ["src/reader.ts"] }, engine.id),
+    simPull(state, { number: 45, title: "Tidy the punch-card reader", arrives: 180, rounds: Array.from({ length: 11 }, () => "fix" as const), files: ["src/reader.ts"] }, engine.id),
     simPull(state, { number: 46, title: "Round half to even in the printer", arrives: 420, files: ["src/printer.ts"], refusal: "At least 1 approving review is required by reviewers with write access." }, engine.id),
   );
   const moving = simPull(state, { number: 47, title: "Name the columns", arrives: 600, files: ["src/columns.ts"] }, engine.id);
@@ -504,6 +508,37 @@ function pullForSha(repo: SimRepo, sha: string): SimPull | undefined {
   return repo.pulls.find((pull) => pull.pushes.some((commit) => commit.sha === sha));
 }
 
+function gitMergeBase(copy: SimCopy, repo: SimRepo, rest: readonly string[], now: number) {
+  if (rest[0] !== "--is-ancestor") return fatal(`unsupported merge-base args ${rest.join(" ")}`);
+  const ancestorRef = rest[1] ?? "";
+  const descendantRef = rest[2] ?? "HEAD";
+  const ancestor = resolvedStart(copy, repo, ancestorRef, now);
+  if (!ancestor) return fatal(`Not a valid object name ${ancestorRef}`);
+  const descendantLineage = descendantRef === "HEAD" ? copy.lineage : (resolvedStart(copy, repo, descendantRef, now)?.lineage ?? []);
+  return ran("", descendantLineage.includes(ancestor.head) ? 0 : 1);
+}
+
+function gitMerge(state: SimRepos, copy: SimCopy, repo: SimRepo, rest: readonly string[], now: number) {
+  if (rest.includes("--abort")) {
+    copy.merging = false;
+    return ran();
+  }
+  const ref = rest.filter((word) => !word.startsWith("-"))[0] ?? "";
+  const target = resolvedStart(copy, repo, ref, now);
+  if (!target) return fatal(`merge: ${ref} - not something we can merge`);
+  if (copy.lineage.includes(target.head)) return ran("Already up to date.\n");
+  if (pullForSha(repo, copy.head)?.mergeBaseConflict) {
+    copy.merging = true;
+    return ran("CONFLICT (content): Merge conflict in src/mill.ts\nAutomatic merge failed; fix conflicts and then commit the result.\n", 1);
+  }
+  const sha = mint(state);
+  copy.head = sha;
+  copy.lineage = [...new Set([...copy.lineage, ...target.lineage, sha])];
+  if (copy.branch !== "") copy.branches[copy.branch] = { head: copy.head, lineage: [...copy.lineage] };
+  copy.dirty = false;
+  return ran("Merge made by the 'ort' strategy.\n");
+}
+
 export function git(github: SimGitHub, state: SimRepos): Part {
   return {
     run: (command, at) => {
@@ -565,9 +600,18 @@ export function git(github: SimGitHub, state: SimRepos): Part {
           let found: SimCommit | undefined;
           let reached: string[] = [];
           if (askedPull) {
-            const commits = arrived(repo, now).find((pull) => String(pull.number) === askedPull[1])?.pushes ?? [];
+            const matchedPull = arrived(repo, now).find((pull) => String(pull.number) === askedPull[1]);
+            const commits = matchedPull?.pushes ?? [];
             found = latest(commits, now);
-            if (found) reached = upTo(commits, found.sha, now);
+            if (found && matchedPull) {
+              const baseReached = matchedPull.staleBase
+                ? []
+                : (repo.branches[matchedPull.base] ?? []).filter((commit) => commit.at <= matchedPull.arrives).map((commit) => commit.sha);
+              const pullCommits = commits.filter((commit) => commit.at <= now);
+              const idx = pullCommits.findIndex((commit) => commit.sha === found?.sha);
+              const inherited = pullCommits.slice(0, idx + 1).flatMap((commit) => [...(commit.parents ?? []), commit.sha]);
+              reached = [...new Set([...baseReached, ...inherited])];
+            }
           } else if (askedBranch) {
             const commits = repo.branches[askedBranch[1] ?? ""] ?? [];
             found = latest(commits, now);
@@ -691,6 +735,10 @@ export function git(github: SimGitHub, state: SimRepos): Part {
           if (copy.branch !== "") copy.branches[copy.branch] = { head: copy.head, lineage: [...copy.lineage] };
           copy.dirty = false;
           return ran();
+        case "merge-base":
+          return gitMergeBase(copy, repo, rest, now);
+        case "merge":
+          return gitMerge(state, copy, repo, rest, now);
         case "push": {
           const to = named(rest[0] ?? "");
           const refspec = rest[1] ?? "";
@@ -715,7 +763,7 @@ export function git(github: SimGitHub, state: SimRepos): Part {
           if (!(mayPush(target) || (pull?.held.canModify && mayPush(pull.home)))) return fatal(`unable to access 'https://github.com/${to}.git/': The requested URL returned error: 403`);
           const there = latest(pull ? pull.held.pushes : target?.branches[branch] ?? [], now);
           if (there && !forced && !source.lineage.includes(there.sha)) return ran("", 1, ` ! [rejected]        ${src} -> ${branch} (non-fast-forward)\nerror: failed to push some refs to 'https://github.com/${to}.git'`);
-          const pushed: SimCommit = { sha: source.head, at: now, fate: "pass" };
+          const pushed: SimCommit = { sha: source.head, at: now, fate: pull && !pull.held.fixable ? (there?.fate ?? "fail") : "pass", parents: [...source.lineage] };
           if (pull) pull.held.pushes = [...pull.held.pushes, pushed].sort((first, second) => first.at - second.at);
           if (target) (target.branches[branch] ??= []).push(pushed);
           return ran();
