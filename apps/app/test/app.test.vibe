@@ -7,6 +7,7 @@ import { Machine as ItemMachine } from "../gen/app__contributor__item.effect.vib
 import { Machine as GitHubMachine } from "../gen/app__github.effect.vibe"
 import { Machine as ProjectMachine } from "../gen/app__maintainer.effect.vibe"
 import { Machine as WatchMachine } from "../gen/app__maintainer__ci.effect.vibe"
+import { Machine as PrMachine } from "../gen/app__maintainer__pr.effect.vibe"
 import { Machine as IssueMachine } from "../gen/app__maintainer__issue.effect.vibe"
 import { Machine as SlopMachine } from "../gen/app__slop.effect.vibe"
 import { Machine as TraceMachine } from "../gen/app__traces.effect.vibe"
@@ -30,6 +31,7 @@ import { memoryStorage } from "../src/sim/storage.ts"
 import { drain, revoke, seatsLeft } from "../src/sim/vendors.ts"
 import * as Slop from "../src/slop.vibe"
 import * as Traces from "../src/traces.vibe"
+import { createIncrementalStore } from "../src/ui/here.ts"
 import { type Directory, type Provider, worldOver } from "../src/world.ts"
 
 const id = "ada-lovelace/engine"
@@ -554,7 +556,7 @@ effect function said(number: number) {
   return (try listed()).projects.find((entry) => entry.id === id)?.pulls.find((held) => held.number === number)?.said ?? ""
 }
 
-it.effect('A followed project reviews a pull request, fixes it once, approves it, waits for CI and merges the approved commits (spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge")', () => effect {
+it.effect('A followed project reviews a pull request, fixes it once, approves it, waits for CI and merges the approved commits, and the stages its window lists follow along (spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/index.md, "Story: See that it is running"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge")', () => effect {
   const { sim, repo, layer } = following([{ number: 1, title: "Carry the one", rounds: ["fix", "approve"] }])
   const trees: string[] = []
   sim.scripts.unshift((prompt, cwd) => {
@@ -565,10 +567,21 @@ it.effect('A followed project reviews a pull request, fixes it once, approves it
   })
   provide layer {
     const { offered } = try begun()
+    const world = try World
+    const listedStages = try sync(() => createIncrementalStore<number, string>())
+    const unlisten = try sync(() => listedStages.subscribe(() => undefined, () => {
+      listedStages.sync(id, [{ id: "1", key: 1 }], () => undefined, (number, onValue) => world.pull(id, number).runFork(
+        Effect.gen(function* () {
+          const machine = yield* PrMachine
+          yield* Stream.runForEach(machine.changes, (state) => Effect.sync(() => { onValue(state.stage) }))
+        }),
+      ))
+    }))
     try Maintainer.tick()
-    const waiting = [try pull(1), fate(sim, 1), try running()]
+    const waiting = [try pull(1), fate(sim, 1), try running(), try sync(() => listedStages.snapshot(id).get(1))]
     try later("61 seconds")
-    const done = [try pull(1), fate(sim, 1), try running()]
+    const done = [try pull(1), fate(sim, 1), try running(), try sync(() => listedStages.snapshot(id).get(1))]
+    try sync(unlisten)
     const said = sim.repos.said.length
     const landed = repo.branches.main?.length
     try Maintainer.unfollow(id)
@@ -576,8 +589,8 @@ it.effect('A followed project reviews a pull request, fixes it once, approves it
     const unfollowed = [directory.projects.map((entry) => entry.id), directory.logs[id] ?? "no log", try pull(1)]
     try Effect.try(() => assert.deepStrictEqual([offered, waiting, done, said, landed, trees, unfollowed], [
       [id],
-      ["Approved Pending head 1 approved 1 attempts 1 NoReason", "open after 2 reviews and 2 pushes", "Watching NotHeld"],
-      ["Merged Passing head 1 approved 1 attempts 1 NoReason", "merged after 2 reviews and 2 pushes", "Watching NotHeld"],
+      ["Approved Pending head 1 approved 1 attempts 1 NoReason", "open after 2 reviews and 2 pushes", "Watching NotHeld", "Approved"],
+      ["Merged Passing head 1 approved 1 attempts 1 NoReason", "merged after 2 reviews and 2 pushes", "Watching NotHeld", "Merged"],
       3,
       2,
       ["review in default branch", "fix in pull request", "review in default branch"],
