@@ -93,7 +93,9 @@ guarded and the project's guarded-file policy withholds it (`GuardedNone`
 blocks every guarded pull request; `GuardedInsiders` allows insiders and
 blocks outside contributors; `GuardedAll` allows all guarded pull requests):
 then it goes to the person instead. A request for a fix posts the cleaned
-review reasons on GitHub and follows the project's handling mode: under
+review reasons on GitHub, once for each commit and verdict, so a commit that
+is reviewed again after a fix that could not be made is not reviewed on
+GitHub again; it follows the project's handling mode: under
 `LeaveReview`, or whenever guarded-file policy or code-execution confinement
 prevents Sloperator from fixing the pull request itself, it enters
 `WaitingForAuthor` until the author pushes updates; under `FixAndMerge` when

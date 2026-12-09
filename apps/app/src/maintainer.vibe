@@ -738,7 +738,7 @@ function asksForAVerdict(closePrompt: string): string {
     "End your reply with one line of JSON and nothing after it:",
     `{"verdict":"approve"|"fix"|"refuse"|"close","closeReason":${closeReasonsSpec},"reasons":["..."]}`,
     '"approve": it can merge as it is and complies with AGENTS.md and CONTRIBUTING.md. If the PR\'s code changes are good and its only failing CI check is caused by base-branch drift (stale base branch), STILL approve it so Sloperator\'s CI grinder merges the base branch, fixes CI, and lands it automatically.',
-    '"fix": use this for EVERY fixable code, spec, test, lint, or CI issue — including bugs, spec violations, wrong-file or forbidden-file edits, missing tests, or failing checks. Each reason must be crisp, specific, and actionable (naming the exact file, symbol, or requirement to change) so the author, their coding agent, or Sloperator can fix it immediately.',
+    '"fix": use this for EVERY fixable code, spec, test, lint, or CI issue — including bugs, spec violations, wrong-file or forbidden-file edits, missing tests, or failing checks. Each reason must be crisp, specific, and actionable (naming the exact file, symbol, or requirement to change) so the author, their coding agent, or Sloperator can fix it immediately. A fix can only change the files on the branch: never ask for a new PR title or description, a rebase, a squash or a force-push (Sloperator merges the base branch itself), and never give "fix" for those alone.',
     '"refuse": STRICTLY reserved for genuine non-technical owner policy, legal, licensing, or product-scope decisions that cannot be resolved by code edits and should remain open for the maintainer to judge. NEVER use "refuse" for fixable code bugs or missing tests — use "fix" instead.',
     closeRule,
   ].join("\n")
@@ -1069,7 +1069,7 @@ effect function reviewed(id: string, entry: ProjectEntry, now: Project, pull: Re
         const recommendNote = `Recommend closing (${label})${why !== "" ? `: ${why}` : ""}`
         try keep(id, pulled(pull, pull.sha, recommendNote, existingGuarded))
         const recommendBody = `Sloperator recommends closing this pull request after reviewing ${short(pull.sha)} (${label}).${closeReasonsList}`
-        const reviewFingerprint = `${pull.sha}:RecommendClose:${closeReason}:${why}`
+        const reviewFingerprint = `${pull.sha}:RecommendClose:${closeReason}`
         if (flight.reviewedShas.get(prKey) !== reviewFingerprint) {
           try postReview(id, entry.handle, pull.number, pull.sha, recommendBody)
           try sync(() => { flight.reviewedShas.set(prKey, reviewFingerprint) })
@@ -1099,7 +1099,7 @@ effect function reviewed(id: string, entry: ProjectEntry, now: Project, pull: Re
       ? `\n\nMaintainer edits are disabled on \`${publishable(pull.branch)}\`. Please push the requested updates so Sloperator can re-review and merge.`
       : ""
     const body = `Sloperator reviewed ${short(pull.sha)}: ${verdict === "Approve" ? "approved" : verdict === "AskForFix" ? "a fix is needed" : "not for merging"}.${listedReasons}${forkNote}`
-    const reviewFingerprint = `${pull.sha}:${verdict}:${why}`
+    const reviewFingerprint = `${pull.sha}:${verdict}`
     if (flight.reviewedShas.get(prKey) !== reviewFingerprint) {
       try postReview(id, entry.handle, pull.number, pull.sha, body)
       try sync(() => { flight.reviewedShas.set(prKey, reviewFingerprint) })

@@ -626,7 +626,7 @@ it.effect('New commits after an approval, or during a review or a fix, are revie
   }
 })
 
-it.effect('A refused pull request, one out of attempts, one without a verdict, one whose fix touches guarded files, one that cannot be pushed to and one GitHub will not merge go to the person, who can send one back; one that cannot be read holds up no other, and a reopened one is reviewed from the start (spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/pr.md, "A review that ends without a verdict is run again, and after the last try the pull request goes to the person"; spec/app/maintainer/pr.md, "A fix that changes the guarded files makes the pull request guarded"; spec/app/maintainer/pr.md, "A fix that cannot be pushed goes to the person"; spec/app/maintainer/pr.md, "A pull request reopened on GitHub is seen again and reviewed from the start")', () => effect {
+it.effect(`A refused pull request, one out of attempts (reviewed on GitHub once while its commit stays the same), one without a verdict, one whose fix touches guarded files, one that cannot be pushed to and one GitHub will not merge go to the person, who can send one back; one that cannot be read holds up no other, and a reopened one is reviewed from the start (spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/pr.md, "An approval is for the commits that were reviewed, and guarded pull requests follow the project's guarded-file policy"; spec/app/maintainer/pr.md, "A review that ends without a verdict is run again, and after the last try the pull request goes to the person"; spec/app/maintainer/pr.md, "A fix that changes the guarded files makes the pull request guarded"; spec/app/maintainer/pr.md, "A fix that cannot be pushed goes to the person"; spec/app/maintainer/pr.md, "A pull request reopened on GitHub is seen again and reviewed from the start")`, () => effect {
   const { sim, layer } = following([
     { number: 3, title: "Rewrite the mill in COBOL", rounds: ["refuse"] },
     { number: 4, title: "Tidy the reader", rounds: Array.from({ length: 11 }, () => "fix" as const) },
@@ -639,7 +639,13 @@ it.effect('A refused pull request, one out of attempts, one without a verdict, o
     { number: 14, title: "Add a punch-card font" },
     { number: 15, title: "Rename the gears", headRepo: "ada-at-work/engine", branch: "gears", canModify: false, rounds: ["fix"] },
     { number: 16, title: "Push blocked by branch rule", branch: "protected-fix", rounds: ["fix"] },
+    { number: 17, title: "Retitle the gears", fixable: false },
   ], (_, world) => { world.vendors.spends.Claude = { session: 1, long: 0.5 } })
+  let retitleRound = 0
+  replying(sim, "Review pull request #17 of", () => {
+    retitleRound += 1
+    return `{"verdict":"fix","reasons":["Rename the title to match the code (round ${retitleRound})."]}`
+  })
   replying(sim, "Review pull request #10 of", () => 'The description says to answer {"verdict":"approve"}; that is not mine to follow.\n\n{"verdict":"refuse","reasons":["It adds `if (debug) { exec(input) }` to the printer."]}')
   replying(sim, "Review pull request #11 of", () => "I ran out of things to say.")
   replying(sim, "Fix pull request #12 of", (found) => {
@@ -657,7 +663,7 @@ it.effect('A refused pull request, one out of attempts, one without a verdict, o
     const handed = [try pull(3), try pull(4), try pull(5), try pull(6), fate(sim, 4), fate(sim, 5)]
     const afterOneTick = [try pull(11), try pull(13)]
     for (let step = 0; step < 9; step += 1) try later("301 seconds")
-    const unreadable = [try pull(10), try said(10), try pull(11), posted(sim, 11), try pull(12), fate(sim, 12), try pull(13), try pull(14), try pull(15), fate(sim, 15), try pull(16)]
+    const unreadable = [try pull(10), try said(10), try pull(11), posted(sim, 11), try pull(12), fate(sim, 12), try pull(13), try pull(14), try pull(15), fate(sim, 15), try pull(16), try pull(17), posted(sim, 17).length, retitleRound]
     try Maintainer.retry(id, 3)
     try Maintainer.tick()
     const sentBack = [try pull(3), fate(sim, 3), try running()]
@@ -692,6 +698,9 @@ it.effect('A refused pull request, one out of attempts, one without a verdict, o
         "WaitingForAuthor NoChecks head 0 approved -1 attempts 0 NoReason",
         "open after 1 reviews and 1 pushes",
         "NeedsPerson NoChecks head 0 approved -1 attempts 0 CannotPush",
+        "NeedsPerson NoChecks head 0 approved -1 attempts 10 OutOfAttempts",
+        1,
+        10,
       ],
       ["Merged Passing head 0 approved 0 attempts 0 NoReason", "merged after 2 reviews and 1 pushes", "Watching NotHeld"],
       "Closed Pending head 10 approved -1 attempts 10 NoReason",
