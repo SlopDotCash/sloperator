@@ -10,7 +10,7 @@ import { costCents } from "../../gen/app__boat__box.ts";
 import { useMachine as useBox } from "../../gen/app__boat__box.react.ts";
 import { useMachine as useGitHub } from "../../gen/app__github.react.ts";
 import { useMachine as useProject } from "../../gen/app__maintainer.react.ts";
-import { type GuardedPolicy, type Project, type Shown, maxParallel, minParallel, shown } from "../../gen/app__maintainer.ts";
+import { type GuardedPolicy, type HandlingMode, type Project, type Shown, maxParallel, minParallel, shown } from "../../gen/app__maintainer.ts";
 import { useMachine as useWatch } from "../../gen/app__maintainer__ci.react.ts";
 import { type Health, maxAttempts as maxCiAttempts } from "../../gen/app__maintainer__ci.ts";
 import { Machine as PrMachine } from "../../gen/app__maintainer__pr.effect.vibe";
@@ -41,6 +41,7 @@ const stages: Record<Stage, Standing> = {
   Found: { tone: "Idle", label: "Found" },
   Reviewing: { tone: "Live", label: "Reviewing" },
   Fixing: { tone: "Live", label: "Fixing" },
+  WaitingForAuthor: { tone: "Info", label: "Waiting for author" },
   Approved: { tone: "Ok", label: "Approved" },
   Merging: { tone: "Live", label: "Merging" },
   Merged: { tone: "Ok", label: "Merged" },
@@ -81,6 +82,15 @@ const guardedPolicyLabels: Record<GuardedPolicy, string> = {
   GuardedNone: "Ask me (none)",
   GuardedInsiders: "Auto-fix & merge insiders",
   GuardedAll: "Auto-fix & merge all",
+};
+const handlingModes: readonly HandlingMode[] = ["FixAndMerge", "LeaveReview"];
+const handlingModeLabels: Record<HandlingMode, string> = {
+  FixAndMerge: "Fix & merge automatically",
+  LeaveReview: "Leave review for author, then merge",
+};
+const handlingModeShort: Record<HandlingMode, string> = {
+  FixAndMerge: "fix & merge",
+  LeaveReview: "leave review",
 };
 
 function handedWhy(state: Pr, project: Project, boxed: boolean): string {
@@ -224,7 +234,7 @@ function PullRow({
     ? (pull.refusal || (state.why === "MergeRefused" ? pull.said : ""))
     : "";
   const oauthRefusal = /OAuth|oauth_application_policy/i.test(refusalWhy);
-  const reviewNote = state.stage === "NeedsPerson" && refusalWhy === "" ? pull.said : "";
+  const reviewNote = (state.stage === "NeedsPerson" || state.stage === "WaitingForAuthor") && refusalWhy === "" ? pull.said : "";
   const meta = [pull.author, state.outside ? "outside" : "", guardedTag, handedWhy(state, project, boxed), reviewNote].filter((part) => part !== "").join(" · ");
   return (
     <Row className={cn("shrink-0 px-4 py-3.5 transition-colors duration-fast ease-standard hover:bg-surface-raised/40", done && "opacity-60")}>
@@ -249,11 +259,20 @@ function PullRow({
           </div>
         )}
       </div>
-      {can({ type: "retry" }) && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Maintainer.retry(id, pull.number))}>Send back</Button>}
+      {can({ type: "retry" }) && (
+        <Button
+          variant={state.stage === "WaitingForAuthor" ? "ghost" : "outline"}
+          size="sm"
+          disabled={acting.busy}
+          onClick={() => void acting.act(Maintainer.retry(id, pull.number))}
+        >
+          {state.stage === "WaitingForAuthor" ? "Re-review" : "Send back"}
+        </Button>
+      )}
       <span role="meter" aria-label="Tries" aria-valuemin={0} aria-valuemax={maxAttempts} aria-valuenow={state.attempts} title={`${state.attempts} of ${maxAttempts} tries used`} className="flex shrink-0 gap-0.5">
         {Array.from({ length: maxAttempts }, (_, index) => <span key={index} className={cn("h-3 w-1 rounded-full", index < state.attempts ? "bg-primary" : "bg-surface-raised")} />)}
       </span>
-      {!done && state.stage !== "NeedsPerson" && <Dot tone={checks[state.ci].tone} label={checks[state.ci].label} />}
+      {!done && state.stage !== "NeedsPerson" && state.stage !== "WaitingForAuthor" && <Dot tone={checks[state.ci].tone} label={checks[state.ci].label} />}
     </Row>
   );
 }
@@ -412,11 +431,13 @@ function ProjectSettings({
   const [settingsToggled, setSettingsToggled] = useState<boolean>();
   const parallelId = useId();
   const guardedPolicyId = useId();
+  const handlingModeId = useId();
   const { id } = entry;
   const settingsOpen = settingsToggled ?? (state.phase === "Stopped" || state.model === "");
   const settingsSummary = [
     providerNames[state.provider],
     state.model || "no model",
+    handlingModeShort[state.handlingMode],
     state.waitForCi ? "wait for CI" : "no CI wait",
     `${state.parallel} ${state.parallel === 1 ? "job" : "jobs"}`,
   ].join(" · ");
@@ -455,6 +476,23 @@ function ProjectSettings({
             <Toggle label="Run in a container" on={state.inBox} offered={can({ type: "setInBox", on: !state.inBox }) && (boatOffered || state.inBox)} busy={acting.busy} set={(on) => void acting.act(Maintainer.setInBox(id, on))} />
             <Toggle label="Watch CI and fix" on={state.fixCi} offered={can({ type: "setFixCi", on: !state.fixCi })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setFixCi(id, on))} />
             <Toggle label="Allow outside code on this Mac" on={state.runsOutsideCode} offered={can({ type: "setRunsOutsideCode", on: !state.runsOutsideCode })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setRunsOutsideCode(id, on))} />
+            <div className="flex flex-wrap items-center gap-2.5 sm:col-span-2">
+              <Label htmlFor={handlingModeId} className="text-sm">When a PR needs fixes</Label>
+              <Select
+                id={handlingModeId}
+                className="h-8 w-64 text-xs"
+                value={state.handlingMode}
+                disabled={acting.busy}
+                onChange={(event) => {
+                  const next = handlingModes.find((mode) => mode === event.target.value);
+                  if (next) void acting.act(Maintainer.setHandlingMode(id, next));
+                }}
+              >
+                {handlingModes.map((mode) => (
+                  <option key={mode} value={mode}>{handlingModeLabels[mode]}</option>
+                ))}
+              </Select>
+            </div>
             <div className="flex flex-wrap items-center gap-2.5 sm:col-span-2">
               <Label htmlFor={guardedPolicyId} className="text-sm">Guarded files</Label>
               <Select

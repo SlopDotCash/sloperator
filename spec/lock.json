@@ -457,44 +457,49 @@
         "d85aaa735206"
       ],
       "Story: Follow a repository I maintain / A project is its settings and what its loop is doing": [
-        "81c4c50e7fa5",
-        "53b32a26c248",
+        "8af2a669994b",
+        "5d68ccf5f2e0",
         "d08073b5fd58"
       ],
       "Story: Follow a repository I maintain / The person chooses the subscription and the model for each project": [
         "635412b2d58b",
         "84a037f430fd",
-        "9b3374207a49"
+        "af3bef6b72c5"
       ],
       "Story: Follow a repository I maintain / The person's own instructions for the project are added after the repository's": [
         "e3b0c44298fc",
         "1001092d2289",
-        "9b3374207a49"
+        "af3bef6b72c5"
       ],
       "Story: Follow a repository I maintain / The person chooses whether a merge waits for CI, and whether work runs in a container": [
         "3a401711d2fd",
         "b2f854530958",
-        "9b3374207a49"
+        "af3bef6b72c5"
       ],
       "Story: Follow a repository I maintain / The person chooses whether pull requests that touch guarded files may be auto-fixed and merged": [
         "25614b7376f0",
         "f1215b332c01",
-        "9b3374207a49"
+        "af3bef6b72c5"
+      ],
+      "Story: Follow a repository I maintain / The person chooses whether Sloperator fixes pull requests itself or leaves a review for the author": [
+        "2947e2e936f9",
+        "325503732a8b",
+        "af3bef6b72c5"
       ],
       "Story: Follow a repository I maintain / The person chooses whether CI is watched and fixed, and on which branches": [
         "70dc79fb418a",
         "d087e153960a",
-        "9b3374207a49"
+        "af3bef6b72c5"
       ],
       "Story: Follow a repository I maintain / The person chooses how many pull-request and CI jobs run in parallel": [
         "86cbe07bce4d",
         "193bec7c6a6e",
-        "9b3374207a49"
+        "af3bef6b72c5"
       ],
       "Story: Follow a repository I maintain / Unfollowing stops the project and forgets nothing on GitHub": [
         "cb47522b4935",
         "1e4749bffb28",
-        "9b3374207a49"
+        "af3bef6b72c5"
       ],
       "## Story: See that it is running": [
         "624c0e9f4700"
@@ -502,27 +507,27 @@
       "Story: See that it is running / A project runs only once it is followed and has a model, and the person can stop it": [
         "e3b0c44298fc",
         "3f323576940b",
-        "9b3374207a49"
+        "af3bef6b72c5"
       ],
       "Story: See that it is running / It watches until there is something to do, works on up to its parallel limit at once, then watches again": [
         "e3b0c44298fc",
         "fadd5d3c4f36",
-        "9b3374207a49"
+        "af3bef6b72c5"
       ],
       "Story: See that it is running / When it cannot work it is held, and says why": [
         "ab91de0deb49",
         "7e348dc7d22d",
-        "9b3374207a49"
+        "af3bef6b72c5"
       ],
       "Story: See that it is running / The loop marks each pass, and a project whose loop went quiet is shown as stalled, never as running": [
         "7067d5306f40",
         "5e19d1d49c39",
-        "945bdd7230bf"
+        "d9a7679f0b16"
       ],
       "Story: See that it is running / A project can be working, watching multiple branches in parallel, and held for usage": [
         "e3b0c44298fc",
-        "e8ff6d4a5fa3",
-        "9b3374207a49"
+        "48adc4a5d9e1",
+        "af3bef6b72c5"
       ]
     },
     "spec/app/maintainer/pr.md": {
@@ -534,28 +539,28 @@
       ],
       "Story: Review, fix, finish and merge / A pull request is its stage, its commits, its checks and how often Sloperator has worked on it": [
         "b2cd3d13a9f1",
-        "e23c5fb4645c",
-        "9b3374207a49"
+        "ab17b7eb6457",
+        "af3bef6b72c5"
       ],
       "Story: Review, fix, finish and merge / Sloperator reviews a pull request it has found, and the review ends in a verdict": [
         "ea32f5a35481",
         "377bcfcc6504",
-        "2390111b743b"
+        "dbd840f9af59"
       ],
       "Story: Review, fix, finish and merge / A review that ends without a verdict is run again, and after the last try the pull request goes to the person": [
         "a7be0d53d1fe",
-        "9263ab865b10",
-        "cd2d68c3276c"
+        "2b57a8b788ce",
+        "f7e2d427d890"
       ],
       "Story: Review, fix, finish and merge / An approval is for the commits that were reviewed, and guarded pull requests follow the project's guarded-file policy": [
-        "9fbaddc5d105",
-        "a8fcc0ed889f",
-        "2390111b743b"
+        "1f3433b3fe33",
+        "b17041b272fe",
+        "dbd840f9af59"
       ],
       "Story: Review, fix, finish and merge / Sloperator closes a pull request through review only when it is duplicate, superseded, useless, or adversarial": [
         "8580098ee83d",
         "cbf151f37221",
-        "2390111b743b"
+        "dbd840f9af59"
       ],
       "Story: Review, fix, finish and merge / A fix runs the code, so an outsider's code is fixed only in a container or with the person's leave": [
         "5f569c5bfd0f",
@@ -564,77 +569,82 @@
       "Story: Review, fix, finish and merge / A fix is pushed to the pull request and reviewed again, at most three times": [
         "e5da74f68587",
         "a195fe8cc09e",
-        "cd2d68c3276c"
+        "f7e2d427d890"
       ],
       "Story: Review, fix, finish and merge / A fix that changes the guarded files makes the pull request guarded": [
         "95941d091509",
-        "92fdde56b2b5",
-        "2bd147504a0d"
+        "c479f45aaafd",
+        "9110c5422d3e"
       ],
       "Story: Review, fix, finish and merge / A fix that cannot be pushed goes to the person": [
         "a19aa7142ed7",
         "91e0e70df636",
-        "cd2d68c3276c"
+        "f7e2d427d890"
       ],
       "Story: Review, fix, finish and merge / An outsider's fix whose box cannot be had waits for the person": [
         "99c20849ac7e",
-        "36ca4ac8d639",
-        "cd2d68c3276c"
+        "9e3c0095362a",
+        "f7e2d427d890"
       ],
       "Story: Review, fix, finish and merge / CI reports on the newest commits": [
         "e3b0c44298fc",
         "644b9e68cc26",
-        "2390111b743b"
+        "dbd840f9af59"
       ],
       "Story: Review, fix, finish and merge / An approved pull request whose CI fails is fixed like any other": [
-        "e3b0c44298fc",
-        "41fe58c74dea",
-        "cd2d68c3276c"
+        "719e4de7689b",
+        "e1d3b4d8dda0",
+        "f7e2d427d890"
       ],
       "Story: Review, fix, finish and merge / A human reviewer's unresolved request for changes stops the merge": [
         "66319ec28de1",
         "21aa8fa1c95c",
-        "2390111b743b"
+        "dbd840f9af59"
       ],
       "Story: Review, fix, finish and merge / Sloperator merges only what it approved, never on failing CI, and waits for CI unless told not to": [
         "7a91b9708712",
         "26a3fab3a3b9",
-        "cd2d68c3276c"
+        "f7e2d427d890"
       ],
       "Story: Review, fix, finish and merge / A merge GitHub refuses goes to the person": [
         "2793b9deec77",
         "5b3b4394991e",
-        "cd2d68c3276c"
+        "f7e2d427d890"
       ],
       "Story: Review, fix, finish and merge / A merge conflict on an approved pull request is resolved as a fix": [
-        "6b9269abf94c",
-        "2edd7c392656",
-        "cd2d68c3276c"
+        "bae68153a763",
+        "015121982dcb",
+        "f7e2d427d890"
       ],
       "Story: Review, fix, finish and merge / New commits from anyone else void the approval and start the review again": [
         "643b6bb121bc",
         "b67d710da42d",
-        "2390111b743b"
+        "dbd840f9af59"
       ],
       "Story: Review, fix, finish and merge / Work on one pull request is bounded, and a pull request with the person always says why": [
         "e3b0c44298fc",
         "75a431a965f7",
-        "2390111b743b"
+        "dbd840f9af59"
       ],
       "Story: Review, fix, finish and merge / The person can send a pull request back for another round, and GitHub can close it": [
-        "35b4e00f8edb",
-        "3183b1168050",
-        "2390111b743b"
+        "8313c3eccf3b",
+        "c1c47cd52b86",
+        "dbd840f9af59"
       ],
       "Story: Review, fix, finish and merge / A pull request reopened on GitHub is seen again and reviewed from the start": [
         "84e847802cb9",
         "0d1300d4de98",
-        "2390111b743b"
+        "dbd840f9af59"
       ],
       "Story: Review, fix, finish and merge / A pull request can merge after a fix, merge without waiting, merge a guarded insider change, and end with the person": [
         "e3b0c44298fc",
-        "ac536ce6fb7e",
-        "2390111b743b"
+        "8f8f1aef5c12",
+        "dbd840f9af59"
+      ],
+      "Story: Review, fix, finish and merge / A pull request can wait for its author and merge once updated": [
+        "e3b0c44298fc",
+        "94531914b86f",
+        "dbd840f9af59"
       ]
     },
     "spec/app/slop/index.md": {

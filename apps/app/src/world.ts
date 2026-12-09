@@ -321,7 +321,11 @@ export function worldOver(storage: Storage): World {
   const providerSeed = (loose: Loose): Loose => (loose.provider === "Gemini" ? { ...loose, provider: "Antigravity" } : loose);
   const projectSeed = (loose: Loose): Loose => {
     const withProvider = providerSeed(loose);
-    return "guardedPolicy" in withProvider ? withProvider : { ...withProvider, guardedPolicy: "GuardedInsiders" };
+    return {
+      ...withProvider,
+      ...("guardedPolicy" in withProvider ? {} : { guardedPolicy: "GuardedInsiders" }),
+      ...("handlingMode" in withProvider ? {} : { handlingMode: "FixAndMerge" }),
+    };
   };
   const rosterFor = (provider: Provider): Cell<Roster.Machine> => {
     if (provider === "Antigravity" && storage.getItem("roster/Antigravity") === null) {

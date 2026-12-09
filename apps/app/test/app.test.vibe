@@ -17,7 +17,7 @@ import { World, checkCli, edit, installCli, installed, listed, note, parsed, tol
 import * as GitHub from "../src/github.vibe"
 import { Host, HostFailed, reasonOf, type Answer, type Ask, type Command, type Ran } from "../src/host.vibe"
 import { simulatedHost } from "../src/host.sim.vibe"
-import { run } from "../src/loop.vibe"
+import { needsNow, run } from "../src/loop.vibe"
 import * as Maintainer from "../src/maintainer.vibe"
 import * as Repo from "../src/repo.vibe"
 import { githubCallbackOrigin, revokeGitHub } from "../src/sim/github.ts"
@@ -715,19 +715,19 @@ it.effect(`An outside contributor's fix waits for a box its agent can be held to
     try Boat.tick()
     const stopped = [try Boat.boxNow(id), [...sim.boat.boxes.values()].map((box) => box.state), (try listed()).boat]
     try Effect.try(() => assert.deepStrictEqual([waits, cannotBeHeld, fixedInABox, stopped], [
-      ["NeedsPerson NoChecks head 0 approved -1 attempts 0 NeedsABox", "open after 1 reviews and 1 pushes"],
-      ["NeedsPerson NoChecks head 0 approved -1 attempts 0 NeedsABox", "open after 2 reviews and 1 pushes", 0],
+      ["WaitingForAuthor NoChecks head 0 approved -1 attempts 0 NoReason", "open after 1 reviews and 1 pushes"],
+      ["WaitingForAuthor NoChecks head 0 approved -1 attempts 0 NoReason", "open after 2 reviews and 1 pushes", 0],
       [
         "Approved Pending head 1 approved 1 attempts 1 NoReason",
         "open after 4 reviews and 2 pushes",
         { phase: "Idle", size: "Standard", idleFor: 0, upFor: 0, milliDollarSeconds: 0, jobs: 1, failedStart: false },
         ["slop ada-lovelace/engine default running"],
         [
-          "Sloperator reviewed <sha>: a fix is needed.",
-          "Sloperator reviewed <sha>: a fix is needed.",
-          "Sloperator reviewed <sha>: a fix is needed.",
+          "Sloperator reviewed <sha>: a fix is needed.\n\n- src/mill.ts has no test that fails without the fix.",
+          "Sloperator reviewed <sha>: a fix is needed.\n\n- src/mill.ts has no test that fails without the fix.",
+          "Sloperator reviewed <sha>: a fix is needed.\n\n- src/mill.ts has no test that fails without the fix.",
           "Sloperator pushed <sha> to answer the review.",
-          "Sloperator reviewed <sha>: approved.",
+          "Sloperator reviewed <sha>: approved.\n\n- One change, with a test that fails without it.",
         ],
         ["claude restricted: Box Refused Box"],
         true,
@@ -1682,10 +1682,11 @@ it.effect('Local accounts for Antigravity, Claude and Codex are discovered on th
       (try Accounts.rosterOf("Antigravity")).active,
       (try Maintainer.projectNow(id)).provider,
       (try Maintainer.projectNow(id)).guardedPolicy,
+      (try Maintainer.projectNow(id)).handlingMode,
       (try Maintainer.pullNow(id, 1)).mergedGuardedPolicy,
       (try Maintainer.pullNow(id, 1)).closedBy,
     ]
-    try Effect.try(() => assert.deepStrictEqual(migrated, ["Antigravity", "Antigravity", "gemini-00000001", "Antigravity", "GuardedInsiders", "GuardedNone", "NotClosedByReview"]))
+    try Effect.try(() => assert.deepStrictEqual(migrated, ["Antigravity", "Antigravity", "gemini-00000001", "Antigravity", "GuardedInsiders", "FixAndMerge", "GuardedNone", "NotClosedByReview"]))
   }
 })
 
@@ -2515,20 +2516,20 @@ it.effect(`GuardedPolicy controls auto-fix and auto-merge of guarded files acros
       [underNone, underInsiders, underAllWithoutBox, underAllInBox],
       [
         [
-          "NeedsPerson NoChecks head 0 approved -1 attempts 0 Guarded",
-          "NeedsPerson NoChecks head 0 approved -1 attempts 0 Guarded",
+          "WaitingForAuthor NoChecks head 0 approved -1 attempts 0 NoReason",
+          "WaitingForAuthor NoChecks head 0 approved -1 attempts 0 NoReason",
           "open after 1 reviews and 1 pushes",
           "open after 1 reviews and 1 pushes",
         ],
         [
           "Merged Pending head 1 approved 1 attempts 1 NoReason",
           "GuardedInsiders",
-          "NeedsPerson NoChecks head 0 approved -1 attempts 0 Guarded",
+          "WaitingForAuthor NoChecks head 0 approved -1 attempts 0 NoReason",
           "merged after 3 reviews and 2 pushes",
           "open after 2 reviews and 1 pushes",
         ],
         [
-          "NeedsPerson NoChecks head 0 approved -1 attempts 0 NeedsABox",
+          "WaitingForAuthor NoChecks head 0 approved -1 attempts 0 NoReason",
           "open after 3 reviews and 1 pushes",
         ],
         [
@@ -3129,6 +3130,132 @@ it.effect('CI fixer blocks pushing or opening a PR when only tool-owned files li
         true,
         true,
         false,
+      ],
+    ))
+  }
+})
+
+it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview waits for author without nagging NeedsPerson and auto-merges on push (including after CI failure or merge conflict), and FixAndMerge auto-fixes insiders while parking unfixable guarded outside PRs in WaitingForAuthor (spec/app/maintainer/index.md, "The person chooses whether Sloperator fixes pull requests itself or leaves a review for the author"; spec/app/maintainer/pr.md, "An approval is for the commits that were reviewed, and guarded pull requests follow the project's guarded-file policy"; spec/app/maintainer/pr.md, "An approved pull request whose CI fails is fixed like any other"; spec/app/maintainer/pr.md, "A merge conflict on an approved pull request is resolved as a fix")`, () => effect {
+  const leaked = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+  const { sim, layer } = following([
+    { number: 201, title: "Outside fix in LeaveReview", author: "outside-dev", association: "CONTRIBUTOR", headRepo: "outside-dev/engine", branch: "fix-me", rounds: ["fix", "approve"] },
+    { number: 202, title: "Approved PR with failing CI in LeaveReview", rounds: ["approve", "approve"], pushes: [] },
+    { number: 203, title: "Approved PR with merge conflict in LeaveReview", author: "outside-dev", association: "CONTRIBUTOR", headRepo: "outside-dev/engine", branch: "conflict-me", canModify: false, mergeable: false, mergeableState: "dirty", mergeStatus: 405, refusal: "Pull Request is not mergeable", rounds: ["approve", "approve"], pushes: [] },
+  ], (repo, world) => {
+    const p202 = repo.pulls.find((found) => found.number === 202)
+    if (p202) p202.pushes.push({ sha: mint(world.repos), at: -120, fate: "fail" })
+    const p203 = repo.pulls.find((found) => found.number === 203)
+    if (p203) p203.pushes.push({ sha: mint(world.repos), at: -120, fate: "pass" })
+  })
+  const reviewPrompts: string[] = []
+  sim.scripts.unshift((prompt) => {
+    if (prompt.startsWith("Review pull request #")) reviewPrompts.push(prompt)
+    return undefined
+  })
+  replying(sim, "Review pull request #201 of", (found) => {
+    if ((found?.reviewed ?? 0) === 0) {
+      if (found) found.reviewed += 1
+      return JSON.stringify({
+        verdict: "fix",
+        reasons: [
+          `Add unit test for carry overflow without exposing ${leaked} or /Users/ada/secret.txt`,
+          "Revert unrelated edit in src/lib/project-skill.mjs",
+        ],
+      })
+    }
+    return undefined
+  })
+  provide layer {
+    try begun()
+    try Maintainer.setHandlingMode(id, "LeaveReview")
+    const modeSet = (try Maintainer.projectNow(id)).handlingMode
+    try Maintainer.tick()
+    const waitingStates = [try pull(201), try pull(202), try pull(203)]
+    const needsWhileWaiting = (try needsNow()).filter((need) => need.area === "Maintainer")
+    const posted201 = posted(sim, 201)[0] ?? ""
+    const posted202 = posted(sim, 202)
+    const posted203 = posted(sim, 203)
+    const logsWaiting = ((try listed()).logs[id] ?? []).map((line) => line.text)
+    const promptGuidesFix = reviewPrompts.length > 0 && reviewPrompts.every((prompt) => prompt.includes('NEVER use "refuse" for code bugs'))
+
+    try sync(() => {
+      const p201 = simPullOf(sim, 201)
+      const p202 = simPullOf(sim, 202)
+      const p203 = simPullOf(sim, 203)
+      if (p201) p201.pushes.push({ sha: mint(sim.repos), at: 10, fate: "pass" })
+      if (p202) p202.pushes.push({ sha: mint(sim.repos), at: 10, fate: "pass" })
+      if (p203) {
+        p203.pushes.push({ sha: mint(sim.repos), at: 10, fate: "pass" })
+        p203.mergeable = true
+        p203.mergeableState = "clean"
+        p203.refusal = ""
+        p203.mergeStatus = undefined
+      }
+    })
+    try later("95 seconds")
+    const afterAuthorPush = [try pull(201), try pull(202), try pull(203)]
+
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        modeSet,
+        waitingStates,
+        needsWhileWaiting,
+        posted201.includes("- Add unit test for carry overflow") && posted201.includes("- Revert unrelated edit in src/lib/project-skill.mjs") && !posted201.includes(leaked) && !posted201.includes("/Users/ada"),
+        posted202.some((body) => body.includes("CI is failing on this commit") && body.includes("test")),
+        posted203.some((body) => body.includes("has merge conflicts with `main`")),
+        logsWaiting.filter((text) => text.includes("review posted; waiting for author to push updates")).length,
+        promptGuidesFix,
+        afterAuthorPush,
+      ],
+      [
+        "LeaveReview",
+        [
+          "WaitingForAuthor NoChecks head 0 approved -1 attempts 0 NoReason",
+          "WaitingForAuthor Failing head 0 approved 0 attempts 0 NoReason",
+          "WaitingForAuthor Passing head 0 approved 0 attempts 0 NoReason",
+        ],
+        [],
+        true,
+        true,
+        true,
+        3,
+        true,
+        [
+          "Merged Passing head 1 approved 1 attempts 0 NoReason",
+          "Merged Passing head 1 approved 1 attempts 0 NoReason",
+          "Merged Passing head 1 approved 1 attempts 0 NoReason",
+        ],
+      ],
+    ))
+  }
+
+  const fixAndMerge = following([
+    { number: 301, title: "Insider auto-fix and merge", rounds: ["fix", "approve"] },
+    { number: 302, title: "Outside guarded PR needing fix", author: "outside-dev", association: "CONTRIBUTOR", headRepo: "outside-dev/engine", branch: "outside-guarded", files: [".github/workflows/ci.yml"], rounds: ["fix", "approve"] },
+  ])
+  provide fixAndMerge.layer {
+    try begun()
+    try Maintainer.setWaitForCi(id, false)
+    try Maintainer.tick()
+    const mode = (try Maintainer.projectNow(id)).handlingMode
+    const states = [try pull(301), try pull(302)]
+    const needs = (try needsNow()).filter((need) => need.area === "Maintainer")
+    const review302 = posted(fixAndMerge.sim, 302)[0] ?? ""
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        mode,
+        states,
+        needs,
+        review302.includes("- .github/workflows/ci.yml has no test that fails without the fix."),
+      ],
+      [
+        "FixAndMerge",
+        [
+          "Merged Pending head 1 approved 1 attempts 1 NoReason",
+          "WaitingForAuthor NoChecks head 0 approved -1 attempts 0 NoReason",
+        ],
+        [],
+        true,
       ],
     ))
   }

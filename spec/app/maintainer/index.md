@@ -20,7 +20,8 @@ Sloperator offers only repositories where the active GitHub account may
 merge. A project starts unfollowed and stopped, with no model or
 instructions of its own and no branch watched: waiting for CI before it
 merges, not fixing CI, working on this Mac, never running an outsider's
-code here, letting insiders' guarded-file changes be auto-fixed and merged
+code here, fixing and merging pull requests that need changes automatically
+when allowed, letting insiders' guarded-file changes be auto-fixed and merged
 while holding outsiders' guarded-file changes for the person, and running up
 to ten pull-request and CI jobs in parallel. A maintainer run's trace always
 stays on this Mac, cleaned ([Traces](../traces/index.md)). Following it
@@ -32,16 +33,17 @@ import index as A from "../accounts/index"
 type Phase = Stopped | Watching | Working | Held
 type Hold = NotHeld | NoAccount | OutOfUsage | NoGitHub | Offline | ModelUnavailable
 type GuardedPolicy = GuardedNone | GuardedInsiders | GuardedAll
+type HandlingMode = FixAndMerge | LeaveReview
 type Project = { followed: bool, phase: Phase, hold: Hold, provider: A::Provider, account: str, model: str,
   prompt: str, waitForCi: bool, fixCi: bool, branches: Set[str], inBox: bool, runsOutsideCode: bool,
-  guardedPolicy: GuardedPolicy, parallel: int, beat: int }
+  guardedPolicy: GuardedPolicy, handlingMode: HandlingMode, parallel: int, beat: int }
 
 pure val minParallel = 1
 pure val maxParallel = 10
 
 pure val initial: Project = { followed: false, phase: Stopped, hold: NotHeld, provider: A::Claude, account: "",
   model: "", prompt: "", waitForCi: true, fixCi: false, branches: Set(), inBox: false, runsOutsideCode: false,
-  guardedPolicy: GuardedInsiders, parallel: maxParallel, beat: 0 }
+  guardedPolicy: GuardedInsiders, handlingMode: FixAndMerge, parallel: maxParallel, beat: 0 }
 
 pure val modelValues = Set("", "opus", "sonnet")
 pure val accountValues = Set("", "a")
@@ -49,6 +51,7 @@ pure val promptValues = Set("", "Squash everything.")
 pure val branchValues = Set("main", "develop")
 pure val providerValues = Set(A::Claude, A::ChatGPT)
 pure val policyValues = Set(GuardedNone, GuardedInsiders, GuardedAll)
+pure val modeValues = Set(FixAndMerge, LeaveReview)
 pure val parallelValues = Set(1, 4, 10)
 pure val atValues = Set(5, 60, 300)
 pure val holdValues = Set(NotHeld, NoAccount, OutOfUsage, ModelUnavailable)
@@ -109,6 +112,24 @@ pure def canSetGuardedPolicy(p: Project, policy: GuardedPolicy): bool =
   p.followed and policy != p.guardedPolicy
 pure def setGuardedPolicy(p: Project, policy: GuardedPolicy): Project =
   { ...p, guardedPolicy: policy }
+```
+
+### The person chooses whether Sloperator fixes pull requests itself or leaves a review for the author
+
+When a pull request needs changes, fails CI after approval, or hits a merge
+conflict, the project's handling mode chooses how Sloperator responds.
+`FixAndMerge` (the default) lets Sloperator fix and merge pull requests
+automatically whenever code execution and guarded-file rules allow, and leaves
+an actionable review on GitHub for the author when Sloperator cannot run a fix
+itself. `LeaveReview` always posts the review or CI/conflict guidance on
+GitHub and waits for the author or their coding agent to push updates, then
+re-reviews and merges automatically once the change passes review and CI.
+
+```quint
+pure def canSetHandlingMode(p: Project, mode: HandlingMode): bool =
+  p.followed and mode != p.handlingMode
+pure def setHandlingMode(p: Project, mode: HandlingMode): Project =
+  { ...p, handlingMode: mode }
 ```
 
 ### The person chooses whether CI is watched and fixed, and on which branches
@@ -216,4 +237,5 @@ pure def sometimesWorking(p: Project): bool = p.phase == Working and p.fixCi and
 pure def sometimesWatchingMultipleBranches(p: Project): bool = p.fixCi and p.branches.size() > 1
 pure def sometimesParallel(p: Project): bool = p.phase == Working and p.parallel == maxParallel
 pure def sometimesHeldForUsage(p: Project): bool = p.phase == Held and p.hold == OutOfUsage
+pure def sometimesLeaveReview(p: Project): bool = p.followed and p.handlingMode == LeaveReview
 ```
