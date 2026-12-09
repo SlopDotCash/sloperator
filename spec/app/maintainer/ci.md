@@ -59,6 +59,21 @@ pure def alwaysOnlyAWatchedBranchIsBeingFixed(w: Watch): bool = w.health == Fixi
 pure def alwaysGivenUpOnlyAfterEveryAttempt(w: Watch): bool = w.health == GaveUp implies w.attempts >= maxAttempts
 ```
 
+### A fix blocked before reaching GitHub does not spend an attempt
+
+When pushing or opening the fix pull request fails because GitHub refused
+authentication or OAuth access rather than because no fix was found, the
+branch returns to red without counting an attempt.
+
+```quint
+pure def canDeferFix(w: Watch): bool = w.health == Fixing
+pure def deferFix(w: Watch): Watch = { ...w, health: Red }
+pure def stepDeferringAFixCountsNoAttempt(before: Watch, via: str, after: Watch): bool =
+  via == "deferFix" implies (after.health == Red and after.attempts == before.attempts)
+pure val eval_witness_canDeferFix =
+  (("setWatching", true), "goRed", "beginFix", "deferFix")
+```
+
 ### A passing run clears the count
 
 ```quint
@@ -66,12 +81,26 @@ pure def canGoGreen(w: Watch): bool = w.health != Green
 pure def goGreen(w: Watch): Watch = { ...w, health: Green, attempts: 0 }
 ```
 
-### The person can send a given-up branch back for another round
+### A new commit on a watched branch starts fresh
 
-Sent back, the branch returns to red with three fresh tries.
+When a new commit lands on a watched branch that had a fix proposed or had
+been given up, Sloperator clears the old attempts and watches the new commit's
+CI from a clean state.
 
 ```quint
-pure def canRetry(w: Watch): bool = w.health == GaveUp
+pure def canNewCommit(w: Watch): bool = w.health == Proposed or w.health == GaveUp
+pure def newCommit(w: Watch): Watch = { ...w, health: Green, attempts: 0 }
+pure def sometimesResetByNewCommit(w: Watch): bool = w.health == Green and w.attempts == 0 and w.watching
+pure val eval_witness_canNewCommit =
+  (("setWatching", true), "goRed", "beginFix", "propose", "newCommit")
+```
+
+### The person can send a given-up branch back for another round
+
+Sent back, a given-up or proposed branch returns to red with three fresh tries.
+
+```quint
+pure def canRetry(w: Watch): bool = w.health == GaveUp or w.health == Proposed
 pure def retry(w: Watch): Watch = { ...w, health: Red, attempts: 0 }
 pure def sometimesRetriedAfterGivingUp(w: Watch): bool = w.health == Red and w.attempts == 0 and w.watching
 pure val eval_witness_canRetry =

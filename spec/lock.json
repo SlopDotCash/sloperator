@@ -423,14 +423,24 @@
         "bbf96fc82ffc",
         "3f3f1849ec67"
       ],
+      "Story: Keep CI green on the branches I chose / A fix blocked before reaching GitHub does not spend an attempt": [
+        "64e8e9141d79",
+        "b4fb51551d32",
+        "3f3f1849ec67"
+      ],
       "Story: Keep CI green on the branches I chose / A passing run clears the count": [
         "e3b0c44298fc",
         "a514745211e1",
         "3f3f1849ec67"
       ],
+      "Story: Keep CI green on the branches I chose / A new commit on a watched branch starts fresh": [
+        "3801b0036b89",
+        "c682721c3c59",
+        "3f3f1849ec67"
+      ],
       "Story: Keep CI green on the branches I chose / The person can send a given-up branch back for another round": [
-        "84ac0853039a",
-        "226b84a76bc1",
+        "af4f4eb55fd9",
+        "db680661aacd",
         "3f3f1849ec67"
       ],
       "Story: Keep CI green on the branches I chose / A red branch can be fixed, and a fix can be given up": [
@@ -592,8 +602,13 @@
         "cd2d68c3276c"
       ],
       "Story: Review, fix, finish and merge / A merge GitHub refuses goes to the person": [
-        "43c52ec4a9ba",
+        "2793b9deec77",
         "5b3b4394991e",
+        "cd2d68c3276c"
+      ],
+      "Story: Review, fix, finish and merge / A merge conflict on an approved pull request is resolved as a fix": [
+        "6b9269abf94c",
+        "2edd7c392656",
         "cd2d68c3276c"
       ],
       "Story: Review, fix, finish and merge / New commits from anyone else void the approval and start the review again": [

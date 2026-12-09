@@ -41,6 +41,8 @@ export interface SimPull {
   canModify: boolean;
   refusal: string;
   mergeStatus?: number;
+  mergeable?: boolean | null;
+  mergeableState?: string;
   closeReason?: string;
   state: "open" | "merged" | "closed";
 }
@@ -80,6 +82,7 @@ export interface SimRepo {
   legs: number;
   status: SimStatus;
   oauthRestricted?: boolean;
+  ciFixFiles?: string[];
 }
 
 export interface SimBranch {
@@ -93,6 +96,7 @@ export interface SimCopy {
   head: string;
   branch: string;
   dirty: boolean;
+  changedFiles?: string[];
   reached: string[];
   lineage: string[];
   readonly branches: Record<string, SimBranch>;
@@ -261,7 +265,13 @@ function diffForPull(pull: SimPull): string {
   return pull.files.map((file) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1,2 @@\n+// PR #${pull.number}: ${pull.title}\n`).join("");
 }
 
-const shownAlone = (repo: SimRepo, pull: SimPull, now: number): Record<string, unknown> => ({ ...shown(repo, pull, now), merged: pull.state === "merged", maintainer_can_modify: pull.headRepo !== repo.id && pull.canModify });
+const shownAlone = (repo: SimRepo, pull: SimPull, now: number): Record<string, unknown> => ({
+  ...shown(repo, pull, now),
+  merged: pull.state === "merged",
+  maintainer_can_modify: pull.headRepo !== repo.id && pull.canModify,
+  ...(pull.mergeable !== undefined ? { mergeable: pull.mergeable } : {}),
+  ...(pull.mergeableState !== undefined ? { mergeable_state: pull.mergeableState } : {}),
+});
 
 export function validPullTarget(state: SimRepos, repo: SimRepo, now: number, sent: unknown): boolean {
   if (typeof sent !== "object" || sent === null || !("head" in sent) || typeof sent.head !== "string" || !("base" in sent) || typeof sent.base !== "string") return false;
@@ -625,6 +635,10 @@ export function git(github: SimGitHub, state: SimRepos): Part {
           return ran(`${sha.slice(0, 7)} ${pull.author} ${pull.title}\n`);
         }
         case "diff": {
+          if (rest.includes("--name-only")) {
+            const files = copy.changedFiles ?? ["src/columns.ts"];
+            return ran(files.length === 0 ? "" : `${files.join("\n")}\n`);
+          }
           const isStat = rest.includes("--stat");
           const range = rest.filter((word) => !word.startsWith("-")).at(-1) ?? "";
           const sha = range.includes("...") ? (range.split("...").at(-1) ?? "") : range;
@@ -738,6 +752,16 @@ export function maintainerAgent(state: SimRepos): Reply {
       if (!pull || !copy) return undefined;
       if (!pull.fixable) return "I could not find a change that makes the tests pass.";
       copy.dirty = true;
+      copy.changedFiles = pull.files.length > 0 ? [...pull.files] : ["src/mill.ts"];
+      if (/resolve all merge conflicts/i.test(prompt)) {
+        pull.mergeable = true;
+        pull.mergeableState = "clean";
+        if (/not mergeable|merge conflict|out of date|base branch was modified/i.test(pull.refusal)) {
+          pull.refusal = "";
+          pull.mergeStatus = undefined;
+        }
+        return `Merged base branch and resolved merge conflicts cleanly in ${pull.files[0] ?? "the change"}.`;
+      }
       return `Added the missing test and made it pass in ${pull.files[0] ?? "the change"}.`;
     }
     if (ci) {
@@ -745,6 +769,7 @@ export function maintainerAgent(state: SimRepos): Reply {
       if (!repo || !copy) return undefined;
       if (!repo.fixable) return "The failure is not in the code: the runner has no network.";
       copy.dirty = true;
+      copy.changedFiles = repo.ciFixFiles ? [...repo.ciFixFiles] : ["src/columns.ts"];
       return "The carry test failed because the adder dropped the last column. Restored it.";
     }
     return undefined;

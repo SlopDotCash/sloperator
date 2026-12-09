@@ -17,7 +17,18 @@ const Provider = Schema.Literals(["Claude", "ChatGPT", "Grok", "Antigravity"]);
 const AccountEntry = Schema.Struct({ id: Schema.String, provider: Provider, label: Schema.String, plan: Schema.String, ends: Schema.Number, local: Schema.optionalKey(Schema.Boolean) });
 const GitHubEntry = Schema.Struct({ handle: Schema.String, name: Schema.String, via: Schema.Literals(["OAuth", "Cli"]) });
 const PullEntry = Schema.Struct({ number: Schema.Number, title: Schema.String, author: Schema.String, url: Schema.String, branch: Schema.String, sha: Schema.String, said: Schema.String, refusal: Schema.String, guardedFiles: Schema.Array(Schema.String) });
-const ProjectEntry = Schema.Struct({ id: Schema.String, handle: Schema.String, base: Schema.String, pulls: Schema.Array(PullEntry), proposed: Schema.Record(Schema.String, Schema.String), branchShas: Schema.Record(Schema.String, Schema.String), doing: Schema.String });
+const ProposedPull = Schema.Struct({ number: Schema.Number, url: Schema.String });
+const ProjectEntry = Schema.Struct({
+  id: Schema.String,
+  handle: Schema.String,
+  base: Schema.String,
+  pulls: Schema.Array(PullEntry),
+  proposed: Schema.Record(Schema.String, Schema.String),
+  proposedPulls: Schema.optionalKey(Schema.Record(Schema.String, ProposedPull)),
+  branchShas: Schema.Record(Schema.String, Schema.String),
+  branchRefusals: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  doing: Schema.String,
+});
 const ItemEntry = Schema.Struct({ id: Schema.String, title: Schema.String, url: Schema.String, kind: Schema.Literals(["Gap", "Issue", "Review", "Proof"]), number: Schema.Number, evidence: Schema.String, result: Schema.String, trace: Schema.String });
 const FundedEntry = Schema.Struct({ id: Schema.String, repo: Schema.String, pool: Schema.Number, context: Schema.String, items: Schema.Array(ItemEntry), doing: Schema.String, base: Schema.String, shown: Schema.String, standing: Schema.Literals(["Open", "Dry"]), inventoried: Schema.Boolean, dryAt: Schema.Number, wanted: Schema.Array(Schema.String) });
 const ContributorEntry = Schema.Struct({ account: Schema.String, model: Schema.String, prompt: Schema.String, boxed: Schema.Boolean, traces: Schema.Boolean, held: Schema.String, at: Schema.Number, next: Schema.Number });
@@ -48,6 +59,7 @@ export type Provider = typeof Provider.Type;
 export type AccountEntry = typeof AccountEntry.Type;
 export type GitHubEntry = typeof GitHubEntry.Type;
 export type PullEntry = typeof PullEntry.Type;
+export type ProposedPull = typeof ProposedPull.Type;
 export type ProjectEntry = typeof ProjectEntry.Type;
 export type ItemEntry = typeof ItemEntry.Type;
 export type FundedEntry = typeof FundedEntry.Type;
@@ -102,7 +114,16 @@ function filled(stored: unknown): unknown {
     github: each(blankGitHub, whole.github, (entry) => ({ ...entry, via: entry.via === "Cli" ? "Cli" : "OAuth" })),
     pairing: nothingPairedAnywhere,
     signing: "",
-    projects: each(blankProject, whole.projects, (project) => ({ ...project, pulls: each(blankPull, project.pulls), branchShas: isLoose(project.branchShas) ? project.branchShas : {} })),
+    projects: each(blankProject, whole.projects, (project) => {
+      const { proposedPulls, branchRefusals, ...rest } = project;
+      return {
+        ...rest,
+        pulls: each(blankPull, project.pulls),
+        branchShas: isLoose(project.branchShas) ? project.branchShas : {},
+        ...(isLoose(proposedPulls) ? { proposedPulls } : {}),
+        ...(isLoose(branchRefusals) ? { branchRefusals } : {}),
+      };
+    }),
     funded: each(blankFunded, whole.funded, (funded) => ({ ...funded, items: each(blankItem, funded.items) })),
     contributor,
     boxes: each(blankBox, whole.boxes),

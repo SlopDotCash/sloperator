@@ -21,7 +21,7 @@ import * as Boat from "../boat.vibe";
 import * as GitHub from "../github.vibe";
 import * as Maintainer from "../maintainer.vibe";
 import type { Repository } from "../repo.vibe";
-import type { ProjectEntry, Provider, PullEntry } from "../world.ts";
+import type { ProjectEntry, ProposedPull, Provider, PullEntry } from "../world.ts";
 import { Dot, Failed, Out, Row, Screen, type Tone } from "./bits.tsx";
 import { type Acting, dollars, lasting, projectTold, providerNames, useAct, useDirectory, useLocalGitHub, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
@@ -253,19 +253,23 @@ function PullRow({
   );
 }
 
-function Branch({ id, branch, sha, acting }: { id: string; branch: string; sha: string; acting: Acting }) {
+function Branch({ id, branch, sha, proposedPull, proposedStage, acting }: { id: string; branch: string; sha: string; proposedPull?: ProposedPull; proposedStage?: Stage; acting: Acting }) {
   const { world } = useSloperator();
   const { state, can } = useWatch(world.ci(id, branch));
   const { tone, label } = healths[state?.health ?? "Green"];
   const shortSha = sha.slice(0, 7);
+  const canRetryProposed = state?.health === "Proposed" && (proposedStage === "NeedsPerson" || proposedStage === "Closed" || proposedPull === undefined);
   return (
     <li className="flex items-center gap-2 rounded-sm border border-border-strong bg-surface-well py-1 pr-1 pl-2.5 text-xs">
       <Dot tone={state?.watching ? tone : "Idle"} label={`${branch} is ${state?.watching ? label : "not watched"}`} />
       <span className="font-mono font-medium text-foreground">{branch}</span>
       {state?.watching && <span className={cn("inline-flex items-center rounded-sm border px-1.5 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>}
+      {state?.health === "Proposed" && proposedPull && (
+        <Out href={proposedPull.url} className="font-mono text-xs text-primary hover:underline">#{proposedPull.number}</Out>
+      )}
       {shortSha !== "" && <span className="font-mono text-muted-foreground tabular-nums">{shortSha}</span>}
       {state && state.attempts > 0 && <span className="font-mono text-muted-foreground tabular-nums">{state.attempts}/{maxCiAttempts}</span>}
-      {state?.health === "GaveUp" && can({ type: "retry" }) && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Maintainer.retryCi(id, branch))}>Retry</Button>}
+      {(state?.health === "GaveUp" || canRetryProposed) && can({ type: "retry" }) && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Maintainer.retryCi(id, branch))}>Retry</Button>}
       <Button variant="ghost" size="sm" disabled={acting.busy} aria-label={`Stop watching ${branch}`} onClick={() => void acting.act(Maintainer.unwatchBranch(id, branch))}>×</Button>
     </li>
   );
@@ -402,7 +406,10 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
   const canUseGh = githubEntry?.via === "OAuth" && localGh.handles.includes(entry.handle) && github.can({ type: "startSignIn" });
   const switchToGh = () => {
     void acting.act(GitHub.takeFromThisMac(entry.handle)).then((done) => {
-      if (done !== undefined) void localGh.refresh();
+      if (done !== undefined) {
+        void acting.act(Maintainer.wakeHandle(entry.handle));
+        void localGh.refresh();
+      }
     });
   };
   const visiblePulls = entry.pulls
@@ -496,7 +503,11 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
           <div className="flex flex-col gap-2.5 border-t border-border pt-4">
             <span className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Watched branches ({state.branches.length})</span>
             <ul aria-label="Watched branches" className="flex flex-wrap items-center gap-2">
-              {state.branches.map((name) => <Branch key={name} id={id} branch={name} sha={entry.branchShas[name] ?? ""} acting={acting} />)}
+              {state.branches.map((name) => {
+                const proposedPull = entry.proposedPulls?.[name];
+                const proposedStage = proposedPull ? pullStages.get(proposedPull.number) : undefined;
+                return <Branch key={name} id={id} branch={name} sha={entry.branchShas[name] ?? ""} proposedPull={proposedPull} proposedStage={proposedStage} acting={acting} />;
+              })}
               <li>
                 <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); void watch(); }}>
                   <Input

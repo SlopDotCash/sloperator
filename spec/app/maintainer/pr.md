@@ -276,12 +276,40 @@ pure def alwaysNeverMergedOnFailingCi(p: Pr): bool =
 
 ### A merge GitHub refuses goes to the person
 
-Branch protection, a conflict or a queue can refuse it. Sloperator does not
-try to get around the refusal.
+Branch protection, permissions, a queue, or an unresolvable conflict can refuse
+it. Sloperator does not try to bypass branch protection or permissions.
 
 ```quint
 pure def canRefuseMerge(p: Pr): bool = p.stage == Merging
 pure def refuseMerge(p: Pr): Pr = handOver(MergeRefused, p)
+```
+
+### A merge conflict on an approved pull request is resolved as a fix
+
+When an approved pull request conflicts with or falls behind its base branch
+before or during merge, Sloperator enters `Fixing` to merge the base branch and
+resolve conflicts, subject to the guarded-file policy, attempt limit, and code
+execution rules. The conflict-resolution commit is pushed, reviewed, and checked
+before merging.
+
+```quint
+pure def canRepairConflict(p: Pr, mayRun: bool, guardedPolicy: M::GuardedPolicy): bool =
+  p.stage == Approved or p.stage == Merging
+pure def repairConflict(p: Pr, mayRun: bool, guardedPolicy: M::GuardedPolicy): Pr =
+  if (not(mayTouchGuarded(p.guarded, p.outside, guardedPolicy))) handOver(Guarded, p)
+  else if (p.attempts >= maxAttempts) handOver(OutOfAttempts, p)
+  else if (not(mayRun)) handOver(NeedsABox, p)
+  else { ...p, stage: Fixing }
+pure def stepConflictRepairRequiresAnAttemptLeft(before: Pr, via: str, after: Pr): bool =
+  (via == "repairConflict" and after.stage == Fixing) implies before.attempts < maxAttempts
+pure def sometimesConflictResolvedAndMerged(p: Pr): bool =
+  p.stage == Merged and p.attempts > 0 and p.head > 0
+pure val eval_witness_sometimesConflictResolvedAndMerged =
+  (("see", false, false), "beginReview", ("judge", Approve, true, M::GuardedInsiders),
+   ("reportCi", Passing), ("merge", true, M::GuardedInsiders),
+   ("repairConflict", true, M::GuardedInsiders), "pushFix", "beginReview",
+   ("judge", Approve, true, M::GuardedInsiders), ("reportCi", Passing),
+   ("merge", true, M::GuardedInsiders), "merged")
 ```
 
 ### New commits from anyone else void the approval and start the review again

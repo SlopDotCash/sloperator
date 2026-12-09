@@ -1,6 +1,9 @@
 // spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "Story: Switch the active GitHub account"
 import type { Event } from "../gen/app__github.effect.vibe"
 import { Machine, canLapse, usable as isUsable } from "../gen/app__github.effect.vibe"
+import { Machine as ProjectMachine } from "../gen/app__maintainer.effect.vibe"
+import { Machine as WatchMachine, canRetry as canRetryCi } from "../gen/app__maintainer__ci.effect.vibe"
+import { Machine as PrMachine, canRetry as canRetryPr } from "../gen/app__maintainer__pr.effect.vibe"
 import { World, edit, listed, note, parsed, seconds, within } from "./engine.vibe"
 import { Host, HostFailed, reasonOf } from "./host.vibe"
 import type { Answer, Ask, Ran } from "./host.vibe"
@@ -25,6 +28,10 @@ export function isRateLimitRefusal(status: number, body: string): boolean {
 
 export function isOrgOAuthRestricted(status: number, body: string): boolean {
   return status === 403 && /OAuth App access restrictions/i.test(body)
+}
+
+export function isStaleOAuthRefusal(text: string): boolean {
+  return /OAuth App access restrictions|restricts third-party OAuth apps|oauth_application_policy|grant Sloperator in OAuth app settings/i.test(text)
 }
 
 export function orgOAuthRestrictedName(body: string): string {
@@ -191,6 +198,91 @@ function repoOfPath(path: string): string {
   return match?.[1] ?? ""
 }
 
+function hadBranchOAuthRefusal(directory: Directory, id: string, branch: string): boolean {
+  const entry = directory.projects.find((held) => held.id === id)
+  const refusal = entry?.branchRefusals?.[branch] ?? ""
+  if (refusal !== "" && (isStaleOAuthRefusal(refusal) || isForbiddenWrite(refusal))) return true
+  const lines = directory.logs[id] ?? []
+  const prefix = `${branch}: `
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const text = lines[i]?.text ?? ""
+    if (!text.startsWith(prefix)) continue
+    if (text.includes("retrying CI watch automatically") || text.includes("sent back for another CI fix") || text.includes("CI is green") || text.includes("watching fresh CI")) return false
+    if (isStaleOAuthRefusal(text) || (text.includes("could not be proposed") && isForbiddenWrite(text))) return true
+  }
+  return false
+}
+
+export effect function healStaleOAuth(handle: string, onlyProject: string = "", openPulls?: ReadonlySet<number>) {
+  const world = try World
+  const directory = try listed()
+  const account = directory.github.find((held) => held.handle === handle)
+  if (account?.via !== "Cli") return false
+  let healed = false
+  for (const entry of directory.projects) {
+    if (entry.handle !== handle) continue
+    if (onlyProject !== "" && entry.id !== onlyProject) continue
+    for (const pull of entry.pulls) {
+      if (openPulls !== undefined && !openPulls.has(pull.number)) continue
+      const refusalText = pull.refusal || pull.said
+      if (!isStaleOAuthRefusal(refusalText)) continue
+      const cell = try sync(() => world.pull(entry.id, pull.number))
+      const state = try within(cell, effect { return try (try PrMachine).get() })
+      if (state.stage !== "NeedsPerson" || (state.why !== "MergeRefused" && state.why !== "CannotPush") || !canRetryPr(state)) continue
+      try within(cell, effect { return try (try PrMachine).send({ type: "retry" }) })
+      try edit((latest) => ({
+        ...latest,
+        projects: latest.projects.map((project) => (
+          project.id !== entry.id ? project : {
+            ...project,
+            pulls: project.pulls.map((held) => (
+              held.number !== pull.number ? held : { ...held, refusal: "", said: held.said === held.refusal ? "" : held.said }
+            )),
+          }
+        )),
+      }))
+      try note(entry.id, `#${pull.number}: retrying automatically now that ${handle} uses gh CLI`, "Good")
+      healed = true
+    }
+    const projectState = try within(try sync(() => world.project(entry.id)), effect { return try (try ProjectMachine).get() })
+    for (const branch of projectState.branches) {
+      const latestDirectory = try listed()
+      const ciCell = try sync(() => world.ci(entry.id, branch))
+      const ciState = try within(ciCell, effect { return try (try WatchMachine).get() })
+      if (!hadBranchOAuthRefusal(latestDirectory, entry.id, branch)) continue
+      if (ciState.health === "GaveUp" && canRetryCi(ciState)) {
+        try within(ciCell, effect { return try (try WatchMachine).send({ type: "retry" }) })
+        try edit((latest) => ({
+          ...latest,
+          projects: latest.projects.map((project) => (
+            project.id !== entry.id ? project : {
+              ...project,
+              proposed: Object.fromEntries(Object.entries(project.proposed).filter(([name]) => name !== branch)),
+              ...(project.proposedPulls ? { proposedPulls: Object.fromEntries(Object.entries(project.proposedPulls).filter(([name]) => name !== branch)) } : {}),
+              ...(project.branchRefusals ? { branchRefusals: Object.fromEntries(Object.entries(project.branchRefusals).filter(([name]) => name !== branch)) } : {}),
+            }
+          )),
+        }))
+        try note(entry.id, `${branch}: retrying CI watch automatically now that ${handle} uses gh CLI`, "Good")
+        healed = true
+      } else if (entry.branchRefusals?.[branch]) {
+        try edit((latest) => ({
+          ...latest,
+          projects: latest.projects.map((project) => (
+            project.id !== entry.id ? project : {
+              ...project,
+              ...(project.branchRefusals ? { branchRefusals: Object.fromEntries(Object.entries(project.branchRefusals).filter(([name]) => name !== branch)) } : {}),
+            }
+          )),
+        }))
+        try note(entry.id, `${branch}: retrying CI watch automatically now that ${handle} uses gh CLI`, "Good")
+        healed = true
+      }
+    }
+  }
+  return healed
+}
+
 export effect function switchToCliIfAvailable(handle: string, repo: string = "") {
   const gate = try upgradeLock(handle)
   return try gate.withPermit(effect {
@@ -218,6 +310,7 @@ export effect function switchToCliIfAvailable(handle: string, repo: string = "")
     for (const funded of directory.funded) {
       if (repo !== "" && funded.repo.toLowerCase() === repo.toLowerCase()) try note(`contributor/${funded.id}`, line, "Good")
     }
+    try ignore(healStaleOAuth(handle))
     return true
   })
 }
@@ -356,6 +449,7 @@ export effect function takeFromThisMac(handle: string) {
     const existing = (try listed()).github.find((held) => held.handle === handle)
     try host.keep(tokenName(handle), token)
     try hold(handle, existing?.name || handle, "Cli")
+    try ignore(healStaleOAuth(handle))
   }, (exit) => effect {
     if (Exit.isFailure(exit)) try ignore(send({ type: "abandonSignIn" }))
   })

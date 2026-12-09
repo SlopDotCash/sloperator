@@ -2846,3 +2846,290 @@ it.effect('Org OAuth 403 without gh CLI surfaces an untruncated org policy URL w
     ))
   }
 })
+
+function autoHealOAuthSetup() {
+  const orgRepo = "AlphaPhone/alpha"
+  const sim = simulation()
+  sim.repos.repos.clear()
+  sim.repos.origin = 0
+  const alpha = simRepo(sim.repos, { id: orgRepo, may: { "grace-hopper": "admin" }, oauthRestricted: true })
+  alpha.branches.main?.push({ sha: mint(sim.repos), at: -120, fate: "fail" })
+  alpha.pulls.push(
+    simPull(sim.repos, { number: 91, title: "Stale OAuth merge refusal", rounds: ["approve", "approve"] }, orgRepo),
+    simPull(sim.repos, { number: 92, title: "Stale OAuth push refusal", rounds: ["fix", "fix", "approve"] }, orgRepo),
+  )
+  return { orgRepo, alpha, sim, layer: fresh(sim) }
+}
+
+it.effect('Stale OAuth 403 PRs and CI watches auto-heal once the GitHub handle uses gh CLI, and CI auth 403 does not burn attempts (spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/maintainer/pr.md, "The person can send a pull request back for another round, and GitHub can close it"; spec/app/maintainer/ci.md, "A fix blocked before reaching GitHub does not spend an attempt")', () => effect {
+  const { orgRepo, sim, layer } = autoHealOAuthSetup()
+  provide layer {
+    const signing = fork GitHub.signIn()
+    try TestClock.adjust("2 seconds")
+    try TestClock.adjust("2 seconds")
+    const handle = join signing
+    try Accounts.add("Claude")
+    try Maintainer.follow({ id: orgRepo, base: "main", isPrivate: false })
+    try Maintainer.setAgent(orgRepo, "Claude", "", "sonnet")
+    try Maintainer.setWaitForCi(orgRepo, false)
+    try Maintainer.setFixCi(orgRepo, true)
+    try Maintainer.watchBranch(orgRepo, "main")
+    try Maintainer.start(orgRepo)
+    try Maintainer.tick()
+    const beforeSwitch = [
+      (try Maintainer.pullNow(orgRepo, 91)).stage,
+      (try Maintainer.pullNow(orgRepo, 91)).why,
+      (try Maintainer.pullNow(orgRepo, 92)).stage,
+      (try Maintainer.pullNow(orgRepo, 92)).why,
+      try Maintainer.watchNow(orgRepo, "main"),
+      GitHub.isStaleOAuthRefusal((try listed()).projects.find((entry) => entry.id === orgRepo)?.pulls.find((p) => p.number === 91)?.refusal ?? ""),
+    ]
+
+    sim.github.onThisMac.push(handle)
+    try GitHub.takeFromThisMac(handle)
+    const rightAfterSwitch = [
+      (try Maintainer.pullNow(orgRepo, 91)).stage,
+      (try Maintainer.pullNow(orgRepo, 92)).stage,
+      (try listed()).projects.find((entry) => entry.id === orgRepo)?.pulls.find((p) => p.number === 91)?.refusal ?? "",
+      (try listed()).projects.find((entry) => entry.id === orgRepo)?.pulls.find((p) => p.number === 92)?.refusal ?? "",
+    ]
+
+    try later("35 seconds")
+    const afterHealTick = [
+      (try Maintainer.pullNow(orgRepo, 91)).stage,
+      (try Maintainer.pullNow(orgRepo, 92)).stage,
+      (try Maintainer.watchNow(orgRepo, "main")).health,
+      (try Maintainer.watchNow(orgRepo, "main")).attempts,
+      ((try listed()).logs[orgRepo] ?? []).some((line) => line.text === "#91: retrying automatically now that grace-hopper uses gh CLI"),
+      ((try listed()).logs[orgRepo] ?? []).some((line) => line.text === "#92: retrying automatically now that grace-hopper uses gh CLI"),
+      ((try listed()).logs[orgRepo] ?? []).some((line) => line.text === "main: retrying CI watch automatically now that grace-hopper uses gh CLI"),
+    ]
+    try Effect.try(() => assert.deepStrictEqual(
+      [beforeSwitch, rightAfterSwitch, afterHealTick],
+      [
+        ["NeedsPerson", "MergeRefused", "NeedsPerson", "CannotPush", { watching: true, health: "Red", attempts: 0 }, true],
+        ["Found", "Found", "", ""],
+        ["Merged", "Merged", "Proposed", 1, true, true, true],
+      ],
+    ))
+  }
+})
+
+it.effect('A Maintainer pass automatically heals pre-existing stale OAuth 403 PRs and GaveUp CI watches when the handle is already on gh CLI (spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/maintainer/pr.md, "The person can send a pull request back for another round, and GitHub can close it"; spec/app/maintainer/ci.md, "The person can send a given-up branch back for another round")', () => effect {
+  const storage = try sync(() => memoryStorage())
+  const orgRepo = "AlphaPhone/alpha"
+  const sim = try sync(() => {
+    const made = simulation()
+    made.repos.repos.clear()
+    made.repos.origin = 0
+    made.github.onThisMac.push("grace-hopper")
+    const alpha = simRepo(made.repos, { id: orgRepo, may: { "grace-hopper": "admin" }, oauthRestricted: true })
+    alpha.branches.main?.push({ sha: mint(made.repos), at: -120, fate: "fail" })
+    alpha.pulls.push(simPull(made.repos, { number: 2595, title: "Pre-existing OAuth refusal", rounds: ["approve"] }, orgRepo))
+    return made
+  })
+  provide fresh(sim, storage) {
+    try GitHub.takeFromThisMac("grace-hopper")
+    try Accounts.add("Claude")
+    try Maintainer.follow({ id: orgRepo, base: "main", isPrivate: false })
+    try Maintainer.setAgent(orgRepo, "Claude", "", "sonnet")
+    try Maintainer.setWaitForCi(orgRepo, false)
+    try Maintainer.setFixCi(orgRepo, true)
+    try Maintainer.watchBranch(orgRepo, "main")
+    try Maintainer.start(orgRepo)
+    const pullSha = sim.repos.repos.get(orgRepo)?.pulls[0]?.pushes[0]?.sha ?? ""
+    const staleRefusal = "GitHub 403: Although you appear to have the correct authorization credentials, the AlphaPhone organization has enabled OAuth App access restrictions."
+    try edit((directory) => ({
+      ...directory,
+      projects: directory.projects.map((entry) => (
+        entry.id !== orgRepo ? entry : {
+          ...entry,
+          pulls: [{ number: 2595, title: "Pre-existing OAuth refusal", author: "ada-at-work", url: `https://github.com/${orgRepo}/pull/2595`, branch: "change-2595", sha: pullSha, said: staleRefusal, refusal: staleRefusal, guardedFiles: [] }],
+        }
+      )),
+    }))
+    try note(orgRepo, `main: the fix could not be proposed. ${staleRefusal}`, "Bad")
+    const world = try World
+    try sync(() => {
+      world.directory.flush()
+      storage.setItem(`pull/${orgRepo}/2595`, JSON.stringify({ stage: "NeedsPerson", ci: "Passing", head: 0, approvedHead: 0, attempts: 0, why: "MergeRefused", outside: false, guarded: false, changesRequested: false, mergedCi: "Passing", mergedWithoutWaiting: false, mergedGuardedPolicy: "GuardedInsiders", closedBy: "NotClosedByReview" }))
+      storage.setItem(`ci/${orgRepo}/main`, JSON.stringify({ watching: true, health: "GaveUp", attempts: 3 }))
+    })
+  }
+  provide fresh(sim, storage) {
+    try Maintainer.tick()
+    const prState = try Maintainer.pullNow(orgRepo, 2595)
+    const ciState = try Maintainer.watchNow(orgRepo, "main")
+    const logs = (try listed()).logs[orgRepo] ?? []
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        prState.stage,
+        ciState,
+        logs.some((line) => line.text === "#2595: retrying automatically now that grace-hopper uses gh CLI"),
+        logs.some((line) => line.text === "main: retrying CI watch automatically now that grace-hopper uses gh CLI"),
+      ],
+      [
+        "Merged",
+        { watching: true, health: "Proposed", attempts: 1 },
+        true,
+        true,
+      ],
+    ))
+  }
+})
+
+it.effect('Approved PRs hitting merge conflicts (405/409 or mergeable_state dirty) automatically transition to Fixing, resolve conflicts, push, re-review, and merge while non-conflict or unpushable refusals still go to NeedsPerson (spec/app/maintainer/pr.md, "A merge conflict on an approved pull request is resolved as a fix"; spec/app/maintainer/pr.md, "A merge GitHub refuses goes to the person")', () => effect {
+  const { sim, layer } = following([
+    { number: 101, title: "Conflict on merge PUT 405", mergeStatus: 405, refusal: "Pull Request is not mergeable", rounds: ["approve", "approve"] },
+    { number: 102, title: "Conflict reported by pullState dirty", mergeable: false, mergeableState: "dirty", rounds: ["approve", "approve"] },
+    { number: 103, title: "Non-conflict branch protection 405", mergeStatus: 405, refusal: "Required status check is expected.", rounds: ["approve"] },
+    { number: 104, title: "Unpushable fork conflict", author: "charles-b", association: "CONTRIBUTOR", headRepo: "charles-b/engine", branch: "fork-conflict", canModify: false, mergeable: false, mergeableState: "dirty", mergeStatus: 405, refusal: "Pull Request is not mergeable", rounds: ["approve"] },
+  ])
+  provide layer {
+    try begun()
+    try Maintainer.setWaitForCi(id, false)
+    try Maintainer.setRunsOutsideCode(id, true)
+    try Maintainer.tick()
+    const logs = (try listed()).logs[id] ?? []
+    const states = [try pull(101), try pull(102), try pull(103), try pull(104)]
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        ...states,
+        fate(sim, 101),
+        fate(sim, 102),
+        fate(sim, 103),
+        fate(sim, 104),
+        logs.some((line) => line.text.includes("#101: has merge conflicts with main; resolving conflicts automatically")),
+        logs.some((line) => line.text.includes("#102: has merge conflicts with main; resolving conflicts automatically")),
+      ],
+      [
+        "Merged Pending head 1 approved 1 attempts 1 NoReason",
+        "Merged Pending head 1 approved 1 attempts 1 NoReason",
+        "NeedsPerson Pending head 0 approved 0 attempts 0 MergeRefused",
+        "NeedsPerson Pending head 0 approved 0 attempts 0 MergeRefused",
+        "merged after 2 reviews and 2 pushes",
+        "merged after 2 reviews and 2 pushes",
+        "open after 1 reviews and 1 pushes",
+        "open after 1 reviews and 1 pushes",
+        true,
+        true,
+      ],
+    ))
+  }
+})
+
+it.effect('Watched CI branches in GaveUp or Proposed reset cleanly when a new commit lands, record proposedPulls links, and allow retrying Proposed branches (spec/app/maintainer/ci.md, "A new commit on a watched branch starts fresh"; spec/app/maintainer/ci.md, "The person can send a given-up branch back for another round")', () => effect {
+  const { sim, repo, layer } = following([], (found, world) => {
+    found.fixable = false
+    found.branches.main?.push({ sha: mint(world.repos), at: -120, fate: "fail" })
+    found.branches.develop = [{ sha: mint(world.repos), at: -120, fate: "fail" }]
+  })
+  provide layer {
+    try begun()
+    try Maintainer.setFixCi(id, true)
+    try Maintainer.watchBranches(id, ["main", "develop"])
+    try Maintainer.tick()
+    try later("35 seconds")
+    try later("35 seconds")
+    const mainGaveUp = try Maintainer.watchNow(id, "main")
+
+    try sync(() => { repo.fixable = true })
+    try Maintainer.retryCi(id, "develop")
+    try Maintainer.tick()
+    const developProposed = try Maintainer.watchNow(id, "develop")
+    const developLink = (try listed()).projects.find((entry) => entry.id === id)?.proposedPulls?.develop
+
+    const [freshMainSha, freshDevelopSha] = try sync(() => {
+      const m = mint(sim.repos)
+      const d = mint(sim.repos)
+      repo.branches.main?.push({ sha: m, at: 100, fate: "pass" })
+      repo.branches.develop?.push({ sha: d, at: 100, fate: "pass" })
+      return [m, d] as const
+    })
+    try later("35 seconds")
+    const afterNewCommits = [
+      try Maintainer.watchNow(id, "main"),
+      try Maintainer.watchNow(id, "develop"),
+      (try listed()).projects.find((entry) => entry.id === id)?.proposedPulls?.develop,
+      ((try listed()).logs[id] ?? []).some((line) => line.text === `main: new commit ${freshMainSha.slice(0, 7)}; watching fresh CI`),
+      ((try listed()).logs[id] ?? []).some((line) => line.text === `develop: new commit ${freshDevelopSha.slice(0, 7)}; watching fresh CI`),
+    ]
+
+    try sync(() => {
+      const firstFix = repo.pulls.find((found) => found.title === "Fix CI on develop")
+      if (firstFix) firstFix.state = "closed"
+      repo.branches.develop?.push({ sha: mint(sim.repos), at: 110, fate: "fail" })
+    })
+    try later("70 seconds")
+    const proposedAgain = try Maintainer.watchNow(id, "develop")
+    try Maintainer.retryCi(id, "develop")
+    const retriedProposed = try Maintainer.watchNow(id, "develop")
+
+    try Effect.try(() => assert.deepStrictEqual(
+      [mainGaveUp, developProposed, (developLink?.number ?? 0) > 0 && (developLink?.url ?? "").includes("/pull/"), afterNewCommits, proposedAgain, retriedProposed],
+      [
+        { watching: true, health: "GaveUp", attempts: 3 },
+        { watching: true, health: "Proposed", attempts: 1 },
+        true,
+        [
+          { watching: true, health: "Green", attempts: 0 },
+          { watching: true, health: "Green", attempts: 0 },
+          undefined,
+          true,
+          true,
+        ],
+        { watching: true, health: "Proposed", attempts: 1 },
+        { watching: true, health: "Red", attempts: 0 },
+      ],
+    ))
+  }
+})
+
+it.effect('CI fixer blocks pushing or opening a PR when only tool-owned files like spec/lock.json changed, and fix prompts forbid hand-editing tool-owned files or running pnpm accept (spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge")', () => effect {
+  const { repo, sim, layer } = following([
+    { number: 111, title: "Normal PR fix", rounds: ["fix", "approve"] },
+  ], (found, world) => {
+    found.ciFixFiles = ["spec/lock.json"]
+    found.branches.develop = [{ sha: mint(world.repos), at: -120, fate: "fail" }]
+  })
+  const prompts: string[] = []
+  sim.scripts.unshift((prompt) => {
+    if (prompt.startsWith("Fix ")) prompts.push(prompt)
+    return undefined
+  })
+  provide layer {
+    try begun()
+    try Maintainer.setWaitForCi(id, false)
+    try Maintainer.setFixCi(id, true)
+    try Maintainer.watchBranch(id, "develop")
+    try Maintainer.tick()
+    const logs = (try listed()).logs[id] ?? []
+    const fixCiPrs = repo.pulls.filter((found) => found.title === "Fix CI on develop")
+    const pushedFixBranches = Object.keys(repo.branches).filter((name) => name.startsWith("sloperator/fix-ci-develop-"))
+    const watchAfter = try Maintainer.watchNow(id, "develop")
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        fixCiPrs.length,
+        pushedFixBranches.length,
+        watchAfter,
+        logs.some((line) => line.text === "develop: CI fix only touched tool-owned files (spec/lock.json), which require owner approval — not opening a PR"),
+        prompts.length >= 2 && prompts.every((prompt) => prompt.includes("spec/lock.json") && prompt.includes("pnpm accept") && prompt.includes("AGENTS.md")),
+        Repo.isToolOwnedPath("spec/lock.json"),
+        Repo.isToolOwnedPath("apps/app/gen/foo.ts"),
+        Repo.isToolOwnedPath(".spec-cache/x"),
+        Repo.isToolOwnedPath("src/app.ts"),
+      ],
+      [
+        0,
+        0,
+        { watching: true, health: "Red", attempts: 1 },
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+      ],
+    ))
+  }
+})

@@ -19,7 +19,7 @@ schema Head { sha: string; ref: string; repo: HeadRepo | null }
 schema Base { ref: string }
 schema Merging { allow_merge_commit?: boolean | null; allow_squash_merge?: boolean | null; allow_rebase_merge?: boolean | null }
 schema PullFound { number: number; title: string; body?: string | null; html_url: string; draft?: boolean; user: Login | null; author_association: string; head: Head; base: Base }
-schema PullNow { state: string; merged: boolean; head: Head; maintainer_can_modify?: boolean }
+schema PullNow { state: string; merged: boolean; head: Head; maintainer_can_modify?: boolean; mergeable?: boolean | null; mergeable_state?: string | null }
 schema PullReview { user: Login | null; state: string }
 schema CommitHead { sha: string }
 schema FileFound { filename: string; previous_filename?: string }
@@ -64,11 +64,15 @@ export interface PullState {
   readonly merged: boolean
   readonly sha: string
   readonly pushable: boolean
+  readonly mergeable: boolean | null
+  readonly mergeableState: string
+  readonly conflict: boolean
 }
 
 export interface Merge {
   readonly merged: boolean
   readonly why: string
+  readonly conflict: boolean
 }
 
 export interface BranchRun {
@@ -131,9 +135,22 @@ effect function validRepo(repo: string) {
   return repo
 }
 
+const mergeConflictPattern = /not mergeable|merge conflict|out of date|base branch was modified/i
+
 export function guards(path: string): boolean {
   const parts = path.toLowerCase().split("/")
   return guardedFilenames.includes(parts.at(-1) ?? "") || parts.slice(0, -1).some((part) => guardedDirectories.includes(part))
+}
+
+export function isToolOwnedPath(path: string): boolean {
+  const normalized = path.replace(/^\/+/, "")
+  return (
+    normalized === "spec/lock.json" ||
+    normalized.endsWith("/spec/lock.json") ||
+    normalized === "lemmascript.json" ||
+    normalized.endsWith("/lemmascript.json") ||
+    /(?:^|\/)(?:gen|\.spec-cache|\.studio)\//.test(normalized)
+  )
 }
 
 function mergeMethodOf(settings: Merging): MergeMethod {
@@ -198,7 +215,10 @@ export effect function pullState(handle: string, repo: string, number: number) {
   const found = try shaped(PullNow, try github(handle, "GET", `/repos/${repo}/pulls/${number}`), "pull request")
   const headRepo = found.head.repo?.full_name ?? ""
   const pushable = sameName(headRepo, repo) || (headRepo !== "" && (found.maintainer_can_modify ?? false))
-  return { open: found.state === "open", merged: found.merged, sha: found.head.sha, pushable } satisfies PullState
+  const mergeable = found.mergeable ?? null
+  const mergeableState = (found.mergeable_state ?? "").toLowerCase()
+  const conflict = mergeableState === "dirty" || mergeableState === "behind" || (mergeable === false && mergeableState !== "blocked" && mergeableState !== "draft")
+  return { open: found.state === "open", merged: found.merged, sha: found.head.sha, pushable, mergeable, mergeableState, conflict } satisfies PullState
 }
 
 export effect function guardedFiles(handle: string, repo: string, number: number) {
@@ -271,11 +291,13 @@ export effect function closePull(handle: string, repo: string, number: number) {
 
 export effect function mergePinned(handle: string, repo: string, number: number, sha: string) {
   const settings = Option.getOrElse(Schema.decodeUnknownOption(Merging)(try github(handle, "GET", `/repos/${repo}`)), (): Merging => ({}))
-  return github(handle, "PUT", `/repos/${repo}/pulls/${number}/merge`, { sha, merge_method: mergeMethodOf(settings) }) |> Effect.map(%, (): Merge => ({ merged: true, why: "" })) catch effect (error) => match (error) {
+  return github(handle, "PUT", `/repos/${repo}/pulls/${number}/merge`, { sha, merge_method: mergeMethodOf(settings) }) |> Effect.map(%, (): Merge => ({ merged: true, why: "", conflict: false })) catch effect (error) => match (error) {
     when GitHubRefused: do {
       const permanent403 = error.status === 403 && !isRateLimitRefusal(error.status, error.body)
       if (!permanent403 && error.status !== 405 && error.status !== 409 && error.status !== 422) throw error
-      const answer: Merge = { merged: false, why: describeGitHubRefusal(error.status, error.body) }
+      const why = describeGitHubRefusal(error.status, error.body)
+      const conflict = (error.status === 405 || error.status === 409) && mergeConflictPattern.test(why)
+      const answer: Merge = { merged: false, why, conflict }
       answer
     };
     default: throw error;
@@ -284,9 +306,9 @@ export effect function mergePinned(handle: string, repo: string, number: number,
 
 export effect function branchRun(handle: string, repo: string, branch: string) {
   try validRepo(repo)
-  const headSha = github(handle, "GET", `/repos/${repo}/commits/${encodeURIComponent(branch)}`) |> Effect.map(%, (found) => Option.getOrUndefined(Schema.decodeUnknownOption(CommitHead)(found))?.sha ?? "") catch () => ""
-  const runs = (try shaped(Runs, try github(handle, "GET", paging(`/repos/${repo}/actions/runs?branch=${encodeURIComponent(branch)}${headSha !== "" ? `&head_sha=${encodeURIComponent(headSha)}` : ""}`, 1)), "runs")).workflow_runs
-  const targetSha = headSha !== "" ? headSha : (runs[0]?.head_sha ?? "")
+  const branchHead = github(handle, "GET", `/repos/${repo}/commits/${encodeURIComponent(branch)}`) |> Effect.map(%, (found) => Option.getOrUndefined(Schema.decodeUnknownOption(CommitHead)(found))?.sha ?? "") catch () => ""
+  const runs = (try shaped(Runs, try github(handle, "GET", paging(`/repos/${repo}/actions/runs?branch=${encodeURIComponent(branch)}${branchHead !== "" ? `&head_sha=${encodeURIComponent(branchHead)}` : ""}`, 1)), "runs")).workflow_runs
+  const targetSha = branchHead !== "" ? branchHead : (runs[0]?.head_sha ?? "")
   const head = targetSha === "" ? [] : runs.filter((run) => run.head_sha === targetSha)
   const latest = head[0]
   if (!latest) return { ci: "NoChecks", sha: targetSha, run: 0, url: "" } satisfies BranchRun
@@ -628,6 +650,15 @@ export effect function checkOutCommit(handle: string, dir: string, sha: string, 
   const has = (try spawned(handle, dir, ["cat-file", "-e", `${sha}^{commit}`])).code === 0
   if (!has) try ignore(gitFetch(handle, dir, ["origin", sha]))
   return try landed(handle, dir, branch === "" ? ["--detach"] : ["-B", branch], sha)
+}
+
+export effect function headSha(handle: string, dir: string) {
+  return try git(handle, dir, ["rev-parse", "HEAD"], diffSeconds)
+}
+
+export effect function changedFilesBetween(handle: string, dir: string, fromSha: string, toSha: string) {
+  const out = git(handle, dir, ["diff", "--name-only", `${fromSha}..${toSha}`], diffSeconds) catch () => ""
+  return out.split("\n").map((line) => line.trim()).filter((line) => line !== "")
 }
 
 export effect function commitAll(handle: string, dir: string, message: string) {
