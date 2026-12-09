@@ -621,6 +621,11 @@
         "a2595303ac83",
         "6d4a6d3e3148"
       ],
+      "Story: Review, fix, finish and merge / A merge that loses a race for its base branch is asked for again": [
+        "a744c03564d7",
+        "0180ff23ccf7",
+        "6d4a6d3e3148"
+      ],
       "Story: Review, fix, finish and merge / A merge conflict on an approved pull request is resolved as a fix": [
         "bae68153a763",
         "015121982dcb",

@@ -7,7 +7,7 @@ import { Machine as ProjectMachine, canBeat, canHoldFor, canRelease, canTake, ca
 import type { Event as WatchEvent } from "../gen/app__maintainer__ci.effect.vibe"
 import { Machine as WatchMachine, canBeginFix, canDeferFix, canGoGreen, canGoRed, canNewCommit, canRetry as canRetryCi } from "../gen/app__maintainer__ci.effect.vibe"
 import type { CloseReason, Event as PrEvent, Pr, Verdict } from "../gen/app__maintainer__pr.effect.vibe"
-import { Machine as PrMachine, canDeferMerge, canDeferToAuthor, canLoseBox, canMerge, canReportChangesRequested, canReportCi, canRetry as canRetryPr, maxAttempts, mayRunCode, mayTouchGuarded, open as isOpen } from "../gen/app__maintainer__pr.effect.vibe"
+import { Machine as PrMachine, canDeferMerge, canDeferToAuthor, canRetryMerge, canLoseBox, canMerge, canReportChangesRequested, canReportCi, canRetry as canRetryPr, maxAttempts, mayRunCode, mayTouchGuarded, open as isOpen } from "../gen/app__maintainer__pr.effect.vibe"
 import * as Accounts from "./accounts.vibe"
 import { type Confinement, type Done, ModelUnavailable, NoAccount, OutOfUsage, confines, runAgent } from "./agent.vibe"
 import * as Boat from "./boat.vibe"
@@ -1131,7 +1131,7 @@ effect function landed(id: string, entry: ProjectEntry, now: Project, pull: Repo
   const prKey = prKeyOf(id, pull.number)
   const live = try Repo.pullState(entry.handle, id, pull.number)
   if (!live.merged) mergedBases?.add(pull.base)
-  const answer = live.merged ? { merged: true, why: "", conflict: false, pendingChecks: false } : try Repo.mergePinned(entry.handle, id, pull.number, sha)
+  const answer = live.merged ? { merged: true, why: "", conflict: false, pendingChecks: false, raced: false } : try Repo.mergePinned(entry.handle, id, pull.number, sha, pull.base)
   if (answer.merged) {
     mergedBases?.add(pull.base)
     try pr(id, pull.number, { type: "merged" })
@@ -1151,6 +1151,11 @@ effect function landed(id: string, entry: ProjectEntry, now: Project, pull: Repo
       try note(id, `#${pull.number}: waiting for required status checks to report on ${short(sha)}`)
       return false
     }
+  }
+  if (answer.raced && canRetryMerge(try pullNow(id, pull.number))) {
+    try pr(id, pull.number, { type: "retryMerge" })
+    try note(id, `#${pull.number}: ${pull.base} moved while GitHub was merging ${short(sha)}; asking again on the next pass`)
+    return false
   }
   const baseWhy = publishable(answer.why)
   if (answer.conflict) {
@@ -1506,9 +1511,10 @@ effect function kept(id: string, entry: ProjectEntry, branch: string, pulls: rea
 }
 
 effect function resting(id: string) {
+  const waitForCi = (try projectNow(id)).waitForCi
   for (const known of (try entryOf(id)).pulls) {
     const state = try pullNow(id, known.number)
-    if (state.stage === "Approved") return state.changesRequested ? `#${known.number} waits for changes requested` : `#${known.number} waits for CI`
+    if (state.stage === "Approved") return state.changesRequested ? `#${known.number} waits for changes requested` : state.ci === "Pending" && waitForCi ? `#${known.number} waits for CI` : `#${known.number} waits to merge`
   }
   return ""
 }

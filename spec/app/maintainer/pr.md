@@ -344,6 +344,27 @@ pure val eval_witness_canDeferMerge =
    ("merge", true, M::GuardedInsiders), "deferMerge")
 ```
 
+### A merge that loses a race for its base branch is asked for again
+
+When another merge or push lands on the base branch while GitHub is merging,
+GitHub refuses with "Base branch was modified". Nothing conflicts and the pull
+request did not change, so it keeps its approval, its checks and its tries,
+and Sloperator asks for the merge again on its next pass. Sloperator merges
+into one base branch one pull request at a time, so its own parallel work
+does not race itself.
+
+```quint
+pure def canRetryMerge(p: Pr): bool = p.stage == Merging
+pure def retryMerge(p: Pr): Pr = { ...p, stage: Approved }
+pure def stepALostMergeRaceKeepsTheApproval(before: Pr, via: str, after: Pr): bool =
+  via == "retryMerge" implies
+    (after.stage == Approved and after.approvedHead == before.approvedHead and after.head == before.head and
+     after.ci == before.ci and after.attempts == before.attempts)
+pure val eval_witness_canRetryMerge =
+  (("see", false, false), "beginReview", ("judge", Approve, true, M::GuardedInsiders, M::FixAndMerge),
+   ("reportCi", Passing), ("merge", true, M::GuardedInsiders), "retryMerge")
+```
+
 ### A merge conflict on an approved pull request is resolved as a fix
 
 When an approved pull request conflicts with or falls behind its base branch
