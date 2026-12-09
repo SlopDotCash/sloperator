@@ -35,7 +35,7 @@ Data lives in `~/Library/Application Support/Sloperator`, secrets in the Keychai
 
 ### Linux
 
-Runs on x86-64 Linux with WebKitGTK 4.1 (Ubuntu 22.04+, Debian 12+, Fedora 39+, Arch). Each release ships `Sloperator-<version>-x86_64.AppImage`, `Sloperator-<version>-amd64.deb` and `Sloperator-<version>-x86_64.rpm`. Secrets go to the Secret Service (GNOME Keyring, KWallet or any `org.freedesktop.secrets` provider must be running) under `cash.slop.sloperator`; data lives in `$XDG_DATA_HOME/Sloperator` (`~/.local/share/Sloperator`). The tray icon needs a StatusNotifier/AppIndicator host (GNOME needs the AppIndicator extension); without one, launching Sloperator again brings the hidden window back. PTY sign-ins use util-linux `script`, and links open with `xdg-open`.
+Runs on x86-64 Linux with WebKitGTK 4.1 (Ubuntu 22.04+, Debian 12+, Fedora 39+, Arch). Each release ships `Sloperator-<version>-x86_64.AppImage`, `Sloperator-<version>-amd64.deb` and `Sloperator-<version>-x86_64.rpm`. Secrets go to the Secret Service (GNOME Keyring, KWallet or any `org.freedesktop.secrets` provider must be running) under `cash.slop.sloperator`; data lives in `$XDG_DATA_HOME/Sloperator` (`~/.local/share/Sloperator`). The tray icon needs a StatusNotifier/AppIndicator host (GNOME needs the AppIndicator extension). Closing the window hides it to the tray when one is shown and quits otherwise, and **Sloperator → Quit Sloperator** (Ctrl+Q) always quits. PTY sign-ins use util-linux `script`, and links open with `xdg-open`.
 
 Building locally needs Rust (stable) and the WebKitGTK toolchain:
 
@@ -46,7 +46,7 @@ pnpm desktop:build:linux  # desktop/target/release/bundle/{appimage,deb,rpm}
 
 ## Release
 
-Set `version` in `desktop/Cargo.toml` (and the other files the workflow checks), commit, and push the tag `v<version>`. `.github/workflows/release.yml` builds the Linux AppImage, .deb and .rpm on Ubuntu (no Apple secrets needed) and the universal DMG on macOS; for the DMG it signs both `Sloperator.app` and the DMG with Developer ID + Hardened Runtime, notarizes and staples both with Apple, verifies them with `codesign`, `xcrun stapler validate`, and `spctl --assess`, and attaches everything to the same GitHub release. The macOS job of a tagged release fails fast if signing or notarization secrets are missing (an unsigned test build is only allowed via `workflow_dispatch` with `allow_unsigned=true`).
+Set `version` in `desktop/Cargo.toml` (and the other files the workflow checks), commit, and push the tag `v<version>`. `.github/workflows/release.yml` builds the Linux AppImage, .deb and .rpm on Ubuntu (no Apple secrets needed) and the universal DMG on macOS; for the DMG it signs both `Sloperator.app` and the DMG with Developer ID + Hardened Runtime, notarizes and staples both with Apple, verifies them with `codesign`, `xcrun stapler validate`, and `spctl --assess`, and attaches everything to a draft release that a `prepare` job creates for the tag. A final `publish` job publishes it once either platform succeeded and marks it Latest only when the DMG is attached and the tag is the highest version, so `releases/latest/download/Sloperator.dmg` always resolves. The macOS job of a tagged release fails fast if signing or notarization secrets are missing (an unsigned test build is only allowed via `workflow_dispatch` with `allow_unsigned=true`).
 
 Required GitHub repository secrets for CI releases:
 

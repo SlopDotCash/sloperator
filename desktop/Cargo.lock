@@ -3699,6 +3699,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
  "tokio",
+ "zbus 5.19.0",
 ]
 
 [[package]]

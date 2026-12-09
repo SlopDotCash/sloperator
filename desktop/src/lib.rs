@@ -293,7 +293,9 @@ impl Drop for GroupKillGuard {
 }
 
 async fn ask_shell_path(program: &str, args: &[String], wait: Duration) -> Option<String> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    platform::clean_env(&mut command);
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -389,6 +391,7 @@ fn widened(found: &str) -> String {
         ".local/bin",
         ".volta/bin",
         ".local/share/mise/shims",
+        platform::PNPM_HOME,
         ".fnm/current/bin",
         ".nvm/current/bin",
         ".bun/bin",
@@ -407,7 +410,7 @@ fn widened(found: &str) -> String {
         .map(str::to_owned);
     let mut parts: Vec<String> = Vec::new();
     for part in found.split(':').map(str::to_owned).chain(near).chain(far) {
-        if !part.is_empty() && !parts.contains(&part) {
+        if !part.is_empty() && !parts.contains(&part) && !platform::bundled(&part) {
             parts.push(part);
         }
     }
@@ -505,14 +508,14 @@ fn is_installable_program(program: &str) -> bool {
 fn install_plan(program: &str, path: &str) -> Result<InstallSpec, Failure> {
     match program {
         "gh" => {
-            let brew = locate_tool("brew", path).ok_or_else(|| Failure {
-                reason: "Missing",
-                why: platform::GH_MISSING.to_owned(),
-            })?;
-            Ok(InstallSpec {
-                program: brew,
-                args: vec!["install".to_owned(), "gh".to_owned()],
-            })
+            if let Some(brew) = locate_tool("brew", path) {
+                Ok(InstallSpec {
+                    program: brew,
+                    args: vec!["install".to_owned(), "gh".to_owned()],
+                })
+            } else {
+                platform::gh_fallback()
+            }
         }
         "git" => {
             if let Some(brew) = locate_tool("brew", path) {
@@ -1562,6 +1565,7 @@ async fn run_install(
     }
     let spec = install_plan(program, &path)?;
     let mut process = Command::new(&spec.program);
+    platform::clean_env(&mut process);
     process
         .args(&spec.args)
         .env("PATH", &path)
@@ -2318,7 +2322,13 @@ pub fn run() {
             host_notify,
             host_attention
         ])
+        .on_menu_event(|app, event| {
+            if event.id() == "quit" {
+                request_quit(app);
+            }
+        })
         .setup(|app| {
+            platform::app_menu(app.handle())?;
             build_tray(app.handle())?;
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -2330,7 +2340,11 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == MAIN_WINDOW {
                     api.prevent_close();
-                    let _ = window.hide();
+                    if platform::tray_shown() {
+                        let _ = window.hide();
+                    } else {
+                        request_quit(window.app_handle());
+                    }
                 }
             }
         })
@@ -2679,10 +2693,7 @@ mod tests {
                 args: vec!["install".into(), "gh".into()],
             }
         );
-        assert_eq!(
-            install_plan("gh", &empty_path).unwrap_err().reason,
-            "Missing"
-        );
+        assert_eq!(install_plan("gh", &empty_path), platform::gh_fallback());
         assert_eq!(
             install_plan("git", &tools_path).expect("git with brew"),
             InstallSpec {

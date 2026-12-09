@@ -32,6 +32,7 @@ core-foundation-sys = "0.8"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+zbus = "5"
 
 [profile.release]
 codegen-units = 1

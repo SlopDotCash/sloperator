@@ -18,7 +18,8 @@ use super::{failed, Failure};
 
 pub const FALLBACK_SHELL: &str = "/bin/zsh";
 pub const PTY_SHELL: Option<&str> = None;
-pub const NEAR_PATHS: &[&str] = &["Library/pnpm"];
+pub const PNPM_HOME: &str = "Library/pnpm";
+pub const NEAR_PATHS: &[&str] = &[];
 pub const FAR_PATHS: &[&str] = &["/opt/homebrew/bin"];
 pub const CODEX_BREW_ARGS: &[&str] = &["install", "--cask", "codex"];
 const ITEM_NOT_FOUND: i32 = -25300;
@@ -83,6 +84,25 @@ pub fn tray_icon<R: tauri::Runtime>(
     builder: tauri::tray::TrayIconBuilder<R>,
 ) -> tauri::tray::TrayIconBuilder<R> {
     builder.icon_templated(tauri::include_image!("icons/tray.png"))
+}
+
+pub fn bundled(_part: &str) -> bool {
+    false
+}
+
+pub fn tray_shown() -> bool {
+    true
+}
+
+pub fn app_menu<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> tauri::Result<()> {
+    Ok(())
+}
+
+pub fn gh_fallback() -> Result<super::InstallSpec, Failure> {
+    Err(Failure {
+        reason: "Missing",
+        why: GH_MISSING.to_owned(),
+    })
 }
 
 pub fn git_fallback() -> Result<super::InstallSpec, Failure> {
