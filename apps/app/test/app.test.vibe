@@ -1641,11 +1641,11 @@ it.effect('CLI checks treat an unconfigured git shim as missing, installCli inst
   }
 })
 
-it.effect(`An added Antigravity account's agent commits as the person with their global ignore and includes, keeps gh signed in, and leaves a GIT_CONFIG_GLOBAL or BASH_ENV the person set (spec/app/accounts/index.md, "An added account's agent runs every command as the person")`, () => effect {
+it.effect(`An added Antigravity account's agent commits as the person with their global ignore and includes, keeps gh signed in, and leaves a GIT_CONFIG_GLOBAL or BASH_ENV the person set, expanding $HOME in it and skipping a missing one quietly as bash does (spec/app/accounts/index.md, "An added account's agent runs every command as the person")`, () => effect {
   const { sim, layer } = withFixer()
   provide layer {
     const agy = try Accounts.add("Antigravity")
-    try sync(() => { sim.vendors.attempts.push(() => ["git commit -m 'Fix it'", "gh auth status"]) })
+    try sync(() => { sim.vendors.attempts.push(() => ["git commit -m 'Fix it'", "gh auth status", "printenv WORK_MODE"]) })
     const asThePerson = effect function () {
       const done = try worked("Antigravity")
       const run = sim.vendors.runs.findLast((each) => each.program === "agy")
@@ -1653,26 +1653,38 @@ it.effect(`An added Antigravity account's agent commits as the person with their
       const tools = script === undefined ? "" : (try sync(() => sim.host.files.read(script))) ?? ""
       return [done, Object.keys(run?.env ?? {}).sort(), run?.commands.map((each) => each.sees), tools.split("\n").filter((line) => line !== "")]
     }
-    const plain = try asThePerson()
-    try sync(() => {
-      sim.host.user.env = { ...sim.host.user.env, GIT_CONFIG_GLOBAL: "/home/ada/work.gitconfig", BASH_ENV: "/home/ada/.bash_env" }
+    const personsBashEnv = (value: string) => sync(() => {
+      sim.host.user.env = { ...sim.host.user.env, GIT_CONFIG_GLOBAL: "/home/ada/work.gitconfig", BASH_ENV: value }
       sim.host.user.files.set("/home/ada/work.gitconfig", "user.name = Ada at Work\nuser.email = ada@work.example")
+      sim.host.user.files.set("/home/ada/.bash_env", "export WORK_MODE=on")
     })
+    const plain = try asThePerson()
+    try personsBashEnv("$HOME/.bash_env")
     const preset = try asThePerson()
+    try personsBashEnv("$HOME/.missing_env")
+    const missing = try asThePerson()
+    const restored = (bashEnv: readonly string[]) => ["export HOME='/home/ada'", "unset SSH_CONNECTION", ...bashEnv]
+    const sourcing = 'eval "sloperator_env=\\"$BASH_ENV\\""; [ -r "$sloperator_env" ] && . "$sloperator_env"; unset sloperator_env'
     try Effect.try(() => assert.deepStrictEqual(
-      [plain, preset],
+      [plain, preset, missing],
       [
         [
           `Fixed it. ${agy}`,
           ["BASH_ENV", "HOME", "SSH_CONNECTION"],
-          ["Ada Lovelace <ada@analytical.engine>, signed, ignoring .env", "Logged in to github.com"],
-          ["export HOME='/home/ada'", "unset SSH_CONNECTION", "unset BASH_ENV"],
+          ["Ada Lovelace <ada@analytical.engine>, signed, ignoring .env", "Logged in to github.com", ""],
+          restored(["unset BASH_ENV"]),
         ],
         [
           `Fixed it. ${agy}`,
           ["BASH_ENV", "HOME", "SSH_CONNECTION"],
-          ["Ada at Work <ada@work.example>", "Logged in to github.com"],
-          ["export HOME='/home/ada'", "unset SSH_CONNECTION", "export BASH_ENV='/home/ada/.bash_env'", ". '/home/ada/.bash_env'"],
+          ["Ada at Work <ada@work.example>", "Logged in to github.com", "on"],
+          restored(["export BASH_ENV='$HOME/.bash_env'", sourcing]),
+        ],
+        [
+          `Fixed it. ${agy}`,
+          ["BASH_ENV", "HOME", "SSH_CONNECTION"],
+          ["Ada at Work <ada@work.example>", "Logged in to github.com", ""],
+          restored(["export BASH_ENV='$HOME/.missing_env'", sourcing]),
         ],
       ],
     ))

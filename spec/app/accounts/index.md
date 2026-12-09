@@ -168,7 +168,8 @@ An added Antigravity account keeps its sign-in apart by giving the Antigravity C
 its own `HOME`, because that is the only place it looks for its file. The
 commands the agent runs must not inherit that: each one gets back the person's
 own `HOME`, and the person's own SSH marker and `BASH_ENV` (or none, as they had
-them), before it starts. So git, gh, mise and ssh read the person's own files and
+them), before it starts; the person's `BASH_ENV` is then read the way bash reads
+it, with `$HOME` and the like expanded and a missing file skipped quietly. So git, gh, mise and ssh read the person's own files and
 keys, follow `~` to the person's home, honour the person's global ignore file,
 and commit as the person. A local account, or one whose provider keeps its
 sign-in apart without moving `HOME`, changes nothing.

@@ -247,6 +247,7 @@ effect function runCli(entry: Pick<AccountEntry, "id" | "provider" | "local">, a
 }
 
 const personsNames = ["HOME", "SSH_CONNECTION", "BASH_ENV"]
+const sourceLikeBash = 'eval "sloperator_env=\\"$BASH_ENV\\""; [ -r "$sloperator_env" ] && . "$sloperator_env"; unset sloperator_env'
 const quoted = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
 
 effect function toolsAsThePerson(home: string) {
@@ -258,7 +259,7 @@ effect function toolsAsThePerson(home: string) {
     const value = person[name]
     return value === undefined ? `unset ${name}` : `export ${name}=${quoted(value)}`
   })
-  const sourced = person.BASH_ENV === undefined ? [] : [`. ${quoted(person.BASH_ENV)}`]
+  const sourced = person.BASH_ENV === undefined ? [] : [sourceLikeBash]
   const script = `${home}/.sloperator-tools`
   try host.write(script, `${[...restore, ...sourced].join("\n")}\n`)
   return { BASH_ENV: script }

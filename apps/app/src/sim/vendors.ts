@@ -136,16 +136,36 @@ function claudeWhere(args: readonly string[], command: string): Where {
   return !chained(command) && allowed.some((rule) => rule.test(command)) ? placed(command) : "Refused";
 }
 
-function shellEnv(user: SimUser, env: Readonly<Record<string, string>>, files: Files | undefined): Readonly<Record<string, string>> {
-  const shell: Record<string, string> = { ...user.env, ...env };
-  const sourced = shell.BASH_ENV === undefined ? undefined : files?.read(shell.BASH_ENV) ?? user.files.get(shell.BASH_ENV);
-  for (const line of (sourced ?? "").split("\n")) {
-    const set = /^export ([A-Z_]+)='(.*)'$/.exec(line);
+interface Shell {
+  readonly env: Readonly<Record<string, string>>;
+  readonly said: readonly string[];
+}
+
+function sourced(user: SimUser, text: string, into: Record<string, string>, said: string[], files: Files | undefined): void {
+  for (const line of text.split("\n")) {
+    const set = /^export ([A-Z_]+)=(?:'(.*)'|(\S*))$/.exec(line);
     const unset = /^unset ([A-Z_]+)$/.exec(line);
-    if (set?.[1] !== undefined && set[2] !== undefined) shell[set[1]] = set[2].replaceAll("'\\''", "'");
-    else if (unset?.[1] !== undefined) Reflect.deleteProperty(shell, unset[1]);
+    const dotted = /^\. '(.*)'$/.exec(line);
+    if (set?.[1] !== undefined) into[set[1]] = (set[2] ?? set[3] ?? "").replaceAll("'\\''", "'");
+    else if (unset?.[1] !== undefined) Reflect.deleteProperty(into, unset[1]);
+    else if (dotted?.[1] !== undefined) {
+      const found = user.files.get(dotted[1]);
+      if (found === undefined) said.push(`${dotted[1]}: No such file or directory`);
+      else sourced(user, found, into, said, files);
+    } else if (line.startsWith('eval "sloperator_env=')) {
+      const path = (into.BASH_ENV ?? "").replace(/^\$(?:HOME|\{HOME\})(?=\/)/, into.HOME ?? "");
+      const found = user.files.get(path);
+      if (found !== undefined) sourced(user, found, into, said, files);
+    }
   }
-  return shell;
+}
+
+function shellEnv(user: SimUser, env: Readonly<Record<string, string>>, files: Files | undefined): Shell {
+  const shell: Record<string, string> = { ...user.env, ...env };
+  const said: string[] = [];
+  const script = shell.BASH_ENV === undefined ? undefined : files?.read(shell.BASH_ENV) ?? user.files.get(shell.BASH_ENV);
+  if (script !== undefined) sourced(user, script, shell, said, files);
+  return { env: shell, said };
 }
 
 function gitConfig(user: SimUser, home: string, path: string, into: Map<string, string>): void {
@@ -160,7 +180,8 @@ function gitConfig(user: SimUser, home: string, path: string, into: Map<string, 
 
 function sees(user: SimUser, env: Readonly<Record<string, string>>, files: Files | undefined, command: string): string {
   const tool = command.split(" ")[0] ?? "";
-  const shell = shellEnv(user, env, files);
+  const { env: shell, said } = shellEnv(user, env, files);
+  const told = (text: string) => [...said, text].filter((part) => part !== "").join("; ");
   const home = shell.HOME ?? "";
   const config = shell.XDG_CONFIG_HOME ?? `${home}/.config`;
   if (tool === "git") {
@@ -168,10 +189,11 @@ function sees(user: SimUser, env: Readonly<Record<string, string>>, files: Files
     for (const path of shell.GIT_CONFIG_GLOBAL === undefined ? [`${config}/git/config`, `${home}/.gitconfig`] : [shell.GIT_CONFIG_GLOBAL]) gitConfig(user, home, path, read);
     const ignore = read.get("core.excludesFile") ?? `${config}/git/ignore`;
     const who = read.has("user.name") ? `${read.get("user.name") ?? ""} <${read.get("user.email") ?? ""}>` : "Author identity unknown";
-    return [who, ...(read.has("user.signingKey") ? ["signed"] : []), ...(user.files.has(ignore) ? [`ignoring ${user.files.get(ignore) ?? ""}`] : [])].join(", ");
+    return told([who, ...(read.has("user.signingKey") ? ["signed"] : []), ...(user.files.has(ignore) ? [`ignoring ${user.files.get(ignore) ?? ""}`] : [])].join(", "));
   }
-  if (tool === "gh") return user.files.has(`${shell.GH_CONFIG_DIR ?? `${config}/gh`}/hosts.yml`) ? "Logged in to github.com" : "You are not logged into any GitHub hosts";
-  return "";
+  if (tool === "gh") return told(user.files.has(`${shell.GH_CONFIG_DIR ?? `${config}/gh`}/hosts.yml`) ? "Logged in to github.com" : "You are not logged into any GitHub hosts");
+  if (tool === "printenv") return told(shell[command.split(" ")[1] ?? ""] ?? "");
+  return told("");
 }
 
 const wheres: Record<string, (args: readonly string[], command: string) => Where> = {
