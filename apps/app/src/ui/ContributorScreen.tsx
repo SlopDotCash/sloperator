@@ -1,112 +1,22 @@
 // spec/app/contributor/index.md, "Story: Contribute where it pays most"; spec/app/contributor/item.md, "Story: Do everything there is to do"; spec/app/traces/index.md, "Story: Store my traces in slop.cash"
 import { Alert, Button, Checkbox, Dialog, DialogContent, DialogTitle, EmptyState, Input, Label, Select, Textarea, cn } from "@repo/ui";
-import { Effect, Exit, Stream } from "effect";
 import { ChevronDown, ChevronRight, CircleDollarSign } from "lucide-react";
-import { useCallback, useState, useSyncExternalStore } from "react";
+import { useState } from "react";
 import { useMachine as useBoat } from "../../gen/app__boat.react.ts";
 import { useMachine as useQueue } from "../../gen/app__contributor.react.ts";
 import type { Queue } from "../../gen/app__contributor.ts";
 import { useMachine as useItem } from "../../gen/app__contributor__item.react.ts";
-import { type Item, type Stage, droppedAsRefused, maxAttempts } from "../../gen/app__contributor__item.ts";
-import { Machine as TraceMachine } from "../../gen/app__traces.effect.vibe";
+import { maxAttempts } from "../../gen/app__contributor__item.ts";
 import { useMachine as useTrace } from "../../gen/app__traces.react.ts";
-import { onThisMac, waitsForSignIn, type Trace } from "../../gen/app__traces.ts";
+import { onThisMac } from "../../gen/app__traces.ts";
 import * as Contributor from "../contributor.vibe";
 import * as Traces from "../traces.vibe";
-import type { CycleScope, FundedEntry, ItemEntry, TraceEntry } from "../world.ts";
+import type { FundedEntry, ItemEntry, TraceEntry } from "../world.ts";
 import { Dot, Failed, Out, Row, Screen, Tip, type Tone } from "./bits.tsx";
-import { type Acting, clock, contributorShown, createIncrementalStore, money, providerNames, useAct, useDirectory, useSloperator } from "./here.ts";
+import { type Acting, clock, contributorShown, money, providerNames, useAct, useDirectory, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
 import { SlopSignIn } from "./SlopSignIn.tsx";
-
-const kinds: readonly { kind: ItemEntry["kind"]; label: string }[] = [
-  { kind: "Gap", label: "Gaps" },
-  { kind: "Issue", label: "Issues" },
-  { kind: "Review", label: "Reviews" },
-  { kind: "Proof", label: "Proof" },
-];
-
-const staged: Record<Stage, { tone: Tone; label: string }> = {
-  Unseen: { tone: "Idle", label: "Not looked at" },
-  Found: { tone: "Idle", label: "To do" },
-  Skipped: { tone: "Idle", label: "Skipped: someone has it" },
-  Working: { tone: "Live", label: "Working" },
-  Submitted: { tone: "Warn", label: "Submitted" },
-  Done: { tone: "Ok", label: "Done" },
-  Dropped: { tone: "Bad", label: "Dropped: no proof" },
-};
-
-type TraceStanding = "Recording" | "Sending" | "Stored" | "StoredOnly" | "Refused" | "Withheld" | "Waiting" | "Here";
-
-const traceShown: Record<TraceStanding, { tone: Tone; label: string }> = {
-  Recording: { tone: "Live", label: "Recording" },
-  Sending: { tone: "Live", label: "Storing in slop.cash" },
-  Stored: { tone: "Ok", label: "Stored in slop.cash · permanent" },
-  StoredOnly: { tone: "Ok", label: "Stored in slop.cash · permanent · removed from this Mac" },
-  Refused: { tone: "Bad", label: "Refused by slop.cash" },
-  Withheld: { tone: "Idle", label: "Withheld" },
-  Waiting: { tone: "Warn", label: "Waiting for your approval on slop.cash" },
-  Here: { tone: "Idle", label: "Stays on this Mac" },
-};
-
-const cycleOptions: readonly { value: CycleScope; label: string; tip: string }[] = [
-  { value: "CycleAccount", label: "Account", tip: "Stay on the selected account only" },
-  { value: "CycleProvider", label: "Provider", tip: "Cycle active accounts from this provider" },
-  { value: "CycleAll", label: "All", tip: "Cycle active accounts across Claude, ChatGPT, and Antigravity" },
-];
-
-function traceStanding(state: Trace, entry: TraceEntry): TraceStanding {
-  if (state.sending) return "Sending";
-  if (state.stage === "Stored") return state.discarded ? "StoredOnly" : "Stored";
-  if (state.stage === "Refused" || state.stage === "Recording") return state.stage;
-  if (!state.share) return "Withheld";
-  return entry.kind === "Contributor" && waitsForSignIn(state) ? "Waiting" : "Here";
-}
-
-function traceSize(bytes: number): string {
-  return bytes < 1024 ? `${bytes} B` : bytes < 1_048_576 ? `${(bytes / 1024).toFixed(1)} kB` : `${(bytes / 1_048_576).toFixed(1)} MB`;
-}
-
-function traceAge(seconds: number): string {
-  const past = Math.max(0, seconds);
-  return past < 60 ? "now" : past < 3600 ? `${Math.floor(past / 60)} min` : past < 86_400 ? `${Math.floor(past / 3600)} h` : `${Math.floor(past / 86_400)} d`;
-}
-
-const traceRef = (entry: TraceEntry): string => (entry.pull > 0 ? `${entry.project} #${entry.pull}` : entry.project);
-
-function useWaitingTraces(traces: readonly TraceEntry[]): number {
-  const { world } = useSloperator();
-  const [store] = useState(() => createIncrementalStore<string, boolean>());
-  useSyncExternalStore(store.subscribeLifecycle, store.lifecycleSnapshot, store.lifecycleSnapshot);
-  const idsKey = traces.filter((entry) => entry.kind === "Contributor").map((entry) => entry.id).join("\0");
-  const subscribe = useCallback((notify: () => void) => store.subscribe(notify, () => {
-    const ids = idsKey === "" ? [] : idsKey.split("\0");
-    store.sync(
-      "traces",
-      ids.map((id) => ({ id, key: id })),
-      (id) => {
-        const runtime = world.trace(id);
-        if (runtime.cachedContext === undefined) return undefined;
-        const now = runtime.runSyncExit(Effect.flatMap(TraceMachine, (machine) => machine.get()));
-        return Exit.isSuccess(now) ? waitsForSignIn(now.value) : undefined;
-      },
-      (id, onValue) => world.trace(id).runFork(
-        Effect.gen(function* () {
-          const machine = yield* TraceMachine;
-          yield* Stream.runForEach(machine.changes, (state) => Effect.sync(() => { onValue(waitsForSignIn(state)); }));
-        }),
-      ),
-    );
-  }), [store, world, idsKey]);
-  const getSnapshot = useCallback(() => store.snapshot("traces"), [store]);
-  const waiting = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  let total = 0;
-  for (const isWaiting of waiting.values()) if (isWaiting) total += 1;
-  return total;
-}
-
-const shownOf = (item: Item): { tone: Tone; label: string } => (droppedAsRefused(item) ? { tone: "Bad", label: "Dropped: GitHub refused it" } : item.stage === "Working" && item.refusals > 0 ? { tone: "Warn", label: "Submission refused: trying again" } : staged[item.stage]);
-const pullOf = (entry: ItemEntry): number => (entry.kind === "Proof" ? entry.number : Number(/\/pull\/(\d+)$/.exec(entry.result)?.[1] ?? 0));
+import { cycleOptions, kinds, pullOf, shownOf, traceAge, traceRef, traceShown, traceSize, traceStanding, useWaitingTraces, poolShown, feeAsked } from "./words.ts";
 
 function ItemRow({ entry, fees }: { entry: ItemEntry; fees: readonly string[] }) {
   const { world } = useSloperator();
@@ -136,7 +46,7 @@ function ItemRow({ entry, fees }: { entry: ItemEntry; fees: readonly string[] })
       )}
       {state.attempts > 0 && state.stage !== "Done" && <span aria-label="Attempts used" className="font-mono text-xs text-muted-foreground tabular-nums">{state.attempts}/{maxAttempts}</span>}
       {fee && (
-        <Tip text="Submission fee asked — pay it on slop.cash yourself if you want this pull request counted. Sloperator never pays." align="end">
+        <Tip text={feeAsked} align="end">
           <span role="img" aria-label="Fee asked" className="inline-flex shrink-0 items-center text-warn">
             <CircleDollarSign size={14} aria-hidden="true" />
           </span>
@@ -481,7 +391,7 @@ export function ContributorScreen() {
                   {project.doing !== "" && <span className="truncate text-xs text-muted-foreground">{project.doing}</span>}
                 </button>
                 <span className="flex shrink-0 flex-col items-end gap-0.5">
-                  <span aria-label="Monthly pool" className={cn("text-right font-mono tabular-nums", project.pool > 0 ? "text-lg font-bold text-ok" : "text-sm text-muted-foreground")}>{project.pool > 0 ? money(project.pool) : project.shown || "no price"}</span>
+                  <span aria-label="Monthly pool" className={cn("text-right font-mono tabular-nums", project.pool > 0 ? "text-lg font-bold text-ok" : "text-sm text-muted-foreground")}>{poolShown(project)}</span>
                   {project.id === state.current && project.pool > 0 && beaten > 0 && project.pool >= beaten && <span aria-label="Pool it beat" className="font-mono text-xs text-muted-foreground tabular-nums">over {money(beaten)}</span>}
                 </span>
               </Row>

@@ -109,6 +109,32 @@ jobs:
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
           TURBO_TEAM: ${{ vars.TURBO_TEAM }}
 
+  terminal:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec spec tasks @repo/tui#typecheck @repo/tui#test @repo/tui#build
+      - run: node apps/tui/dist/sloperator.js --version
+      - run: cd apps/tui && npm pack --pack-destination "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sloperator-terminal-${{ runner.os }}
+          path: |
+            apps/tui/dist/sloperator.js
+            ${{ runner.temp }}/*.tgz
+          if-no-files-found: error
+
   desktop:
     runs-on: macos-latest
     timeout-minutes: 30

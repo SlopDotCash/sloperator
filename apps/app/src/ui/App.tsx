@@ -1,17 +1,15 @@
 import { Alert, Button, cn } from "@repo/ui";
-import { Effect, Exit, Stream } from "effect";
 import { ChevronDown, ChevronUp, GitPullRequest, KeyRound, ShieldCheck, Terminal, type LucideIcon } from "lucide-react";
-import { useCallback, useState, useSyncExternalStore } from "react";
+import { useState } from "react";
 import { useMachine as useQueue } from "../../gen/app__contributor.react.ts";
-import { Machine as ProjectMachine } from "../../gen/app__maintainer.effect.vibe";
-import type { Phase as ProjectPhase } from "../../gen/app__maintainer.ts";
 import { AccountsScreen } from "./AccountsScreen.tsx";
 import { Boundary, Dot, Out } from "./bits.tsx";
 import { ContributorScreen } from "./ContributorScreen.tsx";
-import { createIncrementalStore, dmgDownload, releases, useDirectory, useSloperator } from "./here.ts";
+import { dmgDownload, releases, useDirectory, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
 import { MaintainerScreen } from "./MaintainerScreen.tsx";
 import { SlopMark, SlopWordmark } from "./SlopMark.tsx";
+import { useProjectPhases } from "./words.ts";
 
 const views = ["Accounts", "Maintainer", "Contributor"] as const;
 export type View = (typeof views)[number];
@@ -22,33 +20,6 @@ const viewIcon: Record<View, LucideIcon> = {
   Contributor: GitPullRequest,
 };
 
-function useProjectPhases(ids: readonly string[]): ReadonlyMap<string, ProjectPhase> {
-  const { world } = useSloperator();
-  const [store] = useState(() => createIncrementalStore<string, ProjectPhase>());
-  useSyncExternalStore(store.subscribeLifecycle, store.lifecycleSnapshot, store.lifecycleSnapshot);
-  const idsKey = ids.join("\0");
-  const subscribe = useCallback((notify: () => void) => store.subscribe(notify, () => {
-    const list = idsKey === "" ? [] : idsKey.split("\0");
-    store.sync(
-      "projects",
-      list.map((id) => ({ id, key: id })),
-      (id) => {
-        const runtime = world.project(id);
-        if (runtime.cachedContext === undefined) return undefined;
-        const now = runtime.runSyncExit(Effect.flatMap(ProjectMachine, (machine) => machine.get()));
-        return Exit.isSuccess(now) ? now.value.phase : undefined;
-      },
-      (id, onValue) => world.project(id).runFork(
-        Effect.gen(function* () {
-          const machine = yield* ProjectMachine;
-          yield* Stream.runForEach(machine.changes, (state) => Effect.sync(() => { onValue(state.phase); }));
-        }),
-      ),
-    );
-  }), [store, world, idsKey]);
-  const getSnapshot = useCallback(() => store.snapshot("projects"), [store]);
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
 
 function MaintainerNavDot() {
   const projectIds = useDirectory((directory) => directory.projects.map((entry) => entry.id));

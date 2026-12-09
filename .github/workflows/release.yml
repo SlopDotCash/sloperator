@@ -331,8 +331,44 @@ jobs:
         run: |
           gh release upload "$GITHUB_REF_NAME" release/* --clobber
 
+  terminal:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pnpm install --frozen-lockfile
+      - id: version
+        run: desktop/release-version.sh
+      - run: pnpm exec spec tasks @repo/tui#test @repo/tui#build
+      - env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p release
+          cp apps/tui/dist/sloperator.js release/sloperator
+          chmod +x release/sloperator
+          release/sloperator --version | grep -Fx "$VERSION"
+          (cd apps/tui && npm pack --pack-destination ../../release)
+          mv release/repo-tui-*.tgz "release/sloperator-terminal-${VERSION}.tgz"
+          (cd release && sha256sum sloperator sloperator-terminal-* > SHA256SUMS-terminal.txt && cat SHA256SUMS-terminal.txt)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Sloperator-${{ steps.version.outputs.version }}-terminal
+          path: release/*
+          if-no-files-found: error
+      - if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" release/* --clobber
+
   publish:
-    needs: [macos, linux]
+    needs: [macos, linux, terminal]
     if: ${{ !cancelled() && github.ref_type == 'tag' && (needs.macos.result == 'success' || needs.linux.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

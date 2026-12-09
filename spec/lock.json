@@ -828,7 +828,55 @@
     },
     "spec/index.md": {
       "@document": [
-        "da5d3cc411a8"
+        "503081f14e11"
+      ]
+    },
+    "spec/tui/index.md": {
+      "@document": [
+        "c0cd3e838ad9"
+      ],
+      "## Story: Run Sloperator in a terminal": [
+        "d215e386c24b"
+      ],
+      "Story: Run Sloperator in a terminal / The terminal shows one area at a time, and one key reaches each": [
+        "be14e04df48a",
+        "5ff38b7874bd"
+      ],
+      "Story: Run Sloperator in a terminal / A project opens from the Maintainer list on its pull requests, and Esc goes back to the list": [
+        "e3b0c44298fc",
+        "f50396aff11d",
+        "021b1fb13cba"
+      ],
+      "Story: Run Sloperator in a terminal / An open project shows one tab at a time: pull requests in progress, merged, closed, its issues, or its log": [
+        "9425041666a4",
+        "f25aba46b463",
+        "021b1fb13cba"
+      ],
+      "Story: Run Sloperator in a terminal / While the terminal asks something, the keys answer it and nothing else moves": [
+        "7de0980bcea0",
+        "2c2c97ef79c8",
+        "021b1fb13cba"
+      ],
+      "Story: Run Sloperator in a terminal / What cannot be undone is done only from a confirmation the person answered yes": [
+        "95f300bcdc67",
+        "74e40ec331bb",
+        "021b1fb13cba"
+      ],
+      "Story: Run Sloperator in a terminal / Quitting stops the loops, keeps what was stored, and gives the terminal back": [
+        "b583fc0dbdee",
+        "2b693ffe4760",
+        "021b1fb13cba"
+      ],
+      "Story: Run Sloperator in a terminal / One terminal works a data folder at a time": [
+        "0ddbe20a523f",
+        "d2e312f594bc"
+      ],
+      "## Story: Keep my sign-ins safe on any machine": [
+        "7b69077bc225"
+      ],
+      "Story: Keep my sign-ins safe on any machine / Sign-ins go to the system's keyring, or to a file only the person can read when there is none": [
+        "04fb539fd172",
+        "dc00d8e8e64b"
       ]
     }
   },

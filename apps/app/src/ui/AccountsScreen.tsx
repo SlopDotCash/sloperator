@@ -3,13 +3,13 @@ import { Alert, Button, Checkbox, Dialog, DialogContent, DialogTitle, Input, Lab
 import { Box, ChevronDown, ChevronRight, GitBranch, KeyRound, Laptop, Terminal } from "lucide-react";
 import { useState } from "react";
 import { useMachine as useAccount } from "../../gen/app__accounts.react.ts";
-import { type Account, full, hasSession, room } from "../../gen/app__accounts.ts";
+import { type Account, hasSession, room } from "../../gen/app__accounts.ts";
 import { useMachine as useRoster } from "../../gen/app__accounts__roster.react.ts";
 import { readyOthers } from "../../gen/app__accounts__roster.ts";
 import { useMachine as useBoatLink } from "../../gen/app__boat.react.ts";
-import { type Size, memoryOf, milliDollarsPerHourOf } from "../../gen/app__boat.ts";
+import { memoryOf } from "../../gen/app__boat.ts";
 import { useMachine as useBox } from "../../gen/app__boat__box.react.ts";
-import { type Phase, costCents, idleLimit } from "../../gen/app__boat__box.ts";
+import { costCents, idleLimit } from "../../gen/app__boat__box.ts";
 import { useMachine as useGitHub } from "../../gen/app__github.react.ts";
 import * as Accounts from "../accounts.vibe";
 import * as Boat from "../boat.vibe";
@@ -19,25 +19,7 @@ import type { AccountEntry, BoxEntry, Provider } from "../world.ts";
 import { Dot, Failed, Meter, Out, Row, Screen, Tip, type Tone } from "./bits.tsx";
 import { type Acting, type CliTools, type LocalAccounts, type VendorSignIn, dayOf, dollars, lasting, longNamed, providerNames, resetting, useAct, useCliTools, useDirectory, useLocalAccounts, useLocalGitHub, useSloperator, useVendorSignIn } from "./here.ts";
 import { LogView } from "./LogView.tsx";
-
-const sizes: readonly Size[] = ["Small", "Standard", "Large", "XLarge"];
-const hourly = (size: Size) => `$${(milliDollarsPerHourOf(size) / 1000).toFixed(3)}/h`;
-
-const boxPhases: Record<Phase, { tone: Tone; label: string }> = {
-  NoBox: { tone: "Idle", label: "Stopped" },
-  Starting: { tone: "Live", label: "Starting" },
-  Idle: { tone: "Ok", label: "Idle" },
-  Busy: { tone: "Live", label: "Busy" },
-  Stopping: { tone: "Warn", label: "Stopping" },
-};
-
-function nextReset(state: Account, at: number): string {
-  const resets: number[] = [];
-  if (state.session >= full && state.sessionReset > at) resets.push(state.sessionReset);
-  if (state.long >= full && state.longReset > at) resets.push(state.longReset);
-  if (resets.length === 0) return "";
-  return resetting(full, Math.max(...resets), at);
-}
+import { boxPhases, hourly, nextReset, sizes, vendorSigning, accountStanding } from "./words.ts";
 
 function ActiveResetCountdown({ used, reset }: { used: number; reset: number }) {
   const at = useDirectory((directory) => directory.at);
@@ -51,9 +33,8 @@ function RanOutDot({ state }: { state: Account }) {
 }
 
 function AccountStatusDot({ state, active }: { state: Account; active: boolean }) {
-  if (state.login === "Lapsed") return <Dot tone="Bad" label="Sign-in lapsed" />;
-  if (!room(state)) return <RanOutDot state={state} />;
-  return active ? <Dot tone="Ok" label="Active" /> : <Dot tone="Idle" label="Ready" />;
+  const { tone, label } = accountStanding(state, active);
+  return label === "Ran out" ? <RanOutDot state={state} /> : <Dot tone={tone} label={label} />;
 }
 
 function CliStrip({
@@ -743,14 +724,6 @@ function AccountsActivityLog() {
   );
 }
 
-function providerFromSigningId(signingId: string, accounts: readonly AccountEntry[]): Provider | undefined {
-  if (signingId === "") return undefined;
-  const known = accounts.find((entry) => entry.id === signingId);
-  if (known) return known.provider;
-  const lower = signingId.toLowerCase();
-  return Accounts.providers.find((provider) => lower.startsWith(`${provider.toLowerCase()}-`));
-}
-
 export function AccountsScreen() {
   const accounts = useDirectory((directory) => directory.accounts);
   const signingId = useDirectory((directory) => directory.signing);
@@ -762,13 +735,10 @@ export function AccountsScreen() {
   const [removingAccount, setRemovingAccount] = useState<AccountEntry | undefined>(undefined);
   const [removingGitHub, setRemovingGitHub] = useState<string | undefined>(undefined);
 
-  const directorySigningProvider = providerFromSigningId(signingId, accounts);
-  const directoryHasPairing = signingId !== "" || vendorPairing.url !== "" || vendorPairing.code !== "";
-  const signingBusy = vendorSignIn.busy || directoryHasPairing;
-  const activeProvider = vendorSignIn.busy
-    ? vendorSignIn.provider
-    : directorySigningProvider ?? vendorSignIn.provider;
-  const signingAgainLabel = vendorSignIn.againLabel ?? (signingId !== "" ? accounts.find((entry) => entry.id === signingId)?.label : undefined);
+  const signing = vendorSigning(accounts, signingId, vendorPairing, vendorSignIn);
+  const signingBusy = signing.busy;
+  const activeProvider = signing.provider;
+  const signingAgainLabel = signing.againLabel;
 
   const startProviderSignIn = async (provider: Provider, entry: AccountEntry | undefined) => {
     vendorSignIn.clear();
@@ -820,8 +790,7 @@ export function AccountsScreen() {
         </header>
         <div className="flex flex-col gap-3">
           {Accounts.providers.map((provider) => {
-            const signingBrowserHere = activeProvider === provider
-              && ((vendorSignIn.busy && vendorSignIn.mode === "browser") || directoryHasPairing);
+            const signingBrowserHere = signing.browserHere(provider);
             return (
               <ProviderCard
                 key={provider}

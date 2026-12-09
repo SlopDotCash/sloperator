@@ -1,0 +1,36 @@
+{
+  "name": "@repo/tui",
+  "version": "0.1.5",
+  "private": true,
+  "type": "module",
+  "description": "Sloperator in a terminal, for macOS and Linux",
+  "bin": {
+    "sloperator": "dist/sloperator.js"
+  },
+  "files": [
+    "dist/sloperator.js"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "vite build",
+    "test": "vitest run",
+    "typecheck": "vibelang --noEmit -p ."
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@repo/app": "workspace:*",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "effect": "catalog:",
+    "ink": "catalog:",
+    "react": "catalog:",
+    "typescript": "catalog:",
+    "vibelang": "catalog:",
+    "vibelang-vite": "catalog:",
+    "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.4.2/vibestack-0.4.2.tgz",
+    "vite": "catalog:",
+    "vitest": "catalog:"
+  }
+}

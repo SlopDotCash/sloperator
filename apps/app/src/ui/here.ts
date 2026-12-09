@@ -57,7 +57,7 @@ export function useDirectory<T>(select: (directory: Directory) => T): T {
   });
 }
 
-interface Failure {
+export interface Failure {
   readonly tag: string;
   readonly why: string;
 }
@@ -75,7 +75,7 @@ function parsedMessage(body: string): string {
   return body.trim();
 }
 
-function failureOf(cause: Cause.Cause<unknown>): Failure {
+export function failureOf(cause: Cause.Cause<unknown>): Failure {
   const failure = Option.getOrUndefined(Cause.findErrorOption(cause));
   if (typeof failure !== "object" || failure === null || !("_tag" in failure) || typeof failure._tag !== "string") return Cause.hasInterruptsOnly(cause) ? nothingFailed : { tag: "Unexpected", why: "" };
   let why = "why" in failure && typeof failure.why === "string" ? failure.why : "";
