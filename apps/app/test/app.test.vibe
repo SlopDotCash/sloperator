@@ -1641,7 +1641,7 @@ it.effect('Local accounts for Antigravity, Claude and Codex are discovered on th
     const ranAll = [try worked("Antigravity", localAgy), try worked("Claude", localClaude), try worked("ChatGPT", localCodex)]
     const claudeUsageAfterRun = try glance(localClaude)
     const codexArgsUsed = sim.vendors.runs.find((each) => each.program === "codex")?.args ?? []
-    const codexSkippedKeyringOverride = !codexArgsUsed.includes(Accounts.keyring)
+    const codexSkippedKeyringOverride = !codexArgsUsed.includes(Accounts.credentialStore)
     try Accounts.remove(localAgy)
     try Accounts.remove(localClaude)
     try Accounts.remove(localCodex)

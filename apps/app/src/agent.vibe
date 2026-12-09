@@ -72,7 +72,7 @@ const claudeAccess = (job: Job) =>
 const headless: Record<Provider, (job: Job, entry: AccountEntry) => { args: string[]; input?: string }> = {
   Claude: (job) => ({ args: ["-p", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", ...claudeAccess(job), ...modelled("--model", job.model)], input: job.prompt }),
   ChatGPT: (job, entry) => ({ args: ["exec", "--json", "--skip-git-repo-check", ...Accounts.codexConfigArgs(entry), "-s", job.readOnly ? "read-only" : "workspace-write", ...(job.readOnly ? ["--ignore-rules"] : []), ...modelled("-m", job.model), "-"], input: job.prompt }),
-  Grok: (job) => ({ args: ["-p", "", "--output-format", "streaming-json", "--no-auto-update", ...(job.cwd === "" ? [] : ["--cwd", job.cwd]), ...(job.readOnly ? [] : ["--always-approve"]), ...modelled("-m", job.model)], input: job.prompt }),
+  Grok: (job) => ({ args: ["-p", "--output-format", "streaming-json", "--no-auto-update", ...(job.cwd === "" ? [] : ["--cwd", job.cwd]), ...(job.readOnly ? [] : ["--always-approve"]), ...modelled("-m", job.model)], input: job.prompt }),
   Antigravity: (job) => ({ args: ["--input-format", "stream-json", "--output-format", "stream-json", ...(job.readOnly ? ["--mode", "plan"] : ["--dangerously-skip-permissions"]), ...modelled("--model", job.model)], input: `${JSON.stringify({ event: "user", message: { content: job.prompt } })}\n` }),
 }
 
