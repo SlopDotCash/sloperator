@@ -333,6 +333,7 @@ jobs:
 
   terminal:
     needs: prepare
+    if: ${{ !cancelled() && needs.prepare.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -378,6 +379,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           MACOS: ${{ needs.macos.result }}
           LINUX: ${{ needs.linux.result }}
+          TERMINAL: ${{ needs.terminal.result }}
         run: |
           latest=false
           if [ "$MACOS" = success ]; then
@@ -390,6 +392,9 @@ jobs:
           fi
           if [ "$LINUX" != success ]; then
             echo "::warning::publishing $GITHUB_REF_NAME without the Linux bundles (linux job: $LINUX)"
+          fi
+          if [ "$TERMINAL" != success ]; then
+            echo "::warning::publishing $GITHUB_REF_NAME without the terminal app (terminal job: $TERMINAL)"
           fi
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest="$latest"
           gh release view "$GITHUB_REF_NAME" --json url,isDraft,assets --jq '{url, isDraft, assets: [.assets[].name]}'
