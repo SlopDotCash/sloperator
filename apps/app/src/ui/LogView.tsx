@@ -9,10 +9,11 @@ export interface LogViewProps {
   name: string;
   label?: string;
   empty?: string;
+  fill?: boolean;
   className?: string;
 }
 
-export function LogView({ name, label = "Log", empty = "Nothing yet", className }: LogViewProps) {
+export function LogView({ name, label = "Log", empty = "Nothing yet", fill = false, className }: LogViewProps) {
   const lines = keyedLogs(useDirectory((directory) => directory.logs[name]) ?? none);
   return (
     <div
@@ -20,7 +21,8 @@ export function LogView({ name, label = "Log", empty = "Nothing yet", className 
       aria-label={label}
       tabIndex={0}
       className={cn(
-        "flex h-72 flex-col-reverse overflow-y-auto rounded-md border border-border bg-surface-well px-3.5 py-3 font-mono text-xs leading-relaxed text-foreground tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "flex flex-col-reverse overflow-y-auto rounded-md border border-border bg-surface-well px-3.5 py-3 font-mono text-xs leading-relaxed text-foreground tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        fill ? "h-full min-h-0 flex-1" : "h-72",
         className,
       )}
     >

@@ -1,7 +1,8 @@
 // spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/index.md, "Story: See that it is running"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose"
 import { Button, Checkbox, Dialog, DialogContent, DialogTitle, EmptyState, Input, Label, Select, Spinner, Textarea, cn } from "@repo/ui";
 import { Effect, Stream } from "effect";
-import { useCallback, useId, useRef, useState, useSyncExternalStore } from "react";
+import { ChevronDown, ChevronRight, Eye, EyeOff, GitPullRequest, SlidersHorizontal, Terminal } from "lucide-react";
+import { type KeyboardEvent, useCallback, useId, useRef, useState, useSyncExternalStore } from "react";
 import { useMachine as useRoster } from "../../gen/app__accounts__roster.react.ts";
 import { useMachine as useLink } from "../../gen/app__boat.react.ts";
 import { memoryOf, placeFor } from "../../gen/app__boat.ts";
@@ -88,9 +89,13 @@ function handedWhy(state: Pr, project: Project, boxed: boolean): string {
   return boxed && !confines[project.provider] ? `${providerNames[project.provider]} cannot be held to a box` : whys.NeedsABox;
 }
 
+function isFinishedStage(stage: Stage | undefined): boolean {
+  return stage === "Merged" || stage === "Closed";
+}
+
 function stageRank(stage: Stage | undefined): number {
   if (stage === "NeedsPerson") return 0;
-  if (stage === "Merged" || stage === "Closed") return 2;
+  if (isFinishedStage(stage)) return 2;
   return 1;
 }
 
@@ -222,7 +227,7 @@ function PullRow({
   const reviewNote = state.stage === "NeedsPerson" && refusalWhy === "" ? pull.said : "";
   const meta = [pull.author, state.outside ? "outside" : "", guardedTag, handedWhy(state, project, boxed), reviewNote].filter((part) => part !== "").join(" · ");
   return (
-    <Row className={cn("px-4 py-3.5 transition-colors duration-fast ease-standard hover:bg-surface-raised/40", done && "opacity-60")}>
+    <Row className={cn("shrink-0 px-4 py-3.5 transition-colors duration-fast ease-standard hover:bg-surface-raised/40", done && "opacity-60")}>
       <Dot tone={chipTone} label={label} />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex items-center gap-2">
@@ -386,35 +391,35 @@ function SpendingAccount({ provider, accountId }: { provider: Provider; accountI
   return <span>{label ? `${providerNames[provider]} · ${label}` : `${providerNames[provider]} · no account`}</span>;
 }
 
-function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: () => void }) {
-  const { world } = useSloperator();
-  const { state, can } = useProject(world.project(entry.id));
-  const boat = useLink(world.boat);
-  const github = useGitHub(world.github);
-  const githubEntry = useDirectory((directory) => directory.github.find((held) => held.handle === entry.handle));
-  const localGh = useLocalGitHub();
-  const pullStages = usePullStages(entry.id, entry.pulls);
-  const acting = useAct();
+type DetailTab = "pulls" | "logs";
+
+function ProjectSettings({
+  entry,
+  state,
+  can,
+  boatOffered,
+  pullStages,
+  acting,
+}: {
+  entry: ProjectEntry;
+  state: Project;
+  can: ReturnType<typeof useProject>["can"];
+  boatOffered: boolean;
+  pullStages: ReadonlyMap<number, Stage>;
+  acting: Acting;
+}) {
   const [branch, setBranch] = useState("");
-  const [confirmUnfollow, setConfirmUnfollow] = useState(false);
+  const [settingsToggled, setSettingsToggled] = useState<boolean>();
   const parallelId = useId();
   const guardedPolicyId = useId();
-  if (!state || !boat.state) return null;
   const { id } = entry;
-  const { tone, label } = shownAs[shown(state, at)];
-  const boxed = placeFor(boat.state, state.inBox) === "InABox";
-  const canUseGh = githubEntry?.via === "OAuth" && localGh.handles.includes(entry.handle) && github.can({ type: "startSignIn" });
-  const switchToGh = () => {
-    void acting.act(GitHub.takeFromThisMac(entry.handle)).then((done) => {
-      if (done !== undefined) {
-        void acting.act(Maintainer.wakeHandle(entry.handle));
-        void localGh.refresh();
-      }
-    });
-  };
-  const visiblePulls = entry.pulls
-    .filter((pull) => pullStages.get(pull.number) !== "Unseen")
-    .toSorted((one, other) => stageRank(pullStages.get(one.number)) - stageRank(pullStages.get(other.number)) || one.number - other.number);
+  const settingsOpen = settingsToggled ?? (state.phase === "Stopped" || state.model === "");
+  const settingsSummary = [
+    providerNames[state.provider],
+    state.model || "no model",
+    state.waitForCi ? "wait for CI" : "no CI wait",
+    `${state.parallel} ${state.parallel === 1 ? "job" : "jobs"}`,
+  ].join(" · ");
   const watchInput = branch.trim();
   const defaultSuggested = !state.branches.includes(entry.base);
   const candidateBranches = (watchInput !== "" ? watchInput.split(",") : defaultSuggested ? [entry.base] : [])
@@ -425,6 +430,281 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
     await acting.act(Maintainer.watchBranches(id, candidateBranches));
     setBranch("");
   };
+
+  return (
+    <section aria-label="Settings" className="flex shrink-0 flex-col rounded-lg border border-border bg-card">
+      <button
+        type="button"
+        aria-expanded={settingsOpen}
+        onClick={() => setSettingsToggled(!settingsOpen)}
+        className="flex items-center justify-between gap-3 rounded-lg px-4 py-2.5 text-left transition-colors duration-fast ease-standard outline-none hover:bg-surface-raised/40 focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <span className="inline-flex items-center gap-2 text-xs font-semibold tracking-widest text-muted-foreground uppercase">
+          {settingsOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+          <SlidersHorizontal size={14} aria-hidden="true" />
+          <span>Settings</span>
+        </span>
+        {!settingsOpen && <span className="truncate font-mono text-xs text-muted-foreground tabular-nums">{settingsSummary}</span>}
+      </button>
+      {settingsOpen && (
+        <div className="flex max-h-64 flex-col gap-5 overflow-y-auto border-t border-border p-5">
+          <Agent key={`${state.provider}/${state.account}/${state.model}`} id={id} project={state} acting={acting} />
+          <Instructions key={state.prompt} id={id} project={state} acting={acting} />
+          <div className="grid grid-cols-1 gap-x-6 gap-y-2.5 border-t border-border pt-4 sm:grid-cols-2">
+            <Toggle label="Wait for CI before merging" on={state.waitForCi} offered={can({ type: "setWaitForCi", on: !state.waitForCi })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setWaitForCi(id, on))} />
+            <Toggle label="Run in a container" on={state.inBox} offered={can({ type: "setInBox", on: !state.inBox }) && (boatOffered || state.inBox)} busy={acting.busy} set={(on) => void acting.act(Maintainer.setInBox(id, on))} />
+            <Toggle label="Watch CI and fix" on={state.fixCi} offered={can({ type: "setFixCi", on: !state.fixCi })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setFixCi(id, on))} />
+            <Toggle label="Allow outside code on this Mac" on={state.runsOutsideCode} offered={can({ type: "setRunsOutsideCode", on: !state.runsOutsideCode })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setRunsOutsideCode(id, on))} />
+            <div className="flex flex-wrap items-center gap-2.5 sm:col-span-2">
+              <Label htmlFor={guardedPolicyId} className="text-sm">Guarded files</Label>
+              <Select
+                id={guardedPolicyId}
+                className="h-8 w-56 text-xs"
+                value={state.guardedPolicy}
+                disabled={acting.busy}
+                onChange={(event) => {
+                  const next = guardedPolicies.find((policy) => policy === event.target.value);
+                  if (next) void acting.act(Maintainer.setGuardedPolicy(id, next));
+                }}
+              >
+                {guardedPolicies.map((policy) => (
+                  <option key={policy} value={policy}>{guardedPolicyLabels[policy]}</option>
+                ))}
+              </Select>
+              <span className="text-xs text-muted-foreground">AGENTS.md, CONTRIBUTING.md, workflows, and agent settings</span>
+            </div>
+            <div className="flex items-center gap-2.5 sm:col-span-2">
+              <Label htmlFor={parallelId} className="text-sm">Parallel jobs</Label>
+              <Select
+                id={parallelId}
+                className="h-8 w-24 font-mono text-xs"
+                value={String(state.parallel)}
+                disabled={acting.busy}
+                onChange={(event) => void acting.act(Maintainer.setParallel(id, Number(event.target.value)))}
+              >
+                {Array.from({ length: maxParallel - minParallel + 1 }, (_, index) => minParallel + index).map((count) => (
+                  <option key={count} value={String(count)}>{count}</option>
+                ))}
+              </Select>
+              <span className="text-xs text-muted-foreground">Concurrent PR reviews, fixes, merges, and CI branch fixes</span>
+            </div>
+          </div>
+        </div>
+      )}
+      {state.fixCi && (
+        <div className="flex flex-col gap-2 border-t border-border px-4 py-3">
+          <span className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Watched branches ({state.branches.length})</span>
+          <ul aria-label="Watched branches" className="flex flex-wrap items-center gap-2">
+            {state.branches.map((name) => {
+              const proposedPull = entry.proposedPulls?.[name];
+              const proposedStage = proposedPull ? pullStages.get(proposedPull.number) : undefined;
+              return <Branch key={name} id={id} branch={name} sha={entry.branchShas[name] ?? ""} proposedPull={proposedPull} proposedStage={proposedStage} acting={acting} />;
+            })}
+            <li>
+              <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); void watch(); }}>
+                <Input
+                  aria-label="Branch to watch"
+                  placeholder={defaultSuggested ? entry.base : "develop, release…"}
+                  value={branch}
+                  className="h-8 w-44 font-mono text-xs"
+                  onChange={(event) => setBranch(event.target.value)}
+                />
+                <Button type="submit" variant="outline" size="sm" disabled={acting.busy || candidateBranches.length === 0}>Add branch</Button>
+              </form>
+            </li>
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ProjectActivity({
+  entry,
+  state,
+  shownState,
+  boxed,
+  pullStages,
+  acting,
+  canUseGh,
+  onUseGh,
+}: {
+  entry: ProjectEntry;
+  state: Project;
+  shownState: Shown;
+  boxed: boolean;
+  pullStages: ReadonlyMap<number, Stage>;
+  acting: Acting;
+  canUseGh: boolean;
+  onUseGh: () => void;
+}) {
+  const { id } = entry;
+  const logCount = useDirectory((directory) => directory.logs[id]?.length ?? 0);
+  const [tab, setTab] = useState<DetailTab>("pulls");
+  const [showFinished, setShowFinished] = useState(false);
+  const tabsId = useId();
+  const pullsTabRef = useRef<HTMLButtonElement>(null);
+  const logsTabRef = useRef<HTMLButtonElement>(null);
+  const allPulls = entry.pulls
+    .filter((pull) => {
+      const stage = pullStages.get(pull.number);
+      return stage !== undefined && stage !== "Unseen";
+    })
+    .toSorted((one, other) => stageRank(pullStages.get(one.number)) - stageRank(pullStages.get(other.number)) || one.number - other.number);
+  const finishedCount = allPulls.filter((pull) => isFinishedStage(pullStages.get(pull.number))).length;
+  const activePulls = allPulls.filter((pull) => !isFinishedStage(pullStages.get(pull.number)));
+  const needsYouCount = activePulls.filter((pull) => pullStages.get(pull.number) === "NeedsPerson").length;
+  const displayedPulls = showFinished ? allPulls : activePulls;
+  const selectTab = (next: DetailTab, moveFocus: boolean) => {
+    setTab(next);
+    if (moveFocus) (next === "pulls" ? pullsTabRef : logsTabRef).current?.focus();
+  };
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      event.preventDefault();
+      selectTab(tab === "pulls" ? "logs" : "pulls", true);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      selectTab("pulls", true);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      selectTab("logs", true);
+    }
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border">
+        <div role="tablist" aria-label="Project activity" className="flex items-center gap-1">
+          <button
+            ref={pullsTabRef}
+            id={`${tabsId}-tab-pulls`}
+            type="button"
+            role="tab"
+            aria-selected={tab === "pulls"}
+            aria-controls={`${tabsId}-panel-pulls`}
+            tabIndex={tab === "pulls" ? 0 : -1}
+            onClick={() => selectTab("pulls", false)}
+            onKeyDown={onTabKeyDown}
+            className={cn(
+              "-mb-px inline-flex items-center gap-2 border-b-2 px-3 py-2 text-sm transition-colors duration-fast ease-standard outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              tab === "pulls"
+                ? "border-primary font-semibold text-foreground"
+                : "border-transparent font-medium text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <GitPullRequest size={15} aria-hidden="true" />
+            <span>Pull requests</span>
+            <span className="rounded-sm bg-surface-raised px-1.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">{activePulls.length}</span>
+            {needsYouCount > 0 && <Dot tone="Warn" label={`${needsYouCount} needs you`} />}
+          </button>
+          <button
+            ref={logsTabRef}
+            id={`${tabsId}-tab-logs`}
+            type="button"
+            role="tab"
+            aria-selected={tab === "logs"}
+            aria-controls={`${tabsId}-panel-logs`}
+            tabIndex={tab === "logs" ? 0 : -1}
+            onClick={() => selectTab("logs", false)}
+            onKeyDown={onTabKeyDown}
+            className={cn(
+              "-mb-px inline-flex items-center gap-2 border-b-2 px-3 py-2 text-sm transition-colors duration-fast ease-standard outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              tab === "logs"
+                ? "border-primary font-semibold text-foreground"
+                : "border-transparent font-medium text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Terminal size={15} aria-hidden="true" />
+            <span>Logs</span>
+            <span className="rounded-sm bg-surface-raised px-1.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">{logCount}</span>
+            {shownState === "ShownWorking" && <Dot tone="Live" label="Working" />}
+          </button>
+        </div>
+        {tab === "pulls" && finishedCount > 0 && (
+          <button
+            type="button"
+            aria-pressed={showFinished}
+            onClick={() => setShowFinished((shownNow) => !shownNow)}
+            className={cn(
+              "mb-1.5 inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors duration-fast ease-standard outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              showFinished
+                ? "border-primary/40 bg-primary/10 text-foreground"
+                : "border-border bg-card text-muted-foreground hover:border-border-strong hover:text-foreground",
+            )}
+          >
+            {showFinished ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+            <span>{showFinished ? `Hide finished (${finishedCount})` : `Show finished (${finishedCount})`}</span>
+          </button>
+        )}
+      </div>
+      {tab === "pulls" ? (
+        <div
+          id={`${tabsId}-panel-pulls`}
+          role="tabpanel"
+          aria-labelledby={`${tabsId}-tab-pulls`}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          {allPulls.length === 0 ? (
+            <EmptyState title="No pull requests yet" className="my-auto" />
+          ) : displayedPulls.length === 0 ? (
+            <EmptyState
+              title={finishedCount === 1 ? "All 1 pull request finished" : `All ${finishedCount} pull requests finished`}
+              className="my-auto"
+            >
+              <Button variant="outline" size="sm" onClick={() => setShowFinished(true)}>
+                <Eye size={14} aria-hidden="true" />
+                Show finished ({finishedCount})
+              </Button>
+            </EmptyState>
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <ul aria-label="Pull requests" className="flex flex-col divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+                {displayedPulls.map((pull) => (
+                  <PullRow key={pull.number} id={id} pull={pull} project={state} boxed={boxed} acting={acting} canUseGh={canUseGh} onUseGh={onUseGh} />
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div
+          id={`${tabsId}-panel-logs`}
+          role="tabpanel"
+          aria-labelledby={`${tabsId}-tab-logs`}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          <LogView name={id} label={`Log of ${id}`} fill className="bg-surface-well" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: () => void }) {
+  const { world } = useSloperator();
+  const { state, can } = useProject(world.project(entry.id));
+  const boat = useLink(world.boat);
+  const github = useGitHub(world.github);
+  const githubEntry = useDirectory((directory) => directory.github.find((held) => held.handle === entry.handle));
+  const localGh = useLocalGitHub();
+  const pullStages = usePullStages(entry.id, entry.pulls);
+  const acting = useAct();
+  const [confirmUnfollow, setConfirmUnfollow] = useState(false);
+  if (!state || !boat.state) return null;
+  const { id } = entry;
+  const shownState = shown(state, at);
+  const { tone, label } = shownAs[shownState];
+  const boxed = placeFor(boat.state, state.inBox) === "InABox";
+  const canUseGh = githubEntry?.via === "OAuth" && localGh.handles.includes(entry.handle) && github.can({ type: "startSignIn" });
+  const switchToGh = () => {
+    void acting.act(GitHub.takeFromThisMac(entry.handle)).then((done) => {
+      if (done !== undefined) {
+        void acting.act(Maintainer.wakeHandle(entry.handle));
+        void localGh.refresh();
+      }
+    });
+  };
   const unfollow = async () => {
     setConfirmUnfollow(false);
     const done = await acting.act(Maintainer.unfollow(id));
@@ -434,6 +714,7 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
   return (
     <Screen
       title={id}
+      className="h-full min-h-0 gap-4 overflow-hidden px-8 py-6"
       actions={
         <>
           {acting.busy && <Spinner size="sm" label="Working" />}
@@ -443,7 +724,7 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
         </>
       }
     >
-      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 text-sm">
+      <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 text-sm">
         <Button variant="ghost" size="sm" onClick={close}>← All</Button>
         <Dot tone={tone} label={label} />
         <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
@@ -457,75 +738,8 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
         </span>
       </div>
       <Failed tag={acting.failed} why={acting.why} />
-      <section aria-label="Settings" className="flex flex-col gap-5 rounded-lg border border-border bg-card p-5">
-        <Agent key={`${state.provider}/${state.account}/${state.model}`} id={id} project={state} acting={acting} />
-        <Instructions key={state.prompt} id={id} project={state} acting={acting} />
-        <div className="grid grid-cols-1 gap-x-6 gap-y-2.5 border-t border-border pt-4 sm:grid-cols-2">
-          <Toggle label="Wait for CI before merging" on={state.waitForCi} offered={can({ type: "setWaitForCi", on: !state.waitForCi })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setWaitForCi(id, on))} />
-          <Toggle label="Run in a container" on={state.inBox} offered={can({ type: "setInBox", on: !state.inBox }) && (boat.state.offered || state.inBox)} busy={acting.busy} set={(on) => void acting.act(Maintainer.setInBox(id, on))} />
-          <Toggle label="Watch CI and fix" on={state.fixCi} offered={can({ type: "setFixCi", on: !state.fixCi })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setFixCi(id, on))} />
-          <Toggle label="Allow outside code on this Mac" on={state.runsOutsideCode} offered={can({ type: "setRunsOutsideCode", on: !state.runsOutsideCode })} busy={acting.busy} set={(on) => void acting.act(Maintainer.setRunsOutsideCode(id, on))} />
-          <div className="flex flex-wrap items-center gap-2.5 sm:col-span-2">
-            <Label htmlFor={guardedPolicyId} className="text-sm">Guarded files</Label>
-            <Select
-              id={guardedPolicyId}
-              className="h-8 w-56 text-xs"
-              value={state.guardedPolicy}
-              disabled={acting.busy}
-              onChange={(event) => {
-                const next = guardedPolicies.find((policy) => policy === event.target.value);
-                if (next) void acting.act(Maintainer.setGuardedPolicy(id, next));
-              }}
-            >
-              {guardedPolicies.map((policy) => (
-                <option key={policy} value={policy}>{guardedPolicyLabels[policy]}</option>
-              ))}
-            </Select>
-            <span className="text-xs text-muted-foreground">AGENTS.md, CONTRIBUTING.md, workflows, and agent settings</span>
-          </div>
-          <div className="flex items-center gap-2.5 sm:col-span-2">
-            <Label htmlFor={parallelId} className="text-sm">Parallel jobs</Label>
-            <Select
-              id={parallelId}
-              className="h-8 w-24 font-mono text-xs"
-              value={String(state.parallel)}
-              disabled={acting.busy}
-              onChange={(event) => void acting.act(Maintainer.setParallel(id, Number(event.target.value)))}
-            >
-              {Array.from({ length: maxParallel - minParallel + 1 }, (_, index) => minParallel + index).map((count) => (
-                <option key={count} value={String(count)}>{count}</option>
-              ))}
-            </Select>
-            <span className="text-xs text-muted-foreground">Concurrent PR reviews, fixes, merges, and CI branch fixes</span>
-          </div>
-        </div>
-        {state.fixCi && (
-          <div className="flex flex-col gap-2.5 border-t border-border pt-4">
-            <span className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Watched branches ({state.branches.length})</span>
-            <ul aria-label="Watched branches" className="flex flex-wrap items-center gap-2">
-              {state.branches.map((name) => {
-                const proposedPull = entry.proposedPulls?.[name];
-                const proposedStage = proposedPull ? pullStages.get(proposedPull.number) : undefined;
-                return <Branch key={name} id={id} branch={name} sha={entry.branchShas[name] ?? ""} proposedPull={proposedPull} proposedStage={proposedStage} acting={acting} />;
-              })}
-              <li>
-                <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); void watch(); }}>
-                  <Input
-                    aria-label="Branch to watch"
-                    placeholder={defaultSuggested ? entry.base : "develop, release…"}
-                    value={branch}
-                    className="h-8 w-44 font-mono text-xs"
-                    onChange={(event) => setBranch(event.target.value)}
-                  />
-                  <Button type="submit" variant="outline" size="sm" disabled={acting.busy || candidateBranches.length === 0}>Add branch</Button>
-                </form>
-              </li>
-            </ul>
-          </div>
-        )}
-      </section>
-      {visiblePulls.length === 0 ? <EmptyState title="No pull requests yet" /> : <ul aria-label="Pull requests" className="flex flex-col divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">{visiblePulls.map((pull) => <PullRow key={pull.number} id={id} pull={pull} project={state} boxed={boxed} acting={acting} canUseGh={canUseGh} onUseGh={switchToGh} />)}</ul>}
-      <LogView name={id} label={`Log of ${id}`} className="bg-surface-well" />
+      <ProjectSettings entry={entry} state={state} can={can} boatOffered={boat.state.offered} pullStages={pullStages} acting={acting} />
+      <ProjectActivity entry={entry} state={state} shownState={shownState} boxed={boxed} pullStages={pullStages} acting={acting} canUseGh={canUseGh} onUseGh={switchToGh} />
       <Dialog open={confirmUnfollow} onOpenChange={setConfirmUnfollow}>
         <DialogContent>
           <DialogTitle>Unfollow {id}?</DialogTitle>
