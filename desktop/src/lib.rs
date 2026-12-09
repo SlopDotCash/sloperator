@@ -1964,6 +1964,48 @@ async fn host_remove(app: AppHandle, path: String) -> Result<(), Failure> {
     }
 }
 
+const ENVIRONMENT_NAMES: &[&str] = &[
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "GIT_CONFIG_GLOBAL",
+    "GH_CONFIG_DIR",
+    "MISE_CONFIG_DIR",
+    "MISE_DATA_DIR",
+];
+
+fn environment_of(names: &[String]) -> HashMap<String, String> {
+    names
+        .iter()
+        .filter(|name| ENVIRONMENT_NAMES.contains(&name.as_str()))
+        .filter_map(|name| {
+            let value = std::env::var(name).ok()?;
+            (!value.is_empty()).then(|| (name.clone(), value))
+        })
+        .collect()
+}
+
+fn exists_under(root: &Path, path: &str) -> bool {
+    let candidate = Path::new(path);
+    root.is_absolute()
+        && candidate.is_absolute()
+        && !candidate
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+        && candidate.starts_with(root)
+        && candidate.exists()
+}
+
+#[tauri::command]
+fn host_environment(names: Vec<String>) -> HashMap<String, String> {
+    environment_of(&names)
+}
+
+#[tauri::command]
+fn host_exists(path: String) -> bool {
+    exists_under(&home(), &path)
+}
+
 #[tauri::command]
 async fn host_list(app: AppHandle, path: String) -> Result<Vec<String>, Failure> {
     let root = support_async(app).await?;
@@ -2314,6 +2356,8 @@ pub fn run() {
             host_read,
             host_remove,
             host_list,
+            host_environment,
+            host_exists,
             host_request,
             host_keep,
             host_recall,
@@ -2590,6 +2634,34 @@ mod tests {
             results.push(handle.await.expect("task join"));
         }
         results
+    }
+
+    #[test]
+    fn environment_and_exists_stay_within_their_allowlists() {
+        let names = vec![
+            "HOME".to_owned(),
+            "PATH".to_owned(),
+            "AWS_SECRET_ACCESS_KEY".to_owned(),
+        ];
+        let seen = environment_of(&names);
+        assert!(seen.keys().all(|name| name == "HOME"));
+        let dir = TempDir::new("exists");
+        std::fs::write(dir.path.join("gitconfig"), "").expect("write");
+        let inside = dir.path.join("gitconfig").to_string_lossy().into_owned();
+        assert!(exists_under(&dir.path, &inside));
+        assert!(!exists_under(
+            &dir.path,
+            &dir.path.join("missing").to_string_lossy()
+        ));
+        assert!(!exists_under(&dir.path, "/etc/passwd"));
+        assert!(!exists_under(&dir.path, "relative/gitconfig"));
+        assert!(!exists_under(Path::new(""), &inside));
+        let escaping = format!(
+            "{}/../{}",
+            dir.path.display(),
+            dir.path.file_name().expect("name").to_string_lossy()
+        );
+        assert!(!exists_under(&dir.path, &escaping));
     }
 
     #[test]

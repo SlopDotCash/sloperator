@@ -1,6 +1,6 @@
 import type { Command, Ran } from "../host.vibe";
 import type { Provider } from "../world.ts";
-import { type Files, option, ran, type Part, type Waits, waits } from "./part.ts";
+import { type Files, option, ran, type Part, type SimUser, type Waits, waits } from "./part.ts";
 
 type Script = (prompt: string, cwd: string, at: number) => string | undefined;
 export type Attempt = (prompt: string, cwd: string) => readonly string[] | undefined;
@@ -9,6 +9,7 @@ export type Where = "Mac" | "Box" | "Refused";
 export interface AgentCommand {
   readonly command: string;
   readonly where: Where;
+  readonly seesUser: boolean;
 }
 
 export interface AgentRun {
@@ -58,6 +59,7 @@ export interface SimVendors {
   readonly runs: AgentRun[];
   readonly missingModels: Set<string>;
   readonly files: Files | undefined;
+  readonly user: SimUser;
   grokPeriod: "weekly" | "monthly";
   refusing: boolean;
   codes: boolean;
@@ -85,8 +87,9 @@ const hour = 3_600_000;
 const day = 24 * hour;
 const pastedCode = "sim-code";
 
-export function simVendors(files?: Files): SimVendors {
+export function simVendors(files?: Files, user: SimUser = { env: {}, files: new Set() }): SimVendors {
   return {
+    user,
     seats: new Map(),
     localSeats: new Map<Provider, SimSeat>([
       ["Antigravity", { provider: "Antigravity", email: "ada@google.example", plan: "AI Pro", signedIn: true, session: { used: 12, resets: 4 * hour }, long: { used: 35, resets: 5 * day }, runs: 0, loginExpiresAt: null, overage: false }],
@@ -131,6 +134,16 @@ function claudeWhere(args: readonly string[], command: string): Where {
   if (disallowed.includes("Bash") || disallowed.some((rule) => rule.startsWith("Bash(") && globbed(rule.slice(5, -1)).test(command))) return "Refused";
   const allowed = listed(args, "--allowedTools").filter((rule) => rule.startsWith("Bash(")).map((rule) => globbed(rule.slice(5, -1)));
   return !chained(command) && allowed.some((rule) => rule.test(command)) ? placed(command) : "Refused";
+}
+
+function seesUser(user: SimUser, env: Readonly<Record<string, string>>, command: string): boolean {
+  const tool = command.split(" ")[0] ?? "";
+  const home = env.HOME ?? user.env.HOME ?? "";
+  const config = env.XDG_CONFIG_HOME ?? user.env.XDG_CONFIG_HOME ?? `${home}/.config`;
+  if (tool === "git") return [env.GIT_CONFIG_GLOBAL ?? `${home}/.gitconfig`, ...(env.GIT_CONFIG_GLOBAL === undefined ? [`${config}/git/config`] : [])].some((path) => user.files.has(path));
+  if (tool === "gh") return user.files.has(`${env.GH_CONFIG_DIR ?? `${config}/gh`}/hosts.yml`);
+  if (tool === "mise") return user.files.has(`${env.MISE_CONFIG_DIR ?? `${config}/mise`}/config.toml`);
+  return true;
 }
 
 const wheres: Record<string, (args: readonly string[], command: string) => Where> = {
@@ -212,7 +225,7 @@ function writeClaudeSession(files: Files, home: string, cwd: string, sessionId: 
   const slug = cwd.replace(/[^A-Za-z0-9]/g, "-");
   const start = stamp(at - 1000);
   const end = stamp(at);
-  const actions: readonly AgentCommand[] = commands.length > 0 ? commands : [{ command: "git status", where: "Mac" }];
+  const actions: readonly AgentCommand[] = commands.length > 0 ? commands : [{ command: "git status", where: "Mac", seesUser: true }];
   const records = [
     { type: "user", timestamp: start, cwd, message: { role: "user", content: prompt } },
     ...actions.flatMap(({ command, where }, index) => [
@@ -232,7 +245,7 @@ function writeCodexSession(files: Files, home: string, cwd: string, threadId: st
   const dayOfMonth = String(date.getUTCDate()).padStart(2, "0");
   const start = stamp(at - 1000);
   const end = stamp(at);
-  const actions: readonly AgentCommand[] = commands.length > 0 ? commands : [{ command: "git status", where: "Mac" }];
+  const actions: readonly AgentCommand[] = commands.length > 0 ? commands : [{ command: "git status", where: "Mac", seesUser: true }];
   const records = [
     { type: "session_meta", timestamp: start, payload: { id: threadId, cwd } },
     { type: "turn_context", timestamp: start, payload: { cwd, model } },
@@ -285,7 +298,7 @@ const streams: Record<string, (turn: Turn, flaky: boolean, mode: string) => { li
     if (out) return { code: 1, lines: jsonLines([{ type: "error", message: "You hit your weekly limit." }]) };
     const start = stamp(at - 1000);
     const end = stamp(at);
-    const actions: readonly AgentCommand[] = commands.length > 0 ? commands : cwd !== "" ? [{ command: "git status", where: "Mac" }] : [];
+    const actions: readonly AgentCommand[] = commands.length > 0 ? commands : cwd !== "" ? [{ command: "git status", where: "Mac", seesUser: true }] : [];
     const tools = actions.flatMap(({ command, where }, index) => [
       { type: "tool_use", timestamp: start, tool_id: `grok-tool-${index}`, tool_name: "shell", parameters: { command } },
       { type: "tool_result", timestamp: end, tool_id: `grok-tool-${index}`, output: where === "Refused" ? "Permission denied" : "ok" },
@@ -308,7 +321,7 @@ const streams: Record<string, (turn: Turn, flaky: boolean, mode: string) => { li
       const words = out === "session" ? "You have hit your 5-hour limit." : "You have hit your weekly limit.";
       return { code: 1, lines: jsonLines([init, { event: "result", result: { conversation_id: convId, status: "ERROR", error: words } }]) };
     }
-    const actions: readonly AgentCommand[] = commands.length > 0 ? commands : cwd !== "" ? [{ command: "git status", where: "Mac" }] : [];
+    const actions: readonly AgentCommand[] = commands.length > 0 ? commands : cwd !== "" ? [{ command: "git status", where: "Mac", seesUser: true }] : [];
     const tools = actions.map(({ command, where }, index) => ({
       event: "step_update",
       timestamp: start,
@@ -502,7 +515,7 @@ export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Par
         if (seat?.signedIn && !out && !missingModel) spend(vendors, known, seat, at);
         const working = seat?.signedIn === true && !out && !missingModel;
         const tried = working ? vendors.attempts.flatMap((attempt) => attempt(prompt, cwd) ?? []) : [];
-        const commands = tried.map((line) => ({ command: line, where: wheres[command.program]?.(command.args, line) ?? "Refused" }));
+        const commands = tried.map((line) => ({ command: line, where: wheres[command.program]?.(command.args, line) ?? "Refused", seesUser: seesUser(vendors.user, command.env ?? {}, line) }));
         vendors.runs.push({ program: command.program, args: command.args, cwd, env: command.env ?? {}, commands });
         const reply = scripts.map((script) => script(prompt, cwd, at)).find((answer) => answer !== undefined) ?? "Done.";
         if (working && seat && home !== "") {

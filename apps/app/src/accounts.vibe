@@ -241,13 +241,41 @@ effect function runCli(entry: Pick<AccountEntry, "id" | "provider" | "local">, a
   const host = try Host
   const vendor = vendors[entry.provider]
   const home = homeOf(host.support, entry)
-  const env = entry.local ? {} : { ...vendor.apart(home, agent), [vendor.home]: home }
+  const kept = agent && One.runsApart(entry.provider, entry.local === true) ? try personsConfig() : {}
+  const env = entry.local ? {} : { ...kept, ...vendor.apart(home, agent), [vendor.home]: home }
   const run = (passArgs: readonly string[]) => host.run({ program: vendor.program, args: passArgs, env, ...more }, heard)
   const first = try run(args)
   if (entry.local && entry.provider === "ChatGPT" && first.code !== 0 && codexConfigError.test(`${first.out}\n${first.err}`)) {
     return try run(["-c", codexFallbackEffort, ...args])
   }
   return first
+}
+
+const configNames = ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "GIT_CONFIG_GLOBAL", "GH_CONFIG_DIR", "MISE_CONFIG_DIR", "MISE_DATA_DIR"]
+
+effect function personsConfig() {
+  const host = try Host
+  const none: Readonly<Record<string, string>> = {}
+  const env = host.environment(configNames) catch () => none
+  const home = env.HOME ?? ""
+  if (home === "") return none
+  const config = env.XDG_CONFIG_HOME || `${home}/.config`
+  const data = env.XDG_DATA_HOME || `${home}/.local/share`
+  const sources: ReadonlyArray<readonly [string, readonly string[]]> = [
+    ["GIT_CONFIG_GLOBAL", [`${home}/.gitconfig`, `${config}/git/config`]],
+    ["GH_CONFIG_DIR", [`${config}/gh`]],
+    ["MISE_CONFIG_DIR", [`${config}/mise`]],
+    ["MISE_DATA_DIR", [`${data}/mise`]],
+  ]
+  const passed: Record<string, string> = {}
+  for (const [name, paths] of sources) {
+    let source = ""
+    for (const path of paths) {
+      if (source === "" && (host.exists(path) catch () => false)) source = path
+    }
+    if (One.passesThrough(true, source !== "", (env[name] ?? "") !== "")) passed[name] = source
+  }
+  return passed
 }
 
 export effect function cli(entry: Pick<AccountEntry, "id" | "provider" | "local">, args: readonly string[], more: More = {}, heard?: (line: string) => void) {

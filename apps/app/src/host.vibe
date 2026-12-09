@@ -57,6 +57,8 @@ export service Host {
   read(path: string): string!HostFailed
   remove(path: string): void!HostFailed
   list(path: string): readonly string[]!HostFailed
+  environment(names: readonly string[]): Readonly<Record<string, string>>!HostFailed
+  exists(path: string): boolean!HostFailed
   notify(title: string, body: string): void!HostFailed
   attention(lines: readonly string[]): void!HostFailed
 }

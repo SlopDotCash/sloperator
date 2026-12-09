@@ -162,6 +162,21 @@ pure def stepRenewingKeepsTheAccount(before: Account, via: str, after: Account):
   via == "renew" implies (after == { ...before, expires: after.expires } and after.expires > before.expires)
 ```
 
+### An added account's work still uses the person's own git, gh and mise setup
+
+An added Antigravity account keeps its sign-in in its own directory by moving
+`HOME` and the config directory away from the person's, and every tool its agent
+runs inherits that. So such a run is pointed back at the person's own global git
+config, `gh` directory and mise directories, each only where it exists and where
+the person has not already pointed that tool somewhere: a commit there carries the
+person's identity and `gh` stays signed in. A local account, or one whose provider
+keeps its sign-in apart without moving them, changes nothing.
+
+```quint
+pure def runsApart(p: Provider, local: bool): bool = p == Antigravity and not(local)
+pure def passesThrough(apart: bool, found: bool, alreadySet: bool): bool = apart and found and not(alreadySet)
+```
+
 ### A sign-in the provider no longer renews has lapsed, and the person is asked to sign in again
 
 Its last usage stays on screen, marked as lapsed.
