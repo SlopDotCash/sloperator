@@ -332,7 +332,9 @@ function sentCall(line: string): { id: number; method: string } | undefined {
   } catch { return undefined; }
 }
 
-function called(command: Command, answer: (method: string) => unknown, refusal: { code: number; message: string } = { code: -32000, message: "not signed in" }): Ran {
+interface Refusal { readonly code: number; readonly message: string }
+
+function called(command: Command, answer: (method: string) => unknown, refusal: Refusal | ((method: string) => Refusal) = { code: -32000, message: "not signed in" }): Ran {
   const awaited = new Set([0, ...(command.until ?? [])]);
   const lines: string[] = [];
   for (const line of (command.input ?? "").split("\n")) {
@@ -340,7 +342,8 @@ function called(command: Command, answer: (method: string) => unknown, refusal: 
     const call = sentCall(line);
     if (!call || !awaited.has(call.id)) continue;
     const result = answer(call.method);
-    lines.push(JSON.stringify(result === undefined ? { jsonrpc: "2.0", id: call.id, error: refusal } : { jsonrpc: "2.0", id: call.id, result }));
+    const error = typeof refusal === "function" ? refusal(call.method) : refusal;
+    lines.push(JSON.stringify(result === undefined ? { jsonrpc: "2.0", id: call.id, error } : { jsonrpc: "2.0", id: call.id, result }));
   }
   return ran(lines.map((line) => `${line}\n`).join(""));
 }
@@ -474,7 +477,8 @@ export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Par
       const known = vendorOf(command.program);
       if (!known) return undefined;
       if (command.args[0] === "--version") return ran(`${command.program} 1.0.0 (simulated)\n`);
-      const home = command.env?.[known.home] ?? "";
+      const sharedKeyring = known.provider === "Antigravity" && command.env?.DBUS_SESSION_BUS_ADDRESS === undefined;
+      const home = sharedKeyring ? "" : command.env?.[known.home] ?? "";
       const found = seatAt(vendors, known, home, files);
       const seat = found ? settled(found, at) : undefined;
       const [first, second] = command.args;
@@ -486,6 +490,7 @@ export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Par
         : command.program === "agy"
           ? command.args.includes("--input-format") || command.args.includes("-p")
           : command.args.includes("-p");
+      if (headless && command.program === "grok" && option(command.args, "-p") === "") return ran("", 1, "Error: --single: prompt is empty\n");
       if (headless) {
         const prompt = promptOf(command);
         const cwd = command.cwd ?? "";
@@ -537,14 +542,14 @@ export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Par
         return called(command, (method) => {
           if (method === "initialize") return { protocolVersion: 1 };
           if (!seat?.signedIn) return undefined;
-          if (method === "x.ai/billing") {
+          if (method === "_x.ai/billing") {
             const periodDays = vendors.grokPeriod === "monthly" ? 30 : known.longDays;
             const periodType = vendors.grokPeriod === "monthly" ? "USAGE_PERIOD_TYPE_MONTHLY" : "USAGE_PERIOD_TYPE_WEEKLY";
             const end = seat.long.resets || at + periodDays * day;
             return { email: seat.email, config: { creditUsagePercent: seat.long.used, currentPeriod: { type: periodType, start: new Date(end - periodDays * day).toISOString(), end: new Date(end).toISOString() } }, subscriptionTier: seat.plan };
           }
           return undefined;
-        });
+        }, (method) => (method.startsWith("_x.ai/") ? { code: -32000, message: "Authentication required" } : { code: -32601, message: "Method not found" }));
       }
       return undefined;
     },

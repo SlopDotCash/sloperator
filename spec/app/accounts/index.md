@@ -9,7 +9,11 @@ what happens when that one runs out, is the [roster](./roster.md).
 The sign-in itself is the provider's own, and its tokens stay in the provider's
 own store (macOS Keychain for Claude, Codex and Antigravity, and mode-0600 files inside the
 account's mode-0700 directory for Grok Build): the record holds when
-the sign-in lapses, never the token. Usage is a
+the sign-in lapses, never the token. On Linux, Claude keeps its file in the
+account's directory, Codex uses the Secret Service when one runs and that file
+otherwise, and an added Antigravity account keeps its file there too, because
+Antigravity's Secret Service item is one per person and would make every added
+account the local one. Usage is a
 whole percent of a window, as the provider reports it, and times are whole
 seconds since 1970. Every provider has a long window: a week for Claude,
 ChatGPT and Antigravity, and the week or month Grok Build bills by. The
