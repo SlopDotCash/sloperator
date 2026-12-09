@@ -279,7 +279,7 @@ function rpcError(answer: unknown): string {
 }
 
 effect function askedRaw(entry: AccountEntry, args: readonly string[], methods: readonly string[]) {
-  const first = { jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "sloperator", title: "Sloperator", version: "0.1.1" } } }
+  const first = { jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "sloperator", title: "Sloperator", version: "0.1.3" } } }
   const calls = [first, { jsonrpc: "2.0", method: "initialized" }, ...methods.map((method, index) => ({ jsonrpc: "2.0", id: index + 1, method, params: {} }))]
   const ran = try cli(entry, args, { input: calls.map((call) => `${JSON.stringify(call)}\n`).join(""), until: methods.map((_, index) => index + 1), timeout: probeSeconds })
   const answers = ran.out.split("\n").map(parsed)
