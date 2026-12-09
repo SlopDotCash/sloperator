@@ -60,9 +60,9 @@
         "b6f20cd16e4c",
         "d8213b8fd5eb"
       ],
-      "Story: Stay signed in / An added account's work still uses the person's own git, gh and mise setup": [
-        "7db273df2f95",
-        "e34a412627d1",
+      "Story: Stay signed in / An added account's agent runs every command as the person": [
+        "cb6d73d36738",
+        "64952db6732b",
         "d8213b8fd5eb"
       ],
       "Story: Stay signed in / An added Codex account keeps its sign-in in the Keychain on a Mac": [

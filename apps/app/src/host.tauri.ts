@@ -154,7 +154,6 @@ export const tauriHost: Layer.Layer<Host> = Layer.effect(
         remove: (path: string) => call<undefined>(`remove ${path}`, "host_remove", { path }),
         list: (path: string) => call<readonly string[]>(`list ${path}`, "host_list", { path }),
         environment: (names: readonly string[]) => call<Readonly<Record<string, string>>>("read the environment", "host_environment", { names }),
-        exists: (path: string) => call<boolean>(`look for ${path}`, "host_exists", { path }),
         notify: (title: string, body: string) => call<undefined>(`notify ${title}`, "host_notify", { title, body }),
         attention: (lines: readonly string[]) => call<undefined>("menu bar", "host_attention", { lines }),
       }),

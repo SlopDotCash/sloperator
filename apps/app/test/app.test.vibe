@@ -269,10 +269,7 @@ it.effect('Hold accounts of each provider, switch the active one by hand, and re
     try sync(() => { sim.host.stuck.delete("codex") })
     const cancelled = [(try listed()).accounts.filter((entry) => entry.provider === "ChatGPT").length, try sync(() => sim.host.files.list("/Sloperator/accounts/chatgpt")), (try listed()).pairing.vendor, (try listed()).signing]
     const entries = (try listed()).accounts.map((entry) => [entry.id, entry.label, entry.plan].join(" "))
-    try sync(() => { sim.vendors.attempts.push(() => ["git commit -m 'Fix it'", "gh auth status"]) })
     const ran = [try worked("Grok"), try worked("Antigravity"), try worked("Claude", other)]
-    const agyRun = sim.vendors.runs.find((each) => each.program === "agy")
-    const agyRunEnv = [Object.keys(agyRun?.env ?? {}).sort(), agyRun?.commands.map((each) => [each.command, each.seesUser])]
     try Accounts.tick()
     const seen = [try glance(claude), try glance(other), try glance(grok), try glance(agy)]
     try Accounts.choose(other)
@@ -301,16 +298,12 @@ it.effect('Hold accounts of each provider, switch the active one by hand, and re
     try join removing
     const left = [(try listed()).accounts.map((entry) => entry.id), try roster("Claude"), try roster("Grok"), try worked("Claude"), try sync(() => seatsLeft(sim.vendors, sim.host.files)), sim.host.stopped]
     try Effect.try(() => assert.deepStrictEqual(
-      [abandoned, cancelled, entries, ran, agyRunEnv, seen, chosen, weekly, unassigned, heir, midway, left],
+      [abandoned, cancelled, entries, ran, seen, chosen, weekly, unassigned, heir, midway, left],
       [
         "SignInFailed",
         [0, [], { code: "", url: "" }, ""],
         [`${claude} ada@analytical.engine max`, `${other} ada@lovelace.dev pro`, `${grok} ada@analytical.engine SuperGrok`, `${agy} Google account `],
         [`Fixed it. ${grok}`, `Fixed it. ${agy}`, `Fixed it. ${other}`],
-        [
-          ["GH_CONFIG_DIR", "GIT_CONFIG_GLOBAL", "HOME", "MISE_CONFIG_DIR", "MISE_DATA_DIR", "SSH_CONNECTION", "XDG_CONFIG_HOME"],
-          [["git commit -m 'Fix it'", true], ["gh auth status", true]],
-        ],
         [["SignedIn", 0, 0], ["SignedIn", 9, 2], ["SignedIn", -1, 4], ["SignedIn", 8, 3]],
         `${other} ready quiet auto 2/2`,
         ["OutOfUsage", `${agy} spent asking auto 0/1`, { provider: "Antigravity", login: "SignedIn", session: 8, sessionReset: 18001, long: 100, longReset: 86400, longDays: 7, expires: 3600 }],
@@ -1643,6 +1636,44 @@ it.effect('CLI checks treat an unconfigured git shim as missing, installCli inst
         [true, true, true],
         [false, "", "could not install codex"],
         [["github/ada-lovelace", "Accounts"], ["traces/waiting", "Contributor"]],
+      ],
+    ))
+  }
+})
+
+it.effect(`An added Antigravity account's agent commits as the person with their global ignore and includes, keeps gh signed in, and leaves a GIT_CONFIG_GLOBAL or BASH_ENV the person set (spec/app/accounts/index.md, "An added account's agent runs every command as the person")`, () => effect {
+  const { sim, layer } = withFixer()
+  provide layer {
+    const agy = try Accounts.add("Antigravity")
+    try sync(() => { sim.vendors.attempts.push(() => ["git commit -m 'Fix it'", "gh auth status"]) })
+    const asThePerson = effect function () {
+      const done = try worked("Antigravity")
+      const run = sim.vendors.runs.findLast((each) => each.program === "agy")
+      const script = run?.env.BASH_ENV
+      const tools = script === undefined ? "" : (try sync(() => sim.host.files.read(script))) ?? ""
+      return [done, Object.keys(run?.env ?? {}).sort(), run?.commands.map((each) => each.sees), tools.split("\n").filter((line) => line !== "")]
+    }
+    const plain = try asThePerson()
+    try sync(() => {
+      sim.host.user.env = { ...sim.host.user.env, GIT_CONFIG_GLOBAL: "/home/ada/work.gitconfig", BASH_ENV: "/home/ada/.bash_env" }
+      sim.host.user.files.set("/home/ada/work.gitconfig", "user.name = Ada at Work\nuser.email = ada@work.example")
+    })
+    const preset = try asThePerson()
+    try Effect.try(() => assert.deepStrictEqual(
+      [plain, preset],
+      [
+        [
+          `Fixed it. ${agy}`,
+          ["BASH_ENV", "HOME", "SSH_CONNECTION"],
+          ["Ada Lovelace <ada@analytical.engine>, signed, ignoring .env", "Logged in to github.com"],
+          ["export HOME='/home/ada'", "unset SSH_CONNECTION", "unset BASH_ENV"],
+        ],
+        [
+          `Fixed it. ${agy}`,
+          ["BASH_ENV", "HOME", "SSH_CONNECTION"],
+          ["Ada at Work <ada@work.example>", "Logged in to github.com"],
+          ["export HOME='/home/ada'", "unset SSH_CONNECTION", "export BASH_ENV='/home/ada/.bash_env'", ". '/home/ada/.bash_env'"],
+        ],
       ],
     ))
   }

@@ -40,7 +40,13 @@ export function simulation(): Sim {
   const slop = simSlop();
   const user: SimUser = {
     env: { HOME: "/home/ada", XDG_CONFIG_HOME: "/home/ada/.config" },
-    files: new Set(["/home/ada/.config/git/config", "/home/ada/.config/gh/hosts.yml", "/home/ada/.config/mise/config.toml", "/home/ada/.local/share/mise/shims/node"]),
+    files: new Map([
+      ["/home/ada/.config/git/config", "user.name = Ada Lovelace\nuser.email = ada@analytical.engine"],
+      ["/home/ada/.gitconfig", "include.path = ~/.gitconfig-signing\ncore.excludesFile = ~/.gitignore_global"],
+      ["/home/ada/.gitconfig-signing", "user.signingKey = ~/.ssh/id_ed25519.pub"],
+      ["/home/ada/.gitignore_global", ".env"],
+      ["/home/ada/.config/gh/hosts.yml", "github.com:\n  user: ada-lovelace"],
+    ]),
     platform: "linux",
     keyring: false,
   };

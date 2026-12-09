@@ -138,7 +138,6 @@ export function simulatedHost(sim: Sim, latency: number = 0) {
       const value = sim.host.user.env[name]
       return value === undefined ? [] : [[name, value]]
     })),
-    exists: effect (path) => sim.host.user.files.has(path) || [...sim.host.user.files].some((held) => held.startsWith(`${path}/`)),
     notify: effect (title, body) => { sim.host.notified.push({ title, body }) },
     attention: effect (lines) => { sim.host.attention = lines },
   })

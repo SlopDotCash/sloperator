@@ -8,8 +8,8 @@ export interface Files {
 }
 
 export interface SimUser {
-  readonly env: Readonly<Record<string, string>>;
-  readonly files: Set<string>;
+  env: Readonly<Record<string, string>>;
+  readonly files: Map<string, string>;
   platform: string;
   keyring: boolean;
 }

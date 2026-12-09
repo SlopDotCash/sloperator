@@ -162,19 +162,20 @@ pure def stepRenewingKeepsTheAccount(before: Account, via: str, after: Account):
   via == "renew" implies (after == { ...before, expires: after.expires } and after.expires > before.expires)
 ```
 
-### An added account's work still uses the person's own git, gh and mise setup
+### An added account's agent runs every command as the person
 
-An added Antigravity account keeps its sign-in in its own directory by moving
-`HOME` and the config directory away from the person's, and every tool its agent
-runs inherits that. So such a run is pointed back at the person's own global git
-config, `gh` directory and mise directories, each only where it exists and where
-the person has not already pointed that tool somewhere: a commit there carries the
-person's identity and `gh` stays signed in. A local account, or one whose provider
-keeps its sign-in apart without moving them, changes nothing.
+An added Antigravity account keeps its sign-in apart by giving the Antigravity CLI
+its own `HOME`, because that is the only place it looks for its file. The
+commands the agent runs must not inherit that: each one gets back the person's
+own `HOME`, and the person's own SSH marker and `BASH_ENV` (or none, as they had
+them), before it starts. So git, gh, mise and ssh read the person's own files and
+keys, follow `~` to the person's home, honour the person's global ignore file,
+and commit as the person. A local account, or one whose provider keeps its
+sign-in apart without moving `HOME`, changes nothing.
 
 ```quint
 pure def runsApart(p: Provider, local: bool): bool = p == Antigravity and not(local)
-pure def passesThrough(apart: bool, found: bool, alreadySet: bool): bool = apart and found and not(alreadySet)
+pure def restoresTheTools(p: Provider, local: bool, agent: bool): bool = agent and runsApart(p, local)
 ```
 
 ### An added Codex account keeps its sign-in in the Keychain on a Mac

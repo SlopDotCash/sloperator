@@ -9,7 +9,7 @@ export type Where = "Mac" | "Box" | "Refused";
 export interface AgentCommand {
   readonly command: string;
   readonly where: Where;
-  readonly seesUser: boolean;
+  readonly sees: string;
 }
 
 export interface AgentRun {
@@ -80,14 +80,14 @@ const clis: Record<string, Vendor> = {
   claude: { provider: "Claude", home: "CLAUDE_CONFIG_DIR", sessionHours: 5, longDays: 7, defaultModel: "claude-sonnet-4-6", credential: ".credentials.json", signInPage: "https://claude.ai/oauth/authorize?code=true&client_id=sim" },
   codex: { provider: "ChatGPT", home: "CODEX_HOME", sessionHours: 5, longDays: 7, defaultModel: "gpt-5.4", credential: "auth.json", signInPage: "https://auth.openai.com/oauth/authorize?client_id=sim" },
   grok: { provider: "Grok", home: "GROK_HOME", sessionHours: 0, longDays: 7, defaultModel: "grok-code", credential: "auth.json", signInPage: "https://accounts.x.ai/oauth2/auth?client_id=sim" },
-  agy: { provider: "Antigravity", home: "HOME", sessionHours: 5, longDays: 7, defaultModel: "gemini-4-neon-high", credential: ".gemini/antigravity-cli/session.json", signInPage: "https://accounts.google.com/o/oauth2/v2/auth?client_id=antigravity-sim" },
+  agy: { provider: "Antigravity", home: "HOME", sessionHours: 5, longDays: 7, defaultModel: "gemini-4-neon-high", credential: ".gemini/antigravity-cli/antigravity-oauth-token", signInPage: "https://accounts.google.com/o/oauth2/v2/auth?client_id=antigravity-sim" },
 };
 
 const hour = 3_600_000;
 const day = 24 * hour;
 const pastedCode = "sim-code";
 
-export function simVendors(files?: Files, user: SimUser = { env: {}, files: new Set(), platform: "macos", keyring: true }): SimVendors {
+export function simVendors(files?: Files, user: SimUser = { env: {}, files: new Map(), platform: "macos", keyring: true }): SimVendors {
   return {
     user,
     seats: new Map(),
@@ -136,14 +136,42 @@ function claudeWhere(args: readonly string[], command: string): Where {
   return !chained(command) && allowed.some((rule) => rule.test(command)) ? placed(command) : "Refused";
 }
 
-function seesUser(user: SimUser, env: Readonly<Record<string, string>>, command: string): boolean {
+function shellEnv(user: SimUser, env: Readonly<Record<string, string>>, files: Files | undefined): Readonly<Record<string, string>> {
+  const shell: Record<string, string> = { ...user.env, ...env };
+  const sourced = shell.BASH_ENV === undefined ? undefined : files?.read(shell.BASH_ENV) ?? user.files.get(shell.BASH_ENV);
+  for (const line of (sourced ?? "").split("\n")) {
+    const set = /^export ([A-Z_]+)='(.*)'$/.exec(line);
+    const unset = /^unset ([A-Z_]+)$/.exec(line);
+    if (set?.[1] !== undefined && set[2] !== undefined) shell[set[1]] = set[2].replaceAll("'\\''", "'");
+    else if (unset?.[1] !== undefined) Reflect.deleteProperty(shell, unset[1]);
+  }
+  return shell;
+}
+
+function gitConfig(user: SimUser, home: string, path: string, into: Map<string, string>): void {
+  for (const line of (user.files.get(path) ?? "").split("\n")) {
+    const [key, value] = line.split(" = ");
+    if (key === undefined || value === undefined) continue;
+    const expanded = value.replace(/^~\//, `${home}/`);
+    if (key === "include.path") gitConfig(user, home, expanded, into);
+    else into.set(key, expanded);
+  }
+}
+
+function sees(user: SimUser, env: Readonly<Record<string, string>>, files: Files | undefined, command: string): string {
   const tool = command.split(" ")[0] ?? "";
-  const home = env.HOME ?? user.env.HOME ?? "";
-  const config = env.XDG_CONFIG_HOME ?? user.env.XDG_CONFIG_HOME ?? `${home}/.config`;
-  if (tool === "git") return [env.GIT_CONFIG_GLOBAL ?? `${home}/.gitconfig`, ...(env.GIT_CONFIG_GLOBAL === undefined ? [`${config}/git/config`] : [])].some((path) => user.files.has(path));
-  if (tool === "gh") return user.files.has(`${env.GH_CONFIG_DIR ?? `${config}/gh`}/hosts.yml`);
-  if (tool === "mise") return user.files.has(`${env.MISE_CONFIG_DIR ?? `${config}/mise`}/config.toml`);
-  return true;
+  const shell = shellEnv(user, env, files);
+  const home = shell.HOME ?? "";
+  const config = shell.XDG_CONFIG_HOME ?? `${home}/.config`;
+  if (tool === "git") {
+    const read = new Map<string, string>();
+    for (const path of shell.GIT_CONFIG_GLOBAL === undefined ? [`${config}/git/config`, `${home}/.gitconfig`] : [shell.GIT_CONFIG_GLOBAL]) gitConfig(user, home, path, read);
+    const ignore = read.get("core.excludesFile") ?? `${config}/git/ignore`;
+    const who = read.has("user.name") ? `${read.get("user.name") ?? ""} <${read.get("user.email") ?? ""}>` : "Author identity unknown";
+    return [who, ...(read.has("user.signingKey") ? ["signed"] : []), ...(user.files.has(ignore) ? [`ignoring ${user.files.get(ignore) ?? ""}`] : [])].join(", ");
+  }
+  if (tool === "gh") return user.files.has(`${shell.GH_CONFIG_DIR ?? `${config}/gh`}/hosts.yml`) ? "Logged in to github.com" : "You are not logged into any GitHub hosts";
+  return "";
 }
 
 const wheres: Record<string, (args: readonly string[], command: string) => Where> = {
@@ -225,7 +253,7 @@ function writeClaudeSession(files: Files, home: string, cwd: string, sessionId: 
   const slug = cwd.replace(/[^A-Za-z0-9]/g, "-");
   const start = stamp(at - 1000);
   const end = stamp(at);
-  const actions: readonly AgentCommand[] = commands.length > 0 ? commands : [{ command: "git status", where: "Mac", seesUser: true }];
+  const actions: readonly AgentCommand[] = commands.length > 0 ? commands : [{ command: "git status", where: "Mac", sees: "" }];
   const records = [
     { type: "user", timestamp: start, cwd, message: { role: "user", content: prompt } },
     ...actions.flatMap(({ command, where }, index) => [
@@ -245,7 +273,7 @@ function writeCodexSession(files: Files, home: string, cwd: string, threadId: st
   const dayOfMonth = String(date.getUTCDate()).padStart(2, "0");
   const start = stamp(at - 1000);
   const end = stamp(at);
-  const actions: readonly AgentCommand[] = commands.length > 0 ? commands : [{ command: "git status", where: "Mac", seesUser: true }];
+  const actions: readonly AgentCommand[] = commands.length > 0 ? commands : [{ command: "git status", where: "Mac", sees: "" }];
   const records = [
     { type: "session_meta", timestamp: start, payload: { id: threadId, cwd } },
     { type: "turn_context", timestamp: start, payload: { cwd, model } },
@@ -298,7 +326,7 @@ const streams: Record<string, (turn: Turn, flaky: boolean, mode: string) => { li
     if (out) return { code: 1, lines: jsonLines([{ type: "error", message: "You hit your weekly limit." }]) };
     const start = stamp(at - 1000);
     const end = stamp(at);
-    const actions: readonly AgentCommand[] = commands.length > 0 ? commands : cwd !== "" ? [{ command: "git status", where: "Mac", seesUser: true }] : [];
+    const actions: readonly AgentCommand[] = commands.length > 0 ? commands : cwd !== "" ? [{ command: "git status", where: "Mac", sees: "" }] : [];
     const tools = actions.flatMap(({ command, where }, index) => [
       { type: "tool_use", timestamp: start, tool_id: `grok-tool-${index}`, tool_name: "shell", parameters: { command } },
       { type: "tool_result", timestamp: end, tool_id: `grok-tool-${index}`, output: where === "Refused" ? "Permission denied" : "ok" },
@@ -321,7 +349,7 @@ const streams: Record<string, (turn: Turn, flaky: boolean, mode: string) => { li
       const words = out === "session" ? "You have hit your 5-hour limit." : "You have hit your weekly limit.";
       return { code: 1, lines: jsonLines([init, { event: "result", result: { conversation_id: convId, status: "ERROR", error: words } }]) };
     }
-    const actions: readonly AgentCommand[] = commands.length > 0 ? commands : cwd !== "" ? [{ command: "git status", where: "Mac", seesUser: true }] : [];
+    const actions: readonly AgentCommand[] = commands.length > 0 ? commands : cwd !== "" ? [{ command: "git status", where: "Mac", sees: "" }] : [];
     const tools = actions.map(({ command, where }, index) => ({
       event: "step_update",
       timestamp: start,
@@ -503,7 +531,7 @@ export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Par
       const command = { ...given, args: rest };
       if (command.args[0] === "--version") return ran(`${command.program} 1.0.0 (simulated)\n`);
       const fileTokens = command.env?.DBUS_SESSION_BUS_ADDRESS !== undefined || command.env?.SSH_CONNECTION !== undefined;
-      const sharedKeyring = known.provider === "Antigravity" && !(fileTokens && command.env?.XDG_CONFIG_HOME !== undefined);
+      const sharedKeyring = known.provider === "Antigravity" && !fileTokens;
       const home = sharedKeyring ? "" : command.env?.[known.home] ?? "";
       const found = seatAt(vendors, known, home, files);
       const seat = found ? settled(found, at) : undefined;
@@ -526,7 +554,7 @@ export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Par
         if (seat?.signedIn && !out && !missingModel) spend(vendors, known, seat, at);
         const working = seat?.signedIn === true && !out && !missingModel;
         const tried = working ? vendors.attempts.flatMap((attempt) => attempt(prompt, cwd) ?? []) : [];
-        const commands = tried.map((line) => ({ command: line, where: wheres[command.program]?.(command.args, line) ?? "Refused", seesUser: seesUser(vendors.user, command.env ?? {}, line) }));
+        const commands = tried.map((line) => ({ command: line, where: wheres[command.program]?.(command.args, line) ?? "Refused", sees: sees(vendors.user, command.env ?? {}, files, line) }));
         vendors.runs.push({ program: command.program, args: given.args, cwd, env: command.env ?? {}, commands });
         const reply = scripts.map((script) => script(prompt, cwd, at)).find((answer) => answer !== undefined) ?? "Done.";
         if (working && seat && home !== "") {

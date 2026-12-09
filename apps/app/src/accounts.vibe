@@ -16,7 +16,7 @@ export error AccountBusy { id: string; why: string }
 export interface Vendor {
   readonly program: Cli
   readonly home: string
-  readonly apart: (home: string, agent: boolean) => Readonly<Record<string, string>>
+  readonly apart: (agent: boolean) => Readonly<Record<string, string>>
   readonly login: readonly string[]
   readonly logout: readonly string[]
   readonly longDays: number
@@ -24,10 +24,8 @@ export interface Vendor {
 
 const codexStore = (mac: boolean) => `cli_auth_credentials_store="${One.codexKeyringOnly(mac) ? "keyring" : "auto"}"`
 const alone = (): Readonly<Record<string, string>> => ({})
-const agyApart = (home: string, agent: boolean): Readonly<Record<string, string>> => ({
-  XDG_CONFIG_HOME: `${home}/.config`,
-  ...(agent ? { SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0" } : { DBUS_SESSION_BUS_ADDRESS: "disabled:" }),
-})
+const agyApart = (agent: boolean): Readonly<Record<string, string>> =>
+  agent ? { SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0" } : { DBUS_SESSION_BUS_ADDRESS: "disabled:" }
 export const providers: readonly Provider[] = ["Claude", "ChatGPT", "Grok", "Antigravity"]
 export const cycleProviders: readonly Provider[] = ["Claude", "ChatGPT", "Antigravity", "Grok"]
 export const localProviders: readonly Provider[] = ["Antigravity", "Claude", "ChatGPT"]
@@ -237,8 +235,8 @@ effect function runCli(entry: Pick<AccountEntry, "id" | "provider" | "local">, a
   const host = try Host
   const vendor = vendors[entry.provider]
   const home = homeOf(host.support, entry)
-  const kept = agent && One.runsApart(entry.provider, entry.local === true) ? try personsConfig() : {}
-  const env = entry.local ? {} : { ...kept, ...vendor.apart(home, agent), [vendor.home]: home }
+  const kept = One.restoresTheTools(entry.provider, entry.local === true, agent) ? try toolsAsThePerson(home) : {}
+  const env = entry.local ? {} : { ...vendor.apart(agent), ...kept, [vendor.home]: home }
   const stored = !entry.local && entry.provider === "ChatGPT" ? ["-c", codexStore(host.platform === "macos")] : []
   const run = (passArgs: readonly string[]) => host.run({ program: vendor.program, args: [...stored, ...passArgs], env, ...more }, heard)
   const first = try run(args)
@@ -248,31 +246,22 @@ effect function runCli(entry: Pick<AccountEntry, "id" | "provider" | "local">, a
   return first
 }
 
-const configNames = ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "GIT_CONFIG_GLOBAL", "GH_CONFIG_DIR", "MISE_CONFIG_DIR", "MISE_DATA_DIR"]
+const personsNames = ["HOME", "SSH_CONNECTION", "BASH_ENV"]
+const quoted = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
 
-effect function personsConfig() {
+effect function toolsAsThePerson(home: string) {
   const host = try Host
   const none: Readonly<Record<string, string>> = {}
-  const env = host.environment(configNames) catch () => none
-  const home = env.HOME ?? ""
-  if (home === "") return none
-  const config = env.XDG_CONFIG_HOME || `${home}/.config`
-  const data = env.XDG_DATA_HOME || `${home}/.local/share`
-  const sources: ReadonlyArray<readonly [string, readonly string[]]> = [
-    ["GIT_CONFIG_GLOBAL", [`${home}/.gitconfig`, `${config}/git/config`]],
-    ["GH_CONFIG_DIR", [`${config}/gh`]],
-    ["MISE_CONFIG_DIR", [`${config}/mise`]],
-    ["MISE_DATA_DIR", [`${data}/mise`]],
-  ]
-  const passed: Record<string, string> = {}
-  for (const [name, paths] of sources) {
-    let source = ""
-    for (const path of paths) {
-      if (source === "" && (host.exists(path) catch () => false)) source = path
-    }
-    if (One.passesThrough(true, source !== "", (env[name] ?? "") !== "")) passed[name] = source
-  }
-  return passed
+  const person = host.environment(personsNames) catch () => none
+  if ((person.HOME ?? "") === "") return none
+  const restore = personsNames.map((name) => {
+    const value = person[name]
+    return value === undefined ? `unset ${name}` : `export ${name}=${quoted(value)}`
+  })
+  const sourced = person.BASH_ENV === undefined ? [] : [`. ${quoted(person.BASH_ENV)}`]
+  const script = `${home}/.sloperator-tools`
+  try host.write(script, `${[...restore, ...sourced].join("\n")}\n`)
+  return { BASH_ENV: script }
 }
 
 export effect function cli(entry: Pick<AccountEntry, "id" | "provider" | "local">, args: readonly string[], more: More = {}, heard?: (line: string) => void) {
