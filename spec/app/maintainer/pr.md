@@ -25,17 +25,17 @@ import index as M from "./index"
 
 type Stage = Unseen | Found | Reviewing | Fixing | WaitingForAuthor | Approved | Merging | Merged | MergedExternally | NeedsPerson | Closed
 type Ci = NoChecks | Pending | Passing | Failing
-type Verdict = Approve | AskForFix | Refuse
+type Verdict = Approve | AskForFix | AskAuthor | Refuse
 type CloseReason = NotClosedByReview | Duplicate | Superseded | Useless | Adversarial | OffScope | CustomRule
 type Why = NoReason | OutOfAttempts | Refused | Guarded | NeedsABox | MergeRefused | NoVerdict | CannotPush
 type Pr = { stage: Stage, ci: Ci, head: int, approvedHead: int, attempts: int, why: Why, outside: bool,
   guarded: bool, changesRequested: bool, mergedCi: Ci, mergedWithoutWaiting: bool,
-  mergedGuardedPolicy: M::GuardedPolicy, closedBy: CloseReason }
+  mergedGuardedPolicy: M::GuardedPolicy, closedBy: CloseReason, races: int }
 
 pure val maxAttempts = 10
 pure val initial: Pr = { stage: Unseen, ci: NoChecks, head: 0, approvedHead: -1, attempts: 0, why: NoReason,
   outside: false, guarded: false, changesRequested: false, mergedCi: NoChecks, mergedWithoutWaiting: false,
-  mergedGuardedPolicy: M::GuardedNone, closedBy: NotClosedByReview }
+  mergedGuardedPolicy: M::GuardedNone, closedBy: NotClosedByReview, races: 0 }
 
 pure val guardedPolicyValues = Set(M::GuardedNone, M::GuardedInsiders, M::GuardedAll)
 pure val policyValues = Set(M::GuardedNone, M::GuardedInsiders, M::GuardedAll)
@@ -93,9 +93,7 @@ guarded and the project's guarded-file policy withholds it (`GuardedNone`
 blocks every guarded pull request; `GuardedInsiders` allows insiders and
 blocks outside contributors; `GuardedAll` allows all guarded pull requests):
 then it goes to the person instead. A request for a fix posts the cleaned
-review reasons on GitHub, once for each commit and verdict, so a commit that
-is reviewed again after a fix that could not be made is not reviewed on
-GitHub again; it follows the project's handling mode: under
+review reasons on GitHub and follows the project's handling mode: under
 `LeaveReview`, or whenever guarded-file policy or code-execution confinement
 prevents Sloperator from fixing the pull request itself, it enters
 `WaitingForAuthor` until the author pushes updates; under `FixAndMerge` when
@@ -118,10 +116,42 @@ pure def judge(p: Pr, verdict: Verdict, mayRun: bool, guardedPolicy: M::GuardedP
   else if (verdict == Approve)
     (if (not(mayTouchGuarded(p.guarded, p.outside, guardedPolicy))) handOver(Guarded, p)
      else { ...p, stage: Approved, approvedHead: p.head })
+  else if (verdict == AskAuthor) { ...p, stage: WaitingForAuthor, why: NoReason }
   else if (handlingMode == M::LeaveReview or not(mayTouchGuarded(p.guarded, p.outside, guardedPolicy)) or not(mayRun))
     { ...p, stage: WaitingForAuthor, why: NoReason }
   else if (p.attempts >= maxAttempts) handOver(OutOfAttempts, p)
   else { ...p, stage: Fixing }
+```
+
+### A change only its author can make waits for the author, and is never approved
+
+A fix changes only the files on the branch. When a pull request needs what
+only its author can give — a new title or description, a sign-off, or
+rewritten history — the review says so with a verdict of its own: the reasons
+are posted on GitHub and the pull request waits for its author in either
+handling mode. It is never approved for that and never handed to a fix.
+
+```quint
+pure def lawAnAuthorOnlyChangeWaitsForTheAuthor(outside: bool, guarded: bool, mayRun: bool,
+    guardedPolicy: M::GuardedPolicy, handlingMode: M::HandlingMode): bool =
+  val after = judge({ ...initial, stage: Reviewing, outside: outside, guarded: guarded }, AskAuthor, mayRun, guardedPolicy, handlingMode)
+  after.stage == WaitingForAuthor and after.approvedHead < after.head
+pure val eval_witness_sometimesWaitingForAuthorOnAnAuthorOnlyChange =
+  (("see", false, false), "beginReview", ("judge", AskAuthor, true, M::GuardedInsiders, M::FixAndMerge))
+pure def sometimesWaitingForAuthorOnAnAuthorOnlyChange(p: Pr): bool = p.stage == WaitingForAuthor and p.head == 0
+```
+
+### A verdict is posted on a commit once, as GitHub shows it
+
+Sloperator reads the reviews it already left on the pull request. A commit
+reviewed again with the same verdict, after a fix that could not be made or
+after a restart, gets no second review on GitHub; the log says the review was
+already there.
+
+```quint
+pure def postsAReview(postedOnThisCommit: Set[Verdict], verdict: Verdict): bool = not(postedOnThisCommit.contains(verdict))
+pure def lawAVerdictIsPostedOnACommitOnce(verdict: Verdict): bool =
+  postsAReview(Set(), verdict) and not(postsAReview(Set(verdict), verdict))
 ```
 
 ### Sloperator closes a pull request through review only when it is duplicate, superseded, useless, or adversarial
@@ -375,18 +405,30 @@ GitHub refuses with "Base branch was modified". Nothing conflicts and the pull
 request did not change, so it keeps its approval, its checks and its tries,
 and Sloperator asks for the merge again on its next pass. Sloperator merges
 into one base branch one pull request at a time, so its own parallel work
-does not race itself.
+does not race itself. A base that keeps moving is asked about six times; after
+that the merge goes to the person as refused, saying the base kept moving.
+New commits or the person sending it back start the count again.
 
 ```quint
-pure def canRetryMerge(p: Pr): bool = p.stage == Merging
-pure def retryMerge(p: Pr): Pr = { ...p, stage: Approved }
+pure val maxMergeRaces = 6
+pure def canRetryMerge(p: Pr): bool = p.stage == Merging and p.races < maxMergeRaces
+pure def retryMerge(p: Pr): Pr = { ...p, stage: Approved, races: p.races + 1 }
 pure def stepALostMergeRaceKeepsTheApproval(before: Pr, via: str, after: Pr): bool =
   via == "retryMerge" implies
     (after.stage == Approved and after.approvedHead == before.approvedHead and after.head == before.head and
-     after.ci == before.ci and after.attempts == before.attempts)
+     after.ci == before.ci and after.attempts == before.attempts and after.races == before.races + 1)
+pure def alwaysMergeRacesAreBounded(p: Pr): bool = 0 <= p.races and p.races <= maxMergeRaces
+pure def sometimesTheBaseKeptMoving(p: Pr): bool = p.stage == NeedsPerson and p.why == MergeRefused and p.races == maxMergeRaces
 pure val eval_witness_canRetryMerge =
   (("see", false, false), "beginReview", ("judge", Approve, true, M::GuardedInsiders, M::FixAndMerge),
    ("reportCi", Passing), ("merge", true, M::GuardedInsiders), "retryMerge")
+pure val eval_witness_sometimesTheBaseKeptMoving =
+  (("see", false, false), "beginReview", ("judge", Approve, true, M::GuardedInsiders, M::FixAndMerge),
+   ("reportCi", Passing),
+   ("merge", true, M::GuardedInsiders), "retryMerge", ("merge", true, M::GuardedInsiders), "retryMerge",
+   ("merge", true, M::GuardedInsiders), "retryMerge", ("merge", true, M::GuardedInsiders), "retryMerge",
+   ("merge", true, M::GuardedInsiders), "retryMerge", ("merge", true, M::GuardedInsiders), "retryMerge",
+   ("merge", true, M::GuardedInsiders), "refuseMerge")
 ```
 
 ### A merge conflict on an approved pull request is resolved as a fix
@@ -428,7 +470,7 @@ what it changes now. The tries already spent still count.
 ```quint
 pure def canPushed(p: Pr, guarded: bool): bool = open(p) and p.stage != Merging
 pure def pushed(p: Pr, guarded: bool): Pr =
-  { ...p, stage: Found, why: NoReason, head: p.head + 1, ci: Pending, guarded: guarded }
+  { ...p, stage: Found, why: NoReason, head: p.head + 1, ci: Pending, guarded: guarded, races: 0 }
 pure def alwaysAnApprovalIsNeverAheadOfTheCommits(p: Pr): bool = p.approvedHead <= p.head and p.head >= 0
 pure def stepNewCommitsVoidTheApproval(before: Pr, after: Pr): bool =
   after.head > before.head implies after.approvedHead < after.head
@@ -449,7 +491,7 @@ ten fresh tries. GitHub can close an open pull request at any stage.
 
 ```quint
 pure def canRetry(p: Pr): bool = p.stage == NeedsPerson or p.stage == WaitingForAuthor
-pure def retry(p: Pr): Pr = { ...p, stage: Found, why: NoReason, attempts: 0 }
+pure def retry(p: Pr): Pr = { ...p, stage: Found, why: NoReason, attempts: 0, races: 0 }
 pure def canClose(p: Pr): bool = open(p)
 pure def close(p: Pr): Pr = { ...p, stage: Closed, why: NoReason, closedBy: NotClosedByReview }
 ```
@@ -477,7 +519,7 @@ changes now.
 ```quint
 pure def canReopen(p: Pr, guarded: bool): bool = p.stage == Closed
 pure def reopen(p: Pr, guarded: bool): Pr =
-  { ...p, stage: Found, why: NoReason, closedBy: NotClosedByReview, attempts: 0, head: p.head + 1, ci: Pending, guarded: guarded }
+  { ...p, stage: Found, why: NoReason, closedBy: NotClosedByReview, attempts: 0, head: p.head + 1, ci: Pending, guarded: guarded, races: 0 }
 pure def stepAClosedPullRequestComesBackOnlyAsNew(before: Pr, after: Pr): bool =
   (before.stage == Closed and after.stage != Closed) implies
     (after.stage == Found and after.attempts == 0 and after.approvedHead < after.head)

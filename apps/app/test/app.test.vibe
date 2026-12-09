@@ -650,7 +650,7 @@ it.effect('New commits after an approval, or during a review or a fix, are revie
   }
 })
 
-it.effect(`A refused pull request, one out of attempts (reviewed on GitHub once while its commit stays the same), one without a verdict, one whose fix touches guarded files, one that cannot be pushed to and one GitHub will not merge go to the person, who can send one back; one that cannot be read holds up no other, and a reopened one is reviewed from the start (spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/pr.md, "An approval is for the commits that were reviewed, and guarded pull requests follow the project's guarded-file policy"; spec/app/maintainer/pr.md, "A review that ends without a verdict is run again, and after the last try the pull request goes to the person"; spec/app/maintainer/pr.md, "A fix that changes the guarded files makes the pull request guarded"; spec/app/maintainer/pr.md, "A fix that cannot be pushed goes to the person"; spec/app/maintainer/pr.md, "A pull request reopened on GitHub is seen again and reviewed from the start")`, () => effect {
+it.effect(`A refused pull request, one out of attempts (reviewed on GitHub once while its commit stays the same, even after it is sent back), one without a verdict, one whose fix touches guarded files, one that cannot be pushed to and one GitHub will not merge go to the person, who can send one back; one that cannot be read holds up no other, and a reopened one is reviewed from the start (spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/pr.md, "A verdict is posted on a commit once, as GitHub shows it"; spec/app/maintainer/pr.md, "A review that ends without a verdict is run again, and after the last try the pull request goes to the person"; spec/app/maintainer/pr.md, "A fix that changes the guarded files makes the pull request guarded"; spec/app/maintainer/pr.md, "A fix that cannot be pushed goes to the person"; spec/app/maintainer/pr.md, "A pull request reopened on GitHub is seen again and reviewed from the start")`, () => effect {
   const { sim, layer } = following([
     { number: 3, title: "Rewrite the mill in COBOL", rounds: ["refuse"] },
     { number: 4, title: "Tidy the reader", rounds: Array.from({ length: 11 }, () => "fix" as const) },
@@ -689,8 +689,9 @@ it.effect(`A refused pull request, one out of attempts (reviewed on GitHub once 
     for (let step = 0; step < 9; step += 1) try later("301 seconds")
     const unreadable = [try pull(10), try said(10), try pull(11), posted(sim, 11), try pull(12), fate(sim, 12), try pull(13), try pull(14), try pull(15), fate(sim, 15), try pull(16), try pull(17), posted(sim, 17).length, retitleRound]
     try Maintainer.retry(id, 3)
+    try Maintainer.retry(id, 17)
     try Maintainer.tick()
-    const sentBack = [try pull(3), fate(sim, 3), try running()]
+    const sentBack = [try pull(3), fate(sim, 3), try running(), posted(sim, 17).length]
     try sync(() => { const found = simPullOf(sim, 4); if (found) found.state = "closed" })
     try later("31 seconds")
     const closed = try pull(4)
@@ -726,7 +727,7 @@ it.effect(`A refused pull request, one out of attempts (reviewed on GitHub once 
         1,
         10,
       ],
-      ["Merged Passing head 0 approved 0 attempts 0 NoReason", "merged after 2 reviews and 1 pushes", "Watching NotHeld"],
+      ["Merged Passing head 0 approved 0 attempts 0 NoReason", "merged after 2 reviews and 1 pushes", "Watching NotHeld", 1],
       "Closed Pending head 10 approved -1 attempts 10 NoReason",
       ["Merged Passing head 11 approved 11 attempts 0 NoReason", "merged after 12 reviews and 11 pushes"],
     ]))
@@ -767,8 +768,6 @@ it.effect(`An outside contributor's fix waits for a box its agent can be held to
         { phase: "Idle", size: "Standard", idleFor: 0, upFor: 0, milliDollarSeconds: 0, jobs: 1, failedStart: false },
         ["slop ada-lovelace/engine default running"],
         [
-          "Sloperator reviewed <sha>: a fix is needed.\n\n- src/mill.ts has no test that fails without the fix.",
-          "Sloperator reviewed <sha>: a fix is needed.\n\n- src/mill.ts has no test that fails without the fix.",
           "Sloperator reviewed <sha>: a fix is needed.\n\n- src/mill.ts has no test that fails without the fix.",
           "Sloperator pushed <sha> to answer the review.",
           "Sloperator reviewed <sha>: approved.\n\n- One change, with a test that fails without it.",
@@ -3073,7 +3072,7 @@ it.effect('A Maintainer pass automatically heals pre-existing stale OAuth 403 PR
   }
 })
 
-it.effect(`Approved PRs hitting merge conflicts (405/409 or mergeable_state dirty) automatically transition to Fixing, resolve conflicts, push, re-review, and merge while non-conflict refusals go to NeedsPerson, unpushable fork conflicts wait for author, and a merge that lost a race for its base is asked for again untouched, an outsider's too (spec/app/maintainer/pr.md, "A merge conflict on an approved pull request is resolved as a fix"; spec/app/maintainer/pr.md, "A merge GitHub refuses goes to the person"; spec/app/maintainer/pr.md, "A merge that loses a race for its base branch is asked for again")`, () => effect {
+it.effect(`Approved PRs hitting merge conflicts (405/409 or mergeable_state dirty) automatically transition to Fixing, resolve conflicts, push, re-review, and merge while non-conflict refusals go to NeedsPerson, unpushable fork conflicts wait for author, and a merge that lost a race for its base is asked for again untouched, an outsider's too, until a base that never stops moving hands it to the person (spec/app/maintainer/pr.md, "A merge conflict on an approved pull request is resolved as a fix"; spec/app/maintainer/pr.md, "A merge GitHub refuses goes to the person"; spec/app/maintainer/pr.md, "A merge that loses a race for its base branch is asked for again")`, () => effect {
   const { sim, layer } = following([
     { number: 101, title: "Conflict on merge PUT 405", mergeStatus: 405, refusal: "Pull Request is not mergeable", rounds: ["approve", "approve"] },
     { number: 102, title: "Conflict reported by pullState dirty", mergeable: false, mergeableState: "dirty", rounds: ["approve", "approve"] },
@@ -3081,7 +3080,8 @@ it.effect(`Approved PRs hitting merge conflicts (405/409 or mergeable_state dirt
     { number: 104, title: "Unpushable fork conflict", author: "charles-b", association: "CONTRIBUTOR", headRepo: "charles-b/engine", branch: "fork-conflict", canModify: false, mergeable: false, mergeableState: "dirty", mergeStatus: 405, refusal: "Pull Request is not mergeable", rounds: ["approve"] },
     { number: 105, title: "Merged while another merge landed", baseRaces: 2, rounds: ["approve"] },
     { number: 106, title: "Outsider merged while another merge landed", author: "dora-k", association: "NONE", baseRaces: 1, rounds: ["approve"] },
-  ])
+    { number: 107, title: "Merged into a base that never stops moving", baseRaces: 20, rounds: ["approve"] },
+  ], (_, world) => { world.vendors.spends.Claude = { session: 0, long: 0 } })
   provide layer {
     try begun()
     try Maintainer.setWaitForCi(id, false)
@@ -3095,6 +3095,8 @@ it.effect(`Approved PRs hitting merge conflicts (405/409 or mergeable_state dirt
     try later("31 seconds")
     const raced = [try pull(105), try pull(106), fate(sim, 105), fate(sim, 106)]
     const racedLogs = ((try listed()).logs[id] ?? []).map((line) => line.text)
+    for (let pass = 0; pass < 5; pass += 1) try later("31 seconds")
+    const keptMoving = [try pull(107), fate(sim, 107), ((try listed()).logs[id] ?? []).some((line) => line.text.includes("#107: GitHub refused the merge. main kept moving: GitHub refused the merge 6 times in a row"))]
     try Effect.try(() => assert.deepStrictEqual(
       [
         ...states,
@@ -3105,6 +3107,7 @@ it.effect(`Approved PRs hitting merge conflicts (405/409 or mergeable_state dirt
         ...raced,
         racedLogs.some((text) => /#10[56]: has merge conflicts/.test(text)),
         racedLogs.filter((text) => text.startsWith("#105: main moved while GitHub was merging")).length,
+        keptMoving,
       ],
       [
         "Merged Pending head 1 approved 1 attempts 1 NoReason",
@@ -3128,6 +3131,7 @@ it.effect(`Approved PRs hitting merge conflicts (405/409 or mergeable_state dirt
         "merged after 1 reviews and 1 pushes",
         false,
         2,
+        ["NeedsPerson Passing head 0 approved 0 attempts 0 MergeRefused", "open after 1 reviews and 1 pushes", true],
       ],
     ))
   }
@@ -3249,12 +3253,13 @@ it.effect('CI fixer blocks pushing or opening a PR when only tool-owned files li
   }
 })
 
-it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview waits for author without nagging NeedsPerson and auto-merges on push (including after CI failure or merge conflict), and FixAndMerge auto-fixes insiders while parking unfixable guarded outside PRs in WaitingForAuthor (spec/app/maintainer/index.md, "The person chooses whether Sloperator fixes pull requests itself or leaves a review for the author"; spec/app/maintainer/pr.md, "An approval is for the commits that were reviewed, and guarded pull requests follow the project's guarded-file policy"; spec/app/maintainer/pr.md, "An approved pull request whose CI fails is fixed like any other"; spec/app/maintainer/pr.md, "A merge conflict on an approved pull request is resolved as a fix")`, () => effect {
+it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview waits for author without nagging NeedsPerson and auto-merges on push (including after CI failure or merge conflict), FixAndMerge auto-fixes insiders while parking unfixable guarded outside PRs in WaitingForAuthor, and a PR needing a change only its author can make waits for the author in both modes and is never approved (spec/app/maintainer/index.md, "The person chooses whether Sloperator fixes pull requests itself or leaves a review for the author"; spec/app/maintainer/pr.md, "A change only its author can make waits for the author, and is never approved"; spec/app/maintainer/pr.md, "An approval is for the commits that were reviewed, and guarded pull requests follow the project's guarded-file policy"; spec/app/maintainer/pr.md, "An approved pull request whose CI fails is fixed like any other"; spec/app/maintainer/pr.md, "A merge conflict on an approved pull request is resolved as a fix")`, () => effect {
   const leaked = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
   const { sim, layer } = following([
     { number: 201, title: "Outside fix in LeaveReview", author: "outside-dev", association: "CONTRIBUTOR", headRepo: "outside-dev/engine", branch: "fix-me", rounds: ["fix", "approve"] },
     { number: 202, title: "Approved PR with failing CI in LeaveReview", rounds: ["approve", "approve"], pushes: [] },
     { number: 203, title: "Approved PR with merge conflict in LeaveReview", author: "outside-dev", association: "CONTRIBUTOR", headRepo: "outside-dev/engine", branch: "conflict-me", canModify: false, mergeable: false, mergeableState: "dirty", mergeStatus: 405, refusal: "Pull Request is not mergeable", rounds: ["approve", "approve"], pushes: [] },
+    { number: 204, title: "update stuff", author: "outside-dev", association: "CONTRIBUTOR", headRepo: "outside-dev/engine", branch: "bad-title", rounds: ["author", "approve"] },
   ], (repo, world) => {
     const p202 = repo.pulls.find((found) => found.number === 202)
     if (p202) p202.pushes.push({ sha: mint(world.repos), at: -120, fate: "fail" })
@@ -3284,11 +3289,12 @@ it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview wa
     try Maintainer.setHandlingMode(id, "LeaveReview")
     const modeSet = (try Maintainer.projectNow(id)).handlingMode
     try Maintainer.tick()
-    const waitingStates = [try pull(201), try pull(202), try pull(203)]
+    const waitingStates = [try pull(201), try pull(202), try pull(203), try pull(204)]
     const needsWhileWaiting = (try needsNow()).filter((need) => need.area === "Maintainer")
     const posted201 = posted(sim, 201)[0] ?? ""
     const posted202 = posted(sim, 202)
     const posted203 = posted(sim, 203)
+    const posted204 = posted(sim, 204)
     const logsWaiting = ((try listed()).logs[id] ?? []).map((line) => line.text)
     const promptGuidesFix = reviewPrompts.length > 0 && reviewPrompts.every((prompt) => prompt.includes('NEVER use "refuse" for fixable code bugs'))
 
@@ -3296,6 +3302,8 @@ it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview wa
       const p201 = simPullOf(sim, 201)
       const p202 = simPullOf(sim, 202)
       const p203 = simPullOf(sim, 203)
+      const p204 = simPullOf(sim, 204)
+      if (p204) p204.pushes.push({ sha: mint(sim.repos), at: 10, fate: "pass" })
       if (p201) p201.pushes.push({ sha: mint(sim.repos), at: 10, fate: "pass" })
       if (p202) p202.pushes.push({ sha: mint(sim.repos), at: 10, fate: "pass" })
       if (p203) {
@@ -3307,7 +3315,7 @@ it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview wa
       }
     })
     try later("95 seconds")
-    const afterAuthorPush = [try pull(201), try pull(202), try pull(203)]
+    const afterAuthorPush = [try pull(201), try pull(202), try pull(203), try pull(204)]
 
     try Effect.try(() => assert.deepStrictEqual(
       [
@@ -3317,6 +3325,7 @@ it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview wa
         posted201.includes("- Add unit test for carry overflow") && posted201.includes("- Revert unrelated edit in src/lib/project-skill.mjs") && !posted201.includes(leaked) && !posted201.includes("/Users/ada"),
         posted202.some((body) => body.includes("CI is failing on this commit") && body.includes("test")),
         posted203.some((body) => body.includes("has merge conflicts with `main`")),
+        posted204.length === 1 && posted204[0]?.includes(": its author needs to change it.") && posted204[0]?.includes("- The title must follow Conventional Commits"),
         logsWaiting.filter((text) => text.includes("review posted; waiting for author to push updates")).length,
         promptGuidesFix,
         afterAuthorPush,
@@ -3327,14 +3336,17 @@ it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview wa
           "WaitingForAuthor NoChecks head 0 approved -1 attempts 0 NoReason",
           "WaitingForAuthor Failing head 0 approved 0 attempts 0 NoReason",
           "WaitingForAuthor Passing head 0 approved 0 attempts 0 NoReason",
+          "WaitingForAuthor NoChecks head 0 approved -1 attempts 0 NoReason",
         ],
         [],
         true,
         true,
         true,
-        3,
+        true,
+        4,
         true,
         [
+          "Merged Passing head 1 approved 1 attempts 0 NoReason",
           "Merged Passing head 1 approved 1 attempts 0 NoReason",
           "Merged Passing head 1 approved 1 attempts 0 NoReason",
           "Merged Passing head 1 approved 1 attempts 0 NoReason",
@@ -3346,13 +3358,14 @@ it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview wa
   const fixAndMerge = following([
     { number: 301, title: "Insider auto-fix and merge", rounds: ["fix", "approve"] },
     { number: 302, title: "Outside guarded PR needing fix", author: "outside-dev", association: "CONTRIBUTOR", headRepo: "outside-dev/engine", branch: "outside-guarded", files: [".github/workflows/ci.yml"], rounds: ["fix", "approve"] },
+    { number: 303, title: "update stuff", rounds: ["author", "approve"] },
   ])
   provide fixAndMerge.layer {
     try begun()
     try Maintainer.setWaitForCi(id, false)
     try Maintainer.tick()
     const mode = (try Maintainer.projectNow(id)).handlingMode
-    const states = [try pull(301), try pull(302)]
+    const states = [try pull(301), try pull(302), try pull(303), fate(fixAndMerge.sim, 303)]
     const needs = (try needsNow()).filter((need) => need.area === "Maintainer")
     const review302 = posted(fixAndMerge.sim, 302)[0] ?? ""
     try Effect.try(() => assert.deepStrictEqual(
@@ -3367,6 +3380,8 @@ it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview wa
         [
           "Merged Pending head 1 approved 1 attempts 1 NoReason",
           "WaitingForAuthor NoChecks head 0 approved -1 attempts 0 NoReason",
+          "WaitingForAuthor NoChecks head 0 approved -1 attempts 0 NoReason",
+          "open after 1 reviews and 1 pushes",
         ],
         [],
         true,
@@ -3781,6 +3796,21 @@ it.effect('Cancelled or superseded workflow runs do not block merge or falsely m
       [checked, merged721, fate(sim, 721)],
       ["Passing", "Merged Passing head 0 approved 0 attempts 0 NoReason", "merged after 1 reviews and 1 pushes"],
     ))
+  }
+})
+
+it.effect('A fix pushed in the same pass as its review waits for its own checks: no checks yet reads as pending, and the old commit\'s passing CI is not reused (spec/app/maintainer/pr.md, "A commit too new to have checks yet is still waiting for them"; spec/app/maintainer/pr.md, "Sloperator merges only what it approved, never on failing CI, and waits for CI unless told not to")', () => effect {
+  const { sim, layer } = following([{ number: 741, title: "Count the carries", arrives: -120, rounds: ["fix", "approve"] }], (found) => { found.checksStartAfter = 10 })
+  provide layer {
+    try begun()
+    try Maintainer.tick()
+    const sameRound = [try pull(741), fate(sim, 741), ((try listed()).logs[id] ?? []).some((line) => line.text.includes("#741: asking GitHub to merge"))]
+    try later("61 seconds")
+    const afterItsChecks = [try pull(741), fate(sim, 741)]
+    try Effect.try(() => assert.deepStrictEqual([sameRound, afterItsChecks], [
+      ["Approved Pending head 1 approved 1 attempts 1 NoReason", "open after 2 reviews and 2 pushes", false],
+      ["Merged Passing head 1 approved 1 attempts 1 NoReason", "merged after 2 reviews and 2 pushes"],
+    ]))
   }
 })
 
