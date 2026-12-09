@@ -48,13 +48,18 @@ effect function gitHubNow() {
   return try within(world.github, effect { return try (try GitHubMachine).get() })
 }
 
-it.effect('Add two GitHub accounts, abandon and cancel a sign-in, switch, and remove the active one (spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "Story: Switch the active GitHub account")', () => effect {
+it.effect('Add two GitHub accounts (offered from gh even while GitHub rate-limits it, but not once revoked), abandon and cancel a sign-in, switch, and remove the active one (spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "A `gh` sign-in is offered for import while GitHub is only rate-limiting it"; spec/app/github/index.md, "Story: Switch the active GitHub account")', () => effect {
   const { sim, layer } = simulated()
   provide layer {
     sim.host.missing.add("gh")
     const withoutGh = try GitHub.onThisMac()
     sim.host.missing.delete("gh")
     const found = try GitHub.onThisMac()
+    sim.github.ghChecks = "rateLimited"
+    const foundWhileThrottled = try GitHub.onThisMac()
+    sim.github.ghChecks = "revoked"
+    const foundRevoked = try GitHub.onThisMac()
+    sim.github.ghChecks = "ok"
     try GitHub.takeFromThisMac("ada-lovelace")
     const signing = fork GitHub.signIn()
     try TestClock.adjust("2 seconds")
@@ -85,8 +90,8 @@ it.effect('Add two GitHub accounts, abandon and cancel a sign-in, switch, and re
     const none = try gitHubNow()
     const left = (try listed()).github
     try Effect.try(() => assert.deepStrictEqual(
-      [withoutGh, found, [pairing.code, pairing.url.startsWith(`${githubCallbackOrigin}/api/github/authorize?flow=`)], signedIn, signedVia, two, shown, cleared, abandoned, cancelled, afterRemoval, call, lapsed, afterLapse, none, left],
-      [[], ["ada-lovelace", "ada-at-work"], ["", true], "grace-hopper", "OAuth", { held: 2, active: "ada-lovelace", handles: ["ada-lovelace", "grace-hopper"], lapsed: [], signingIn: false }, true, "", true, ["", false, [0, 0]], { held: 1, active: "ada-lovelace", handles: ["ada-lovelace"], lapsed: [], signingIn: false }, { login: "ada-lovelace", name: "Ada Lovelace" }, 401, { held: 1, active: "ada-lovelace", handles: ["ada-lovelace"], lapsed: ["ada-lovelace"], signingIn: false }, { held: 0, active: "", handles: [], lapsed: [], signingIn: false }, []],
+      [withoutGh, found, foundWhileThrottled, foundRevoked, [pairing.code, pairing.url.startsWith(`${githubCallbackOrigin}/api/github/authorize?flow=`)], signedIn, signedVia, two, shown, cleared, abandoned, cancelled, afterRemoval, call, lapsed, afterLapse, none, left],
+      [[], ["ada-lovelace", "ada-at-work"], ["ada-lovelace", "ada-at-work"], [], ["", true], "grace-hopper", "OAuth", { held: 2, active: "ada-lovelace", handles: ["ada-lovelace", "grace-hopper"], lapsed: [], signingIn: false }, true, "", true, ["", false, [0, 0]], { held: 1, active: "ada-lovelace", handles: ["ada-lovelace"], lapsed: [], signingIn: false }, { login: "ada-lovelace", name: "Ada Lovelace" }, 401, { held: 1, active: "ada-lovelace", handles: ["ada-lovelace"], lapsed: ["ada-lovelace"], signingIn: false }, { held: 0, active: "", handles: [], lapsed: [], signingIn: false }, []],
     ))
   }
 })

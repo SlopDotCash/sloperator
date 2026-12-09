@@ -30,6 +30,7 @@ export interface SimGitHub {
   oauthConfigured: boolean;
   approves: boolean;
   nextOAuthError: string | undefined;
+  ghChecks: "ok" | "rateLimited" | "revoked";
 }
 
 export const githubCallbackOrigin = "https://app.slop.cash";
@@ -46,6 +47,7 @@ export function simGitHub(): SimGitHub {
     oauthConfigured: true,
     approves: true,
     nextOAuthError: undefined,
+    ghChecks: "ok",
   };
 }
 
@@ -120,7 +122,8 @@ export function gitHubAccounts(github: SimGitHub): Part {
       if (command.args[0] !== "auth") return undefined;
       if (command.args[1] === "status") {
         if (github.onThisMac.length === 0) return ran(JSON.stringify({ hosts: {} }), 0, "You are not logged into any GitHub hosts. To log in, run: gh auth login\n");
-        return ran(JSON.stringify({ hosts: { "github.com": github.onThisMac.map((login, index) => ({ state: "success", active: index === 0, host: "github.com", login, tokenSource: "keyring", scopes: "gist, read:org, repo, workflow", gitProtocol: "https" })) } }));
+        const checked = { ok: { state: "success", scopes: "gist, read:org, repo, workflow" }, rateLimited: { state: "error", error: "HTTP 403: API rate limit exceeded for user ID 1815. If you reach out to GitHub Support for help, please include the request ID SIM." }, revoked: { state: "error", error: "HTTP 401: Bad credentials (https://api.github.com/)" } }[github.ghChecks];
+        return ran(JSON.stringify({ hosts: { "github.com": github.onThisMac.map((login, index) => ({ ...checked, active: index === 0, host: "github.com", login, tokenSource: "keyring", gitProtocol: "https" })) } }));
       }
       if (command.args[1] === "token") {
         const login = option(command.args, "--user");

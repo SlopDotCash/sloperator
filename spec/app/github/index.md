@@ -54,6 +54,17 @@ pure def finishSignIn(g: GitHub, handle: Handle, known: bool): GitHub =
     handles: g.handles.union(Set(handle)), lapsed: g.lapsed.exclude(Set(handle)) }
 ```
 
+### A `gh` sign-in is offered for import while GitHub is only rate-limiting it
+
+`gh auth status` marks a sign-in it could not check as an error, and GitHub's
+rate limit is one such reason. The token is still good, so that sign-in is
+offered for import like one `gh` checked; a sign-in `gh` reports broken for any
+other reason is not.
+
+```quint
+pure def offersImport(checked: bool, throttled: bool): bool = checked or throttled
+```
+
 ### A token GitHub no longer accepts has lapsed, and signing in again restores it
 
 When GitHub rejects an account's token with 401, that account is marked lapsed

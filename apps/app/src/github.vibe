@@ -1,6 +1,6 @@
 // spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "Story: Switch the active GitHub account"
 import type { Event } from "../gen/app__github.effect.vibe"
-import { Machine, canLapse, usable as isUsable } from "../gen/app__github.effect.vibe"
+import { Machine, canLapse, offersImport, usable as isUsable } from "../gen/app__github.effect.vibe"
 import { Machine as ProjectMachine } from "../gen/app__maintainer.effect.vibe"
 import { Machine as WatchMachine, canRetry as canRetryCi } from "../gen/app__maintainer__ci.effect.vibe"
 import { Machine as PrMachine, canRetry as canRetryPr } from "../gen/app__maintainer__pr.effect.vibe"
@@ -14,7 +14,7 @@ export error GitHubRefused { status: number; body: string; retryAfter?: number }
 export error NoSuchAccount { handle: string }
 export error SignInFailed { why: string }
 
-schema SignedIn { login: string; state: string }
+schema SignedIn { login: string; state: string; error?: string | null }
 schema Hosts { hosts: Record<string, SignedIn[]> }
 schema CallbackStarted { flowId: string; authorizationUrl: string; pollCapability: string; expiresAt: string; pollAfterSeconds: number }
 schema CallbackPolled { status: "pending" | "complete" | "error"; retryAfterSeconds?: number; accessToken?: string; login?: string; name?: string; error?: string }
@@ -532,7 +532,8 @@ export effect function onThisMac() {
   }
   const hosts = Option.getOrElse(Schema.decodeUnknownOption(Hosts)(parsed(ran.out)), (): Hosts => ({ hosts: {} }))
   const held = (try listed()).github
-  return (hosts.hosts["github.com"] ?? []).filter((found) => found.state === "success" && !held.some((entry) => entry.handle === found.login && entry.via === "Cli")).map((found) => found.login)
+  const throttled = (found: SignedIn) => found.state === "error" && isRateLimitRefusal(403, found.error ?? "")
+  return (hosts.hosts["github.com"] ?? []).filter((found) => offersImport(found.state === "success", throttled(found)) && !held.some((entry) => entry.handle === found.login && entry.via === "Cli")).map((found) => found.login)
 }
 
 export effect function takeFromThisMac(handle: string) {

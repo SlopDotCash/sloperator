@@ -367,6 +367,10 @@
         "5f83e5891c64",
         "f71102573577"
       ],
+      "Story: Add a GitHub account / A `gh` sign-in is offered for import while GitHub is only rate-limiting it": [
+        "e2708b11bc3f",
+        "ee9c069079d6"
+      ],
       "Story: Add a GitHub account / A token GitHub no longer accepts has lapsed, and signing in again restores it": [
         "4ea1e634e76b",
         "31fde8697f55",
