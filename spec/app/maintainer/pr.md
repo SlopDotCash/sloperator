@@ -258,6 +258,24 @@ pure def canReportCi(p: Pr, ci: Ci): bool = open(p) and ci != p.ci
 pure def reportCi(p: Pr, ci: Ci): Pr = { ...p, ci: ci }
 ```
 
+### A commit too new to have checks yet is still waiting for them
+
+GitHub starts the checks of a pushed commit a few seconds after the push, and
+until then reports none. For its first minute after Sloperator first sees a
+commit, "no checks" on it is read as checks still pending, so neither a merge
+nor a review takes a commit's checks to be absent before they could start.
+A commit with no checks after that minute has none.
+
+```quint
+pure val checksStartWithin = 60
+pure val sinceSeenValues = Set(0, 30, 59, 60, 300)
+pure def readCi(reported: Ci, sinceSeen: int): Ci =
+  if (reported == NoChecks and sinceSeen < checksStartWithin) Pending else reported
+pure def lawNoChecksOnANewCommitIsStillPending(reported: Ci, sinceSeen: int): bool =
+  (reported == NoChecks and sinceSeen < checksStartWithin implies readCi(reported, sinceSeen) == Pending) and
+  ((reported != NoChecks or sinceSeen >= checksStartWithin) implies readCi(reported, sinceSeen) == reported)
+```
+
 ### An approved pull request whose CI fails is fixed like any other
 
 Under `FixAndMerge` when Sloperator may run the fix and has tries left, it

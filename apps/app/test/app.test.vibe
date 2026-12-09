@@ -3696,13 +3696,15 @@ it.effect('Cancelled or superseded workflow runs do not block merge or falsely m
   }
 })
 
-it.effect('A 405 expected required status check on NoChecks triggers deferMerge and merges once CI turns green (spec/app/maintainer/pr.md, "Sloperator merges only what it approved, never on failing CI, and waits for CI unless told not to"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge")', () => effect {
+it.effect('A commit with no checks yet is not merged within its first minute, then a 405 expected required status check on NoChecks triggers deferMerge and merges once CI turns green (spec/app/maintainer/pr.md, "Sloperator merges only what it approved, never on failing CI, and waits for CI unless told not to"; spec/app/maintainer/pr.md, "A commit too new to have checks yet is still waiting for them"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge")', () => effect {
   const { sim, repo, layer } = following([
     { number: 731, title: "Defer merge until required checks appear", mergeStatus: 405, refusal: 'Required status check "ci/test" is expected.', rounds: ["approve"] },
   ], (found) => { found.ciSeconds = -1 })
   provide layer {
     try begun()
     try Maintainer.tick()
+    const early = [try pull(731), ((try listed()).logs[id] ?? []).some((line) => line.text.includes("#731: asking GitHub to merge"))]
+    try later("61 seconds")
     const deferred = try pull(731)
     const deferLogged = ((try listed()).logs[id] ?? []).some((line) => line.text.includes("#731: waiting for required status checks"))
     try sync(() => {
@@ -3716,8 +3718,9 @@ it.effect('A 405 expected required status check on NoChecks triggers deferMerge 
     try later("35 seconds")
     const merged = [try pull(731), fate(sim, 731)]
     try Effect.try(() => assert.deepStrictEqual(
-      [deferred, deferLogged, merged],
+      [early, deferred, deferLogged, merged],
       [
+        ["Approved Pending head 0 approved 0 attempts 0 NoReason", false],
         "Approved Pending head 0 approved 0 attempts 0 NoReason",
         true,
         ["Merged Passing head 0 approved 0 attempts 0 NoReason", "merged after 1 reviews and 1 pushes"],

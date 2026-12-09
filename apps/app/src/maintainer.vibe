@@ -7,7 +7,7 @@ import { Machine as ProjectMachine, canBeat, canHoldFor, canRelease, canTake, ca
 import type { Event as WatchEvent } from "../gen/app__maintainer__ci.effect.vibe"
 import { Machine as WatchMachine, canBeginFix, canDeferFix, canGoGreen, canGoRed, canNewCommit, canRetry as canRetryCi } from "../gen/app__maintainer__ci.effect.vibe"
 import type { CloseReason, Event as PrEvent, Pr, Verdict } from "../gen/app__maintainer__pr.effect.vibe"
-import { Machine as PrMachine, canDeferMerge, canDeferToAuthor, canRetryMerge, canLoseBox, canMerge, canReportChangesRequested, canReportCi, canRetry as canRetryPr, maxAttempts, mayRunCode, mayTouchGuarded, open as isOpen } from "../gen/app__maintainer__pr.effect.vibe"
+import { Machine as PrMachine, canDeferMerge, canDeferToAuthor, canRetryMerge, canLoseBox, canMerge, canReportChangesRequested, canReportCi, canRetry as canRetryPr, maxAttempts, mayRunCode, mayTouchGuarded, open as isOpen, readCi } from "../gen/app__maintainer__pr.effect.vibe"
 import * as Accounts from "./accounts.vibe"
 import { type Confinement, type Done, ModelUnavailable, NoAccount, OutOfUsage, confines, runAgent } from "./agent.vibe"
 import * as Boat from "./boat.vibe"
@@ -69,6 +69,7 @@ interface Flight {
   readonly reviewedShas: Map<string, string>
   readonly approvedRuns: Set<string>
   readonly failoverLogged: Map<string, string>
+  readonly commitSeen: Map<string, { readonly sha: string; readonly at: number }>
 }
 
 interface Turn {
@@ -128,6 +129,7 @@ function flightOf(world: WorldShape) {
     reviewedShas: new Map(),
     approvedRuns: new Set(),
     failoverLogged: new Map(),
+    commitSeen: new Map(),
   }
   flights.set(world, made)
   return made
@@ -787,10 +789,11 @@ effect function reviewed(id: string, entry: ProjectEntry, now: Project, pull: Re
         Repo.pullCommits(entry.handle, wt.dir, pull.base, pull.sha),
         Repo.pullDiffStat(entry.handle, wt.dir, pull.base, pull.sha),
         Repo.pullDiff(entry.handle, wt.dir, id, pull.number, pull.base, pull.sha),
-        passInfo?.ci !== undefined ? Effect.succeed(passInfo.ci) : effect { return Repo.checksAt(entry.handle, id, pull.sha) catch () => state.ci },
+        passInfo?.ci !== undefined ? Effect.succeed(passInfo.ci) : effect { return ciOf(id, entry, pull.number, pull.sha) catch () => state.ci },
         effect { return Repo.pullFeedback(entry.handle, id, pull.number) catch () => "" },
         Repo.instructions(entry.handle, id, entry.base, base),
       ], { concurrency: 6 })
+      if (passInfo) passInfo.ci = undefined
       const ciLog = ci === "Failing" ? (Repo.failedRunForSha(entry.handle, id, pull.sha) catch () => "") : ""
       const bodyText = pull.body.trim().slice(0, reviewBodyLimit)
       const others = allPulls
@@ -1089,8 +1092,22 @@ effect function fixed(id: string, entry: ProjectEntry, now: Project, pull: Repo.
   }, ignore(clearTask(id, taskKey)))
 }
 
+// spec/app/maintainer/pr.md, "A commit too new to have checks yet is still waiting for them"
+effect function ciOf(id: string, entry: ProjectEntry, number: number, sha: string) {
+  const flight = flightOf(try World)
+  const key = prKeyOf(id, number)
+  const now = try seconds()
+  const seen = try sync(() => {
+    const held = flight.commitSeen.get(key)
+    if (held && held.sha === sha) return held.at
+    flight.commitSeen.set(key, { sha, at: now })
+    return now
+  })
+  return readCi(try Repo.checksAt(entry.handle, id, sha), now - seen)
+}
+
 effect function told(id: string, entry: ProjectEntry, number: number, sha: string, prefetchedCi?: Pr["ci"]) {
-  const ci = prefetchedCi ?? (try Repo.checksAt(entry.handle, id, sha))
+  const ci = prefetchedCi ?? (try ciOf(id, entry, number, sha))
   if (!canReportCi(try pullNow(id, number), ci)) return ci
   try pr(id, number, { type: "reportCi", ci })
   const words: Record<Pr["ci"], string> = { NoChecks: "has no checks", Pending: "is running", Passing: "passed", Failing: "failed" }

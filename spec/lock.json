@@ -596,6 +596,11 @@
         "644b9e68cc26",
         "6d4a6d3e3148"
       ],
+      "Story: Review, fix, finish and merge / A commit too new to have checks yet is still waiting for them": [
+        "e01e9a464195",
+        "deb54c1c9a67",
+        "6d4a6d3e3148"
+      ],
       "Story: Review, fix, finish and merge / An approved pull request whose CI fails is fixed like any other": [
         "719e4de7689b",
         "e1d3b4d8dda0",
