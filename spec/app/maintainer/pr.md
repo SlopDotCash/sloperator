@@ -129,7 +129,8 @@ A fix changes only the files on the branch. When a pull request needs what
 only its author can give — a new title or description, a sign-off, or
 rewritten history — the review says so with a verdict of its own: the reasons
 are posted on GitHub and the pull request waits for its author in either
-handling mode. It is never approved for that and never handed to a fix.
+handling mode. It is never approved for that and never handed to a fix. An
+edit of its title or description brings it back for review, as new commits do.
 
 ```quint
 pure def lawAnAuthorOnlyChangeWaitsForTheAuthor(outside: bool, guarded: bool, mayRun: bool,
@@ -139,6 +140,12 @@ pure def lawAnAuthorOnlyChangeWaitsForTheAuthor(outside: bool, guarded: bool, ma
 pure val eval_witness_sometimesWaitingForAuthorOnAnAuthorOnlyChange =
   (("see", false, false), "beginReview", ("judge", AskAuthor, true, M::GuardedInsiders, M::FixAndMerge))
 pure def sometimesWaitingForAuthorOnAnAuthorOnlyChange(p: Pr): bool = p.stage == WaitingForAuthor and p.head == 0
+pure def canEdited(p: Pr): bool = p.stage == WaitingForAuthor
+pure def edited(p: Pr): Pr = { ...p, stage: Found, why: NoReason }
+pure def stepAnEditIsReviewedAgainWithoutATry(before: Pr, via: str, after: Pr): bool =
+  via == "edited" implies (after.stage == Found and after.attempts == before.attempts and after.head == before.head)
+pure val eval_witness_canEdited =
+  (("see", false, false), "beginReview", ("judge", AskAuthor, true, M::GuardedInsiders, M::LeaveReview), "edited")
 ```
 
 ### A verdict is posted on a commit once, as GitHub shows it

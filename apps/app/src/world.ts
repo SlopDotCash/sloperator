@@ -18,7 +18,7 @@ const Provider = Schema.Literals(["Claude", "ChatGPT", "Grok", "Antigravity"]);
 const CycleScope = Schema.Literals(["CycleAccount", "CycleProvider", "CycleAll"]);
 const AccountEntry = Schema.Struct({ id: Schema.String, provider: Provider, label: Schema.String, plan: Schema.String, ends: Schema.Number, local: Schema.optionalKey(Schema.Boolean) });
 const GitHubEntry = Schema.Struct({ handle: Schema.String, name: Schema.String, via: Schema.Literals(["OAuth", "Cli"]) });
-const PullEntry = Schema.Struct({ number: Schema.Number, title: Schema.String, author: Schema.String, url: Schema.String, branch: Schema.String, sha: Schema.String, said: Schema.String, refusal: Schema.String, guardedFiles: Schema.Array(Schema.String) });
+const PullEntry = Schema.Struct({ number: Schema.Number, title: Schema.String, body: Schema.String, author: Schema.String, url: Schema.String, branch: Schema.String, sha: Schema.String, said: Schema.String, refusal: Schema.String, guardedFiles: Schema.Array(Schema.String) });
 const IssueEntry = Schema.Struct({ number: Schema.Number, title: Schema.String, author: Schema.String, url: Schema.String, said: Schema.String, updated: Schema.Number });
 const ProposedPull = Schema.Struct({ number: Schema.Number, url: Schema.String });
 const BranchCi = Schema.Literals(["NoChecks", "Pending", "Passing", "Failing", "Checking", "NotFound"]);
@@ -97,7 +97,7 @@ const emptyDirectory: Directory = {
 
 const blankAccount: AccountEntry = { id: "", provider: "Claude", label: "", plan: "", ends: 0 };
 const blankGitHub: GitHubEntry = { handle: "", name: "", via: "OAuth" };
-const blankPull: PullEntry = { number: 0, title: "", author: "", url: "", branch: "", sha: "", said: "", refusal: "", guardedFiles: [] };
+const blankPull: PullEntry = { number: 0, title: "", body: "", author: "", url: "", branch: "", sha: "", said: "", refusal: "", guardedFiles: [] };
 const blankIssue: IssueEntry = { number: 0, title: "", author: "", url: "", said: "", updated: 0 };
 const blankProject: ProjectEntry = { id: "", handle: "", base: "", pulls: [], issues: [], proposed: {}, branchShas: {}, branchStatus: {}, doing: "", activeCount: 0 };
 const blankItem: ItemEntry = { id: "", title: "", url: "", kind: "Issue", number: 0, evidence: "", result: "", trace: "" };

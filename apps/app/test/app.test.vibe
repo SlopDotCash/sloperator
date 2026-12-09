@@ -3038,7 +3038,7 @@ it.effect('A Maintainer pass automatically heals pre-existing stale OAuth 403 PR
       projects: directory.projects.map((entry) => (
         entry.id !== orgRepo ? entry : {
           ...entry,
-          pulls: [{ number: 2595, title: "Pre-existing OAuth refusal", author: "ada-at-work", url: `https://github.com/${orgRepo}/pull/2595`, branch: "change-2595", sha: pullSha, said: staleRefusal, refusal: staleRefusal, guardedFiles: [] }],
+          pulls: [{ number: 2595, title: "Pre-existing OAuth refusal", body: "", author: "ada-at-work", url: `https://github.com/${orgRepo}/pull/2595`, branch: "change-2595", sha: pullSha, said: staleRefusal, refusal: staleRefusal, guardedFiles: [] }],
         }
       )),
     }))
@@ -3253,7 +3253,7 @@ it.effect('CI fixer blocks pushing or opening a PR when only tool-owned files li
   }
 })
 
-it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview waits for author without nagging NeedsPerson and auto-merges on push (including after CI failure or merge conflict), FixAndMerge auto-fixes insiders while parking unfixable guarded outside PRs in WaitingForAuthor, and a PR needing a change only its author can make waits for the author in both modes and is never approved (spec/app/maintainer/index.md, "The person chooses whether Sloperator fixes pull requests itself or leaves a review for the author"; spec/app/maintainer/pr.md, "A change only its author can make waits for the author, and is never approved"; spec/app/maintainer/pr.md, "An approval is for the commits that were reviewed, and guarded pull requests follow the project's guarded-file policy"; spec/app/maintainer/pr.md, "An approved pull request whose CI fails is fixed like any other"; spec/app/maintainer/pr.md, "A merge conflict on an approved pull request is resolved as a fix")`, () => effect {
+it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview waits for author without nagging NeedsPerson and auto-merges on push (including after CI failure or merge conflict), FixAndMerge auto-fixes insiders while parking unfixable guarded outside PRs in WaitingForAuthor, and a PR needing a change only its author can make waits for the author in both modes, is never approved, and is reviewed again once its title is edited (spec/app/maintainer/index.md, "The person chooses whether Sloperator fixes pull requests itself or leaves a review for the author"; spec/app/maintainer/pr.md, "A change only its author can make waits for the author, and is never approved"; spec/app/maintainer/pr.md, "An approval is for the commits that were reviewed, and guarded pull requests follow the project's guarded-file policy"; spec/app/maintainer/pr.md, "An approved pull request whose CI fails is fixed like any other"; spec/app/maintainer/pr.md, "A merge conflict on an approved pull request is resolved as a fix")`, () => effect {
   const leaked = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
   const { sim, layer } = following([
     { number: 201, title: "Outside fix in LeaveReview", author: "outside-dev", association: "CONTRIBUTOR", headRepo: "outside-dev/engine", branch: "fix-me", rounds: ["fix", "approve"] },
@@ -3303,7 +3303,7 @@ it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview wa
       const p202 = simPullOf(sim, 202)
       const p203 = simPullOf(sim, 203)
       const p204 = simPullOf(sim, 204)
-      if (p204) p204.pushes.push({ sha: mint(sim.repos), at: 10, fate: "pass" })
+      if (p204) p204.title = "feat: count the carries"
       if (p201) p201.pushes.push({ sha: mint(sim.repos), at: 10, fate: "pass" })
       if (p202) p202.pushes.push({ sha: mint(sim.repos), at: 10, fate: "pass" })
       if (p203) {
@@ -3349,7 +3349,7 @@ it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview wa
           "Merged Passing head 1 approved 1 attempts 0 NoReason",
           "Merged Passing head 1 approved 1 attempts 0 NoReason",
           "Merged Passing head 1 approved 1 attempts 0 NoReason",
-          "Merged Passing head 1 approved 1 attempts 0 NoReason",
+          "Merged Passing head 0 approved 0 attempts 0 NoReason",
         ],
       ],
     ))
@@ -3464,7 +3464,7 @@ it.effect('Stuck OutOfAttempts PR at 3 tries auto-recovers under maxAttempts=10,
       projects: directory.projects.map((entry) => (
         entry.id !== id ? entry : {
           ...entry,
-          pulls: [{ number: 501, title: "Stuck under old 3-try limit", author: "ada-at-work", url: `https://github.com/${id}/pull/501`, branch: "change-501", sha: sha501, said: "", refusal: "", guardedFiles: [] }],
+          pulls: [{ number: 501, title: "Stuck under old 3-try limit", body: "", author: "ada-at-work", url: `https://github.com/${id}/pull/501`, branch: "change-501", sha: sha501, said: "", refusal: "", guardedFiles: [] }],
         }
       )),
     }))

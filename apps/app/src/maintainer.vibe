@@ -8,7 +8,7 @@ import { Machine as WatchMachine, canBeginFix, canDeferFix, canGoGreen, canGoRed
 import type { Event as IssueEvent, Issue as IssueState, TriageVerdict, Why as IssueWhy } from "../gen/app__maintainer__issue.effect.vibe"
 import { Machine as IssueMachine, canAdoptPull, canBeginTriage, canClose as canCloseIssue, canDeferFix as canDeferIssueFix, canFailFix, canGiveUpFix as canGiveUpIssueFix, canLoseTriage, canPropose as canProposeIssue, canReopen as canReopenIssue, canRetry as canRetryIssue, canSee as canSeeIssue, canSkipExisting, canTriage, maxAttempts as maxIssueAttempts, open as isIssueOpen } from "../gen/app__maintainer__issue.effect.vibe"
 import type { CloseReason, Event as PrEvent, Pr, Verdict } from "../gen/app__maintainer__pr.effect.vibe"
-import { Machine as PrMachine, canClose as canClosePr, canDeferMerge, canDeferToAuthor, canLoseBox, canMerge, canMergeExternally, canReportChangesRequested, canReportCi, canRetry as canRetryPr, canRetryMerge, maxAttempts, maxMergeRaces, mayRunCode, mayTouchGuarded, open as isOpen, postsAReview, readCi } from "../gen/app__maintainer__pr.effect.vibe"
+import { Machine as PrMachine, canClose as canClosePr, canDeferMerge, canDeferToAuthor, canEdited, canLoseBox, canMerge, canMergeExternally, canReportChangesRequested, canReportCi, canRetry as canRetryPr, canRetryMerge, maxAttempts, maxMergeRaces, mayRunCode, mayTouchGuarded, open as isOpen, postsAReview, readCi } from "../gen/app__maintainer__pr.effect.vibe"
 import { type Confinement, type Done, type NoAccount, type OutOfUsage, type ResolvedChoice, ModelUnavailable, confines, resolveChoice, runAgent } from "./agent.vibe"
 import * as Boat from "./boat.vibe"
 import { clean } from "./clean.ts"
@@ -136,7 +136,7 @@ const firstLine = (text: string) => publishable(text.split("\n")[0] ?? "")
 const refusedForGood = /\b403\b|permission|denied|not allowed|protected branch|refusing to allow/i
 const formatGuarded = (files: readonly string[]) => (files.length <= 4 ? files.join(", ") : `${files.slice(0, 4).join(", ")} +${files.length - 4} more`)
 const pulled = (pull: Repo.Pull, sha: string, said: string, guardedFiles: readonly string[] = [], refusal: string = ""): PullEntry =>
-  ({ number: pull.number, title: pull.title, author: pull.author, url: pull.url, branch: pull.branch, sha, said, refusal, guardedFiles: [...guardedFiles] })
+  ({ number: pull.number, title: pull.title, body: pull.body, author: pull.author, url: pull.url, branch: pull.branch, sha, said, refusal, guardedFiles: [...guardedFiles] })
 const issueEntryOf = (item: Repo.Issue, said: string): IssueEntry =>
   ({ number: item.number, title: item.title, author: item.author, url: item.url, said, updated: item.updatedAt })
 
@@ -1565,10 +1565,15 @@ effect function found(id: string, entry: ProjectEntry, pull: Repo.Pull, passMap:
     const isGuarded = files.length > 0
     try pr(id, pull.number, { type: "pushed", guarded: isGuarded })
     try sync(() => clearPullFlight(flight, id, pull.number))
-    try keep(id, { ...known, title: pull.title, branch: pull.branch, url: pull.url, sha: pull.sha, said: "", refusal: "", guardedFiles: files })
+    try keep(id, { ...known, title: pull.title, body: pull.body, branch: pull.branch, url: pull.url, sha: pull.sha, said: "", refusal: "", guardedFiles: files })
     try note(id, `#${pull.number}: new commits (${short(pull.sha)})${isGuarded ? ` — changes guarded files (${formatGuarded(files)})` : ""}. Any approval is void; it is reviewed again`)
-  } else if (known.title !== pull.title || known.branch !== pull.branch || known.url !== pull.url) {
-    try keep(id, { ...known, title: pull.title, branch: pull.branch, url: pull.url })
+  } else if (known.title !== pull.title || known.body !== pull.body || known.branch !== pull.branch || known.url !== pull.url) {
+    const reworded = known.title !== pull.title || known.body !== pull.body
+    try keep(id, { ...known, title: pull.title, body: pull.body, branch: pull.branch, url: pull.url })
+    if (reworded && canEdited(state)) {
+      try pr(id, pull.number, { type: "edited" })
+      try note(id, `#${pull.number}: its title or description was edited; it is reviewed again`)
+    }
   }
   const after = try pullNow(id, pull.number)
   const info: PassInfo = { sha: pull.sha }
