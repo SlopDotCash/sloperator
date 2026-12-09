@@ -494,6 +494,15 @@ export effect function review(handle: string, repo: string, number: number, sha:
   try github(handle, "POST", `/repos/${repo}/pulls/${number}/reviews`, { commit_id: sha, event: "COMMENT", body })
 }
 
+export effect function editPull(handle: string, repo: string, number: number, change: { readonly title?: string; readonly body?: string }) {
+  try validRepo(repo)
+  try github(handle, "PATCH", `/repos/${repo}/pulls/${number}`, change)
+}
+
+export effect function signOff(handle: string, dir: string, baseBranch: string) {
+  try git(handle, dir, ["rebase", "--signoff", `origin/${baseBranch}`], gitSeconds)
+}
+
 export effect function closePull(handle: string, repo: string, number: number) {
   try validRepo(repo)
   try github(handle, "PATCH", `/repos/${repo}/pulls/${number}`, { state: "closed" })

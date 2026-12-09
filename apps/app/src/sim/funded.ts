@@ -173,6 +173,10 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
         if (said(sent, "state") !== undefined) return undefined;
         if (pull.author !== login && !repo.may[login]) return answered({ message: "Must have write access." }, 403);
         funded.bodies.set(ref, said(sent, "body") ?? bodyOf(funded, repo, pull));
+        const title = said(sent, "title");
+        const body = said(sent, "body");
+        if (typeof title === "string") pull.title = title;
+        if (typeof body === "string") pull.body = body;
         return answered({ number: pull.number, html_url: `https://github.com/${repo.id}/pull/${pull.number}` });
       }
       return undefined;

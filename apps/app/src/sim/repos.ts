@@ -592,6 +592,8 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
         if (typeof sent === "object" && sent !== null && "state" in sent && (sent.state === "closed" || sent.state === "open")) {
           if (pull.state !== "merged") pull.state = sent.state;
         }
+        if (typeof sent === "object" && sent !== null && "title" in sent && typeof sent.title === "string") pull.title = sent.title;
+        if (typeof sent === "object" && sent !== null && "body" in sent && typeof sent.body === "string") pull.body = sent.body;
         return answered(shownAlone(repo, pull, now));
       }
       if (ask.headers?.accept === "application/vnd.github.diff") return { status: 200, body: diffForPull(pull) };
@@ -882,6 +884,13 @@ export function git(github: SimGitHub, state: SimRepos): Part {
           return ran();
         case "merge-base":
           return gitMergeBase(copy, repo, rest, now);
+        case "rebase": {
+          if (!rest.includes("--signoff")) return fatal(`unsupported rebase args ${rest.join(" ")}`);
+          copy.head = mint(state);
+          copy.lineage = [...copy.lineage, copy.head];
+          if (copy.branch !== "") copy.branches[copy.branch] = { head: copy.head, lineage: [...copy.lineage] };
+          return ran();
+        }
         case "merge":
           return gitMerge(state, copy, repo, rest, now);
         case "push": {
