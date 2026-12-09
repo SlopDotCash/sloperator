@@ -1,4 +1,7 @@
+import { Exit } from "effect";
 import { createContext, use } from "react";
+
+export const accepted = async (sent: Promise<Exit.Exit<unknown, unknown>>): Promise<boolean> => Exit.isSuccess(await sent);
 
 export interface Option {
   readonly id: string;

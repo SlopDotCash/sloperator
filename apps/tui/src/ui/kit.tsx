@@ -1,5 +1,5 @@
 import { Box, Text, useInput } from "ink";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import type { Tone } from "@repo/app";
 import { type Action, type Row, hints, keyName, selectable, toneColor } from "./rows.ts";
 
@@ -21,13 +21,15 @@ export interface RowsProps {
 
 export function Rows({ rows, height, active, keys = [], empty = "Nothing here yet" }: RowsProps) {
   const [chosen, setChosen] = useState("");
+  const cursorRef = useRef("");
   const choices = rows.filter(selectable);
-  const at = Math.max(0, choices.findIndex((row) => row.id === chosen));
-  const focused = choices[at];
+  const indexOf = (id: string) => Math.max(0, choices.findIndex((row) => row.id === id));
+  const focused = choices[indexOf(chosen)];
   const move = (by: number) => {
     if (choices.length === 0) return;
-    const next = Math.min(choices.length - 1, Math.max(0, at + by));
-    setChosen(choices[next].id);
+    const next = choices[Math.min(choices.length - 1, Math.max(0, indexOf(cursorRef.current) + by))].id;
+    cursorRef.current = next;
+    setChosen(next);
   };
   useInput((input, key) => {
     const name = keyName(input, key);
@@ -37,8 +39,9 @@ export function Rows({ rows, height, active, keys = [], empty = "Nothing here ye
     if (name === "pagedown") return move(Math.max(1, height - 2));
     if (name === "home") return move(-choices.length);
     if (name === "end") return move(choices.length);
-    if (name === "enter") return (focused?.enter ?? focused?.actions?.[0])?.run();
-    const own = focused?.actions?.find((action) => action.key === name);
+    const here = choices[indexOf(cursorRef.current)];
+    if (name === "enter") return here?.enter?.run();
+    const own = here?.actions?.find((action) => action.key === name);
     if (own) return own.run();
     const shared = keys.find((action) => action.key === name);
     if (shared) shared.run();
@@ -59,8 +62,7 @@ export function Rows({ rows, height, active, keys = [], empty = "Nothing here ye
   let last = first;
   for (let used = 0; last < rows.length && used + lines(rows[last]) <= room; last += 1) used += lines(rows[last]);
   const shown = rows.slice(first, Math.max(first + 1, last));
-  const firstAction = focused?.actions?.[0];
-  const focusedHints = focused ? hints(focused.enter ? [focused.enter, ...(focused.actions ?? [])] : firstAction ? [{ ...firstAction, key: `⏎/${firstAction.key}` }, ...(focused.actions ?? []).slice(1)] : []) : "";
+  const focusedHints = focused ? hints([...(focused.enter ? [focused.enter] : []), ...(focused.actions ?? [])]) : "";
   return (
     <Box flexDirection="column" height={height} overflow="hidden">
       {rows.length === 0 ? <Text color="gray">{empty}</Text> : null}

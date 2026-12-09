@@ -136,8 +136,9 @@ process number and the time that process started. Another start on the same
 folder says which process holds it and exits, so that two loops never work
 the same repositories. A lock is taken over only when the process that wrote
 it has ended: the same number now used by another program, another person's
-process, or a process started at another time does not hold it. Of two starts
-that find the same stale lock, one takes it over and the other sees it held.
+process, or a process started at another time does not hold it. However many starts
+find the same stale lock at once, exactly one takes it over and the others
+see it held.
 
 ```quint
 pure def mayHold(holder: int, holderStillRuns: bool, me: int): bool = holder == 0 or holder == me or not(holderStillRuns)
@@ -164,24 +165,26 @@ folder and from the window's, so removing one here never signs out another.
 
 The keeper is remembered in the data folder. Once the keyring has kept a
 folder's sign-ins it keeps them: a keyring that does not answer at a later
-start fails loudly instead of sending sign-ins to the file. A folder that
-used the file moves its sign-ins into the keyring, and deletes the file, at
-the first start where the keyring answers. Diagnostics says which keeper
-holds the sign-ins, and why.
+start, or whose tool is gone, fails loudly instead of sending sign-ins to the
+file. A folder that used the file moves its sign-ins into the keyring at the
+first start where the keyring answers, one at a time: each is deleted from the
+file as soon as it is in the keyring, a sign-in the keyring already holds is
+never written over, and one not moved yet is still read from the file.
+Diagnostics says which keeper holds the sign-ins, and why.
 
 ```quint
 type System = MacOS | Linux
 type Keeper = NotChosen | Keychain | SecretService | PrivateFile
 
 pure def keyringOf(system: System): Keeper = if (system == MacOS) Keychain else SecretService
-pure def keeperFor(system: System, keyring: bool, chosen: Keeper): Keeper =
-  if (chosen == keyringOf(system)) chosen else if (keyring) keyringOf(system) else PrivateFile
+pure def keeperFor(system: System, tool: bool, answers: bool, chosen: Keeper): Keeper =
+  if (chosen == keyringOf(system)) chosen else if (tool and answers) keyringOf(system) else PrivateFile
 pure def lawTheKeyringIsUsedWheneverItAnswers(system: System, chosen: Keeper): bool =
-  keeperFor(system, true, chosen) == keyringOf(system)
-pure def lawAKeyringOnceChosenIsKept(system: System, keyring: bool): bool =
-  keeperFor(system, keyring, keyringOf(system)) == keyringOf(system)
-pure def lawTheFileIsUsedOnlyWithoutAKeyring(system: System, keyring: bool, chosen: Keeper): bool =
-  (keeperFor(system, keyring, chosen) == PrivateFile) iff (not(keyring) and chosen != keyringOf(system))
+  keeperFor(system, true, true, chosen) == keyringOf(system)
+pure def lawAKeyringOnceChosenIsKept(system: System, tool: bool, answers: bool): bool =
+  keeperFor(system, tool, answers, keyringOf(system)) == keyringOf(system)
+pure def lawTheFileIsUsedOnlyWithoutAKeyring(system: System, tool: bool, answers: bool, chosen: Keeper): bool =
+  (keeperFor(system, tool, answers, chosen) == PrivateFile) iff (not(tool and answers) and chosen != keyringOf(system))
 pure def lawEachSystemUsesItsOwnKeyring(system: System): bool =
   (keyringOf(system) == Keychain) iff (system == MacOS)
 ```

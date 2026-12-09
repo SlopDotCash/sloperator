@@ -3,6 +3,7 @@ import { stripVTControlCharacters } from "node:util";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { TestClock } from "effect/testing";
 import { render } from "ink";
+import type { ReactNode } from "react";
 import { expect, vi } from "vitest";
 import { Engine, Here, type Sim, memoryStorage, runLoops, simulatedHost, simulation, worldOver } from "@repo/app";
 import { machine } from "../gen/tui.effect.vibe";
@@ -53,6 +54,20 @@ export const keys = {
 } as const;
 
 const plain = (frame: string): string => stripVTControlCharacters(frame);
+
+export function shown(node: ReactNode) {
+  const screen = new Screen();
+  const keyboard = new Keyboard();
+  const instance = render(<>{node}</>, { stdout: screen as unknown as NodeJS.WriteStream, stdin: keyboard as unknown as NodeJS.ReadStream, stderr: new Screen() as unknown as NodeJS.WriteStream, debug: true, exitOnCtrlC: false, patchConsole: false });
+  return {
+    frame: () => plain(screen.last),
+    press: async (key: string) => {
+      keyboard.write(key);
+      await Effect.runPromise(Effect.sleep("60 millis"));
+    },
+    close: () => { instance.unmount(); },
+  };
+}
 
 export function opened(prepare?: (sim: Sim) => void) {
   const sim = simulation();

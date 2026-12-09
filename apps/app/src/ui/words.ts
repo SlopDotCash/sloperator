@@ -574,3 +574,35 @@ export const traceChips: Record<TraceStanding, string> = {
   Waiting: "Waiting",
   Here: "Local",
 };
+
+export interface ProjectCounts {
+  readonly openCount: number;
+  readonly workingCount: number;
+  readonly approvedCount: number;
+  readonly waitingCount: number;
+  readonly countsSummary: string;
+}
+
+export function projectCounts(pulls: readonly PullEntry[], pullStages: ReadonlyMap<number, Stage>): ProjectCounts {
+  let openCount = 0;
+  let workingCount = 0;
+  let approvedCount = 0;
+  let waitingCount = 0;
+  for (const pull of pulls) {
+    const stage = pullStages.get(pull.number);
+    if (!isOpenPullStage(stage)) continue;
+    openCount += 1;
+    if (isWorkingStage(stage)) workingCount += 1;
+    if (stage === "Approved" || stage === "Merging") approvedCount += 1;
+    if (stage === "NeedsPerson") waitingCount += 1;
+  }
+  const countsSummary = [
+    openCount > 0 ? `${openCount} open` : "",
+    workingCount > 0 ? `${workingCount} working` : "",
+    approvedCount > 0 ? `${approvedCount} approved` : "",
+    waitingCount > 0 ? `${waitingCount} needs you` : "",
+  ].filter((part) => part !== "").join(" · ");
+  return { openCount, workingCount, approvedCount, waitingCount, countsSummary };
+}
+
+export const counted = (count: number, one: string, many: string = `${one}s`): string => `${count} ${count === 1 ? one : many}`;

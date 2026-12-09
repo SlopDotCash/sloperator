@@ -14,7 +14,7 @@ export default defineConfig({
   ssr: { noExternal: true, target: "node" },
   build: {
     ssr: "src/main.tsx",
-    target: "node22",
+    target: "node18",
     outDir: "dist",
     emptyOutDir: true,
     minify: false,

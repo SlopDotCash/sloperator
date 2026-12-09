@@ -1,6 +1,7 @@
 // spec/tui/index.md, "One terminal works a data folder at a time"
 import { spawnSync } from "node:child_process";
-import { chmodSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, linkSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { type System, mayHold } from "../gen/tui.ts";
@@ -84,16 +85,20 @@ export function holdFolder(folder: string, me: number = process.pid): Held {
     const found = lockIn(file);
     if (found === undefined) continue;
     if (!mayHold(found.holder, stillRuns(found.holder, found.started), me)) return { held: false, holder: found.holder };
-    const aside = path.join(folder, `.terminal.lock.stale.${me}`);
+    const taking = path.join(folder, `.terminal.lock.taking.${createHash("sha256").update(found.text).digest("hex").slice(0, 16)}`);
     try {
-      renameSync(file, aside);
-    } catch {
+      mkdirSync(taking, { mode: 0o700 });
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+      if (Date.now() - statSync(taking).mtimeMs < 30_000) return { held: false, holder: found.holder };
+      rmSync(taking, { recursive: true, force: true });
       continue;
     }
-    if (lockIn(aside)?.text !== found.text) {
-      try { linkSync(aside, file); } catch { return { held: false, holder: lockIn(file)?.holder ?? 0 }; }
+    try {
+      if (lockIn(file)?.text === found.text) rmSync(file, { force: true });
+    } finally {
+      rmSync(taking, { recursive: true, force: true });
     }
-    rmSync(aside, { force: true });
   }
   return { held: false, holder: lockIn(file)?.holder ?? 0 };
 }

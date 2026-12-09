@@ -1,6 +1,6 @@
 import { Text } from "ink";
 import { useSyncExternalStore } from "react";
-import { appVersion, releases, useDirectory, useSloperator } from "@repo/app";
+import { Words, appVersion, releases, useDirectory, useSloperator } from "@repo/app";
 import type { Board } from "../board.ts";
 import { useAsker } from "./asking.ts";
 import { logText } from "./clipboard.ts";
@@ -20,7 +20,7 @@ export function DiagnosticsArea({ height, active, board, support }: { height: nu
     { id: "releases", line: <Text color="gray">  Latest version: {releases}</Text> },
     {
       id: "app/log",
-      line: <Text bold>App diagnostics <Text color="gray">· {lines.length} lines</Text></Text>,
+      line: <Text bold>App diagnostics <Text color="gray">· {Words.counted(lines.length, "line")}</Text></Text>,
       ...(lines.length === 0 ? {} : {
         enter: { key: "enter", label: "read it all", run: () => asker.ask({ kind: "Reading", title: "App diagnostics", text: logText(lines) }) },
         actions: [{ key: "y", label: "copy", run: () => { copy(logText(lines), `${lines.length} lines of app diagnostics`); } }],

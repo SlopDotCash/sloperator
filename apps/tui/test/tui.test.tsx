@@ -15,7 +15,10 @@ import { dataFolder, holdFolder, systemOf } from "../src/places.ts";
 import { macPty } from "../src/processes.ts";
 import { validatedUrl, withoutCredentials } from "../src/requests.ts";
 import { folderStorage } from "../src/storage.ts";
-import { keys, opened } from "./terminal.tsx";
+import { keys, opened, shown } from "./terminal.tsx";
+import { Machine, machine } from "../gen/tui.effect.vibe";
+import { Asked } from "../src/ui/ask.tsx";
+import { accepted } from "../src/ui/asking.ts";
 
 const open: ReturnType<typeof opened>[] = [];
 const start = (...args: Parameters<typeof opened>) => {
@@ -27,10 +30,31 @@ afterEach(async () => {
   for (const made of open.splice(0)) await made.close();
 });
 
+it('Does what a confirmation asks only once the terminal has accepted the yes, and nothing when it was not asking (spec/tui/index.md, "What cannot be undone is done only from a confirmation the person answered yes"; spec/tui/index.md, "While the terminal asks something, the keys answer it and nothing else moves")', async () => {
+  const cell = ManagedRuntime.make(machine());
+  let ran = 0;
+  const send = (event: Parameters<typeof Machine.Service.send>[0]) => cell.runPromiseExit(Effect.flatMap(Machine, (terminal) => terminal.send(event)));
+  const question = { kind: "Confirming" as const, text: "Remove ada-lovelace?", yes: "remove", run: () => { ran += 1; } };
+  const refused = shown(<Asked question={question} answered={() => undefined} confirmed={() => accepted(send({ type: "confirm" }))} height={20} width={80} />);
+  await refused.press("y");
+  expect(ran).toBe(0);
+  refused.close();
+  expect(Exit.isSuccess(await send({ type: "ask", asking: "Confirming" }))).toBe(true);
+  const asked = shown(<Asked question={question} answered={() => undefined} confirmed={() => accepted(send({ type: "confirm" }))} height={20} width={80} />);
+  await asked.press("y");
+  expect(ran).toBe(1);
+  asked.close();
+  await cell.dispose();
+});
+
 it('Moves between every area with one key, reads the keys, and quits only when asked twice or at ctrl-c (spec/tui/index.md, "Story: Run Sloperator in a terminal")', async () => {
   const tui = start();
   await tui.sees("› GitHub");
   await tui.sees("Subscriptions");
+  await tui.sees("● git ");
+  await tui.press("\u001b[B\u001b[B\u001b[B");
+  await tui.sees(/^› Subscriptions/m);
+  await tui.press(keys.home);
   await tui.press("2");
   await tui.sees("Follow a repository you maintain");
   await tui.press("3");
@@ -79,8 +103,10 @@ it('Adds GitHub accounts from gh (offered while GitHub only rate-limits that sig
   await tui.press(keys.enter);
   await tui.sees(/ada-lovelace .*gh CLI Active/);
   await tui.focusOn("GitHub ·");
-  await tui.sees("⏎/s sign in with GitHub");
+  await tui.sees("s sign in with GitHub");
   await tui.press(keys.enter);
+  await tui.missing("Starting GitHub sign-in");
+  await tui.press("s");
   await tui.time("2 seconds");
   await tui.sees("Finish the GitHub sign-in in your browser: https://app.slop.cash/api/github/authorize?flow=");
   await tui.time("2 seconds");
@@ -172,7 +198,7 @@ it('Connects boat.dev and shows its sizes and boxes (spec/app/boat/index.md, "St
   await tui.missing("Sizes: Small");
 });
 
-it('Follows a repository, chooses what it starts with, how it cycles and its model, writes its instructions and criteria, starts it and reads its pull requests in progress, merged and closed, its issues, CI and log, then unfollows it (spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/index.md, "Story: See that it is running"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose"; spec/app/maintainer/issue.md, "Story: Watch issues and fix real bugs automatically"; spec/tui/index.md, "A project opens from the Maintainer list on its pull requests, and Esc goes back to the list"; spec/tui/index.md, "An open project shows one tab at a time: pull requests in progress, merged, closed, its issues, or its log")', async () => {
+it('Follows a repository, chooses what it starts with, how it cycles and its model, writes its instructions and criteria, starts it and reads its pull requests in progress, merged and closed, its issues, CI and log, then unfollows it (spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/index.md, "Story: See that it is running"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose"; spec/app/maintainer/issue.md, "Story: Watch issues and fix real bugs automatically"; spec/tui/index.md, "A project opens from the Maintainer list on its pull requests, and Esc goes back to the list"; spec/tui/index.md, "An open project shows one tab at a time: pull requests in progress, merged, closed, its issues, or its log"; spec/tui/index.md, "What cannot be undone is done only from a confirmation the person answered yes")', async () => {
   const tui = start((sim) => { sim.vendors.spends.Claude.session = 0; sim.vendors.spends.Claude.long = 0; });
   await tui.sees("u use an account from gh");
   await tui.press("u");
@@ -186,8 +212,11 @@ it('Follows a repository, chooses what it starts with, how it cycles and its mod
   await tui.press("f");
   await tui.sees("Follow a repository");
   await tui.sees("difference-engine");
-  await tui.press("diff");
+  await tui.press("diffxyz");
+  await tui.sees("Nothing matches “diffxyz”");
+  await tui.press("\u007f\u007f\u007f");
   await tui.missing("analytical-engines/mill");
+  await tui.sees("› ada-lovelace/difference-engine");
   await tui.press(keys.enter);
   await tui.sees(/ada-lovelace\/difference-engine Stopped/);
   await tui.sees("▾ Settings");
@@ -207,7 +236,7 @@ it('Follows a repository, chooses what it starts with, how it cycles and its mod
   await tui.focusOn("My instructions");
   await tui.press(keys.enter);
   await tui.type("Keep the public API stable.");
-  await tui.press(keys.enter);
+  await tui.press("XYZ\u007f\u007f\u007f\r");
   await tui.sees("My instructions Keep the public API stable.");
   await tui.focusOn("Close PR criteria");
   await tui.press(keys.enter);
@@ -215,10 +244,10 @@ it('Follows a repository, chooses what it starts with, how it cycles and its mod
   await tui.press(keys.enter);
   await tui.sees("Close PR criteria Rewrites nobody asked for.");
   await tui.focusOn("Watch CI and fix");
-  await tui.press(keys.enter);
+  await tui.press(" ");
   await tui.sees("[x] Watch CI and fix");
   await tui.focusOn("Watch issues");
-  await tui.press(keys.enter);
+  await tui.press(" ");
   await tui.sees("[x] Watch issues (bugs only)");
   await tui.sees("Issue criteria");
   await tui.focusOn("At once");
@@ -234,6 +263,9 @@ it('Follows a repository, chooses what it starts with, how it cycles and its mod
   await tui.focusOn("difference-engine");
   await tui.press("s");
   await tui.sees(/difference-engine (Watching|Working)/);
+  await tui.press(keys.enter);
+  await tui.sees(/difference-engine (Watching|Working)/);
+  expect(tui.frame()).not.toMatch(/difference-engine Stopped/);
   tui.loops();
   for (let step = 0; step < 30; step += 1) await tui.time("30 seconds");
   await tui.sees(/In progress \d+ · \d+ needs you  Merged \d+  Closed \d+  Issues \d+  Log/);
@@ -243,6 +275,11 @@ it('Follows a repository, chooses what it starts with, how it cycles and its mod
   await tui.press(keys.enter);
   await tui.sees("Review: It replaces working code with a rewrite nobody asked for.");
   await tui.sees("c close the pull request");
+  await tui.press("c");
+  await tui.sees("Close #44 Rewrite the mill in COBOL?");
+  await tui.press("n");
+  await tui.missing("Close #44 Rewrite the mill in COBOL?");
+  await tui.sees(/Needs you #44/);
   await tui.press("c");
   await tui.sees("Close #44 Rewrite the mill in COBOL?");
   await tui.press("y");
@@ -470,8 +507,13 @@ it('Keeps sign-ins in the system keyring when it answers and keeps using it, oth
   expect(silent.vault.kind).toBe(keyringOf(system));
   expect(silent.warning).toContain("did not answer");
   expect(existsSync(path.join(ringed, "secrets.json"))).toBe(false);
+  const gone = await Effect.runPromise(chooseVault(system, ringed, () => "", env));
+  expect(gone.vault.kind).toBe(keyringOf(system));
+  expect(gone.warning).toContain("was not found");
+  expect(JSON.stringify(await Effect.runPromiseExit(gone.vault.keep("github/ada", "gho_lost")))).toContain("Missing");
+  expect(existsSync(path.join(ringed, "secrets.json"))).toBe(false);
   const first = await Effect.runPromise(chooseVault(system, folder(), located, env));
-  expect(first.vault.kind).toBe(keeperFor(system, first.vault.kind !== "PrivateFile", "NotChosen"));
+  expect(first.vault.kind).toBe(keeperFor(system, first.vault.kind !== "PrivateFile", first.vault.kind !== "PrivateFile", "NotChosen"));
   const value = "{\"token\":\"gho_\\\"quoted\\\"\"}\nsecond line";
   await Effect.runPromise(first.vault.keep("github/ada", value));
   expect(await Effect.runPromise(first.vault.recall("github/ada"))).toBe(value);
@@ -484,9 +526,31 @@ it('Keeps sign-ins in the system keyring when it answers and keeps using it, oth
     await Effect.runPromise(moved.vault.keep("github/ada", ""));
     expect(await Effect.runPromise(first.vault.recall("github/ada"))).toBe(value);
     expect(serviceOf(quiet)).not.toBe("cash.slop.sloperator");
+    const newer = folder();
+    const ring = await Effect.runPromise(chooseVault(system, newer, located, env));
+    await Effect.runPromise(ring.vault.keep("github/ada", "gho_NEW"));
+    writeFileSync(path.join(newer, "keeper"), "PrivateFile\n");
+    writeFileSync(path.join(newer, "secrets.json"), JSON.stringify({ "github/ada": "gho_OLD", "github/bob": "gho_BOB" }), { mode: 0o600 });
+    const merged = await Effect.runPromise(chooseVault(system, newer, located, env));
+    expect(await Effect.runPromise(merged.vault.recall("github/ada"))).toBe("gho_NEW");
+    expect(await Effect.runPromise(merged.vault.recall("github/bob"))).toBe("gho_BOB");
+    expect(existsSync(path.join(newer, "secrets.json"))).toBe(false);
+    await Effect.runPromise(merged.vault.keep("github/ada", ""));
+    await Effect.runPromise(merged.vault.keep("github/bob", ""));
   }
   await Effect.runPromise(first.vault.keep("github/ada", ""));
   expect(await Effect.runPromise(first.vault.recall("github/ada"))).toBe("");
+});
+
+it('Lets exactly one of several terminals started at once take over a lock left by a process that ended (spec/tui/index.md, "One terminal works a data folder at a time")', () => {
+  const places = path.join(root, "src", "places.ts");
+  const contender = `import { holdFolder } from ${JSON.stringify(places)};\nconst held = holdFolder(process.argv[1]);\nprocess.stdout.write(held.held ? "held" : "refused");\nif (held.held) await new Promise((done) => { process.stdin.once("end", done); process.stdin.resume(); });\n`;
+  const race = `import { spawn } from "node:child_process";\nimport { writeFileSync } from "node:fs";\nimport path from "node:path";\nconst support = process.argv[1];\nwriteFileSync(path.join(support, "terminal.lock"), "2147483646 0\\n");\nconst children = Array.from({ length: 6 }, () => spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(contender)}, support], { stdio: ["pipe", "pipe", "inherit"] }));\nconst said = await Promise.all(children.map((child) => new Promise((done) => { child.stdout.once("data", (chunk) => { done(String(chunk)); }); child.once("exit", (code) => { done("exit " + code); }); })));\nfor (const child of children) child.stdin.end();\nprocess.stdout.write(said.join(","));\n`;
+  for (let round = 0; round < 5; round += 1) {
+    const said = spawnSync(process.execPath, ["--input-type=module", "-e", race, folder()], { encoding: "utf8", timeout: 30_000 }).stdout.split(",");
+    expect(said.filter((one) => one === "held"), said.join(",")).toHaveLength(1);
+    expect(said.filter((one) => one === "refused")).toHaveLength(5);
+  }
 });
 
 it('Holds its data folder so that a second terminal on it refuses to start, and takes over a lock left by a process that ended (spec/tui/index.md, "One terminal works a data folder at a time")', () => {

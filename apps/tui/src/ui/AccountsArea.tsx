@@ -210,7 +210,8 @@ export function AccountsArea({ height, active }: { height: number; active: boole
       });
     }
     if (entries.length === 0) {
-      rows.push({ id: `provider/${provider}/none`, line: <Text color="gray">  {detectedLocal ? `Signed in locally as ${detectedLocal.label}: l adds it without signing in again.` : `No ${providerNames[provider]} accounts added yet.`}</Text> });
+      const localAction = providerActions.find((action) => action.key === "l");
+      rows.push({ id: `provider/${provider}/none`, line: <Text color="gray">  {detectedLocal ? `Signed in locally as ${detectedLocal.label}: l adds it without signing in again.` : `No ${providerNames[provider]} accounts added yet.`}</Text>, actions: detectedLocal && localAction ? [localAction] : [] });
     }
     for (const entry of entries) {
       const state = accountStates.get(entry.id);
@@ -275,7 +276,7 @@ export function AccountsArea({ height, active }: { height: number; active: boole
     }
   }
   if ((accountLog?.length ?? 0) > 0) {
-    rows.push({ id: "accounts/log", line: <Text><Text bold>Activity log</Text> <Text color="gray">· {accountLog?.length ?? 0} lines</Text></Text>, enter: { key: "enter", label: "read the activity log", run: () => asker.ask({ kind: "Reading", title: "Accounts activity", text: logText(accountLog ?? []) }) } });
+    rows.push({ id: "accounts/log", line: <Text><Text bold>Activity log</Text> <Text color="gray">· {Words.counted(accountLog?.length ?? 0, "line")}</Text></Text>, enter: { key: "enter", label: "read the activity log", run: () => asker.ask({ kind: "Reading", title: "Accounts activity", text: logText(accountLog ?? []) }) } });
   }
   return <Rows rows={rows} height={height} active={active} />;
 }

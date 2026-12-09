@@ -79,14 +79,14 @@ export function ContributorArea({ height, active }: { height: number; active: bo
     rows.push({
       id: "settings/boxed",
       line: <Text>  <Text color={settings.boxed ? "green" : "gray"}>{settings.boxed ? "[x]" : "[ ]"}</Text> Run in a container</Text>,
-      ...(offered ? { enter: { key: "enter", label: settings.boxed ? "turn off" : "turn on", run: () => void act(Contributor.configure({ boxed: !settings.boxed })) } } : {}),
+      actions: offered ? [{ key: " ", label: settings.boxed ? "turn off" : "turn on", run: () => void act(Contributor.configure({ boxed: !settings.boxed })) }] : [],
     });
   }
   const sharing = settings.traces && state.traces;
   rows.push({
     id: "settings/traces",
     line: <Text>  <Text color={sharing ? "green" : "gray"}>{sharing ? "[x]" : "[ ]"}</Text> Store contribution traces in slop.cash, private and for good{waitingCount > 0 ? <Text color="yellow"> · {waitingCount} waiting (4 shows them)</Text> : null}</Text>,
-    ...(busy ? {} : { enter: { key: "enter", label: sharing ? "stop storing traces" : "store traces", run: () => void act(Contributor.configure({ traces: !sharing })) } }),
+    actions: busy ? [] : [{ key: " ", label: sharing ? "stop storing traces" : "store traces", run: () => void act(Contributor.configure({ traces: !sharing })) }],
   });
   rows.push(...slopRows);
 
@@ -94,7 +94,7 @@ export function ContributorArea({ height, active }: { height: number; active: bo
   if (contributorLog.length > 0) {
     rows.push({
       id: "contributor/log",
-      line: <Text><Text bold>Contributor log</Text> <Text color="gray">· {contributorLog.length} lines · {contributorLog.at(-1)?.text ?? ""}</Text></Text>,
+      line: <Text><Text bold>Contributor log</Text> <Text color="gray">· {Words.counted(contributorLog.length, "line")} · {contributorLog.at(-1)?.text ?? ""}</Text></Text>,
       enter: { key: "enter", label: "read it", run: () => asker.ask({ kind: "Reading", title: "Contributor log", text: logText(contributorLog) }) },
       actions: [{ key: "y", label: "copy", run: () => { copy(logText(contributorLog), `${contributorLog.length} lines of the contributor log`); } }],
     });
@@ -129,7 +129,7 @@ export function ContributorArea({ height, active }: { height: number; active: bo
         const href = item.result || item.url;
         rows.push({
           id: `item/${item.id}`,
-          line: <Text>    <Dot tone={tone} /> <Said tone={tone}>{said}</Said> {item.title}{fee ? <Text color="yellow"> · fee asked: {Words.feeAsked}</Text> : null}{itemState.attempts > 0 ? <Text color="gray"> · {itemState.attempts} tries</Text> : null}</Text>,
+          line: <Text>    <Dot tone={tone} /> <Said tone={tone}>{said}</Said> {item.title}{fee ? <Text color="yellow"> · fee asked: {Words.feeAsked}</Text> : null}{itemState.attempts > 0 ? <Text color="gray"> · {Words.counted(itemState.attempts, "try", "tries")}</Text> : null}</Text>,
           actions: href !== "" ? [{ key: "o", label: "open on GitHub", run: () => void act(Engine.opened(href)) }] : [],
           ...(fee ? { wrap: true } : {}),
         });
@@ -139,7 +139,7 @@ export function ContributorArea({ height, active }: { height: number; active: bo
     if (projectLog.length > 0) {
       rows.push({
         id: "inventory/log",
-        line: <Text>  Log of {shown.repo} <Text color="gray">· {projectLog.length} lines · {projectLog.at(-1)?.text ?? ""}</Text></Text>,
+        line: <Text>  Log of {shown.repo} <Text color="gray">· {Words.counted(projectLog.length, "line")} · {projectLog.at(-1)?.text ?? ""}</Text></Text>,
         enter: { key: "enter", label: "read it", run: () => asker.ask({ kind: "Reading", title: `Log of ${shown.repo}`, text: logText(projectLog) }) },
         actions: [{ key: "y", label: "copy", run: () => { copy(logText(projectLog), `${projectLog.length} lines of the log of ${shown.repo}`); } }],
       });

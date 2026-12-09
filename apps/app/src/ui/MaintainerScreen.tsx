@@ -25,7 +25,7 @@ import type { BranchStatus, IssueEntry, ProjectEntry, ProposedPull, Provider, Pu
 import { Dot, Failed, Out, Row, Screen, Tip, type TipSide } from "./bits.tsx";
 import { type Acting, dollars, lasting, projectTold, providerNames, pullStageMeta, useAct, useDirectory, useLocalGitHub, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
-import { checks, cycleOptions, cycleShort, guardedPolicies, guardedPolicyLabels, handlingModeLabels, handlingModeShort, handlingModes, isMergedStage, isOpenPullStage, isWorkingStage, models, orgPolicyUrl, shownAs, useIssueStages, usePullStages, pullView, branchView, issueView, projectTabs } from "./words.ts";
+import { checks, cycleOptions, cycleShort, guardedPolicies, guardedPolicyLabels, handlingModeLabels, handlingModeShort, handlingModes, isMergedStage, models, orgPolicyUrl, shownAs, useIssueStages, usePullStages, pullView, branchView, issueView, projectTabs, projectCounts } from "./words.ts";
 
 const customModelValue = "__custom__";
 function ProjectRowStatus({ entry, state, open }: { entry: ProjectEntry; state: Project; open: (id: string) => void }) {
@@ -48,24 +48,7 @@ function ProjectRow({ entry, open }: { entry: ProjectEntry; open: (id: string) =
   const { state } = useProject(world.project(entry.id));
   const pullStages = usePullStages(entry.id, entry.pulls);
   if (!state) return null;
-  let openCount = 0;
-  let workingCount = 0;
-  let approvedCount = 0;
-  let waitingCount = 0;
-  for (const pull of entry.pulls) {
-    const stage = pullStages.get(pull.number);
-    if (!isOpenPullStage(stage)) continue;
-    openCount += 1;
-    if (isWorkingStage(stage)) workingCount += 1;
-    if (stage === "Approved" || stage === "Merging") approvedCount += 1;
-    if (stage === "NeedsPerson") waitingCount += 1;
-  }
-  const countsSummary = [
-    openCount > 0 ? `${openCount} open` : "",
-    workingCount > 0 ? `${workingCount} working` : "",
-    approvedCount > 0 ? `${approvedCount} approved` : "",
-    waitingCount > 0 ? `${waitingCount} needs you` : "",
-  ].filter((part) => part !== "").join(" · ");
+  const { openCount, workingCount, approvedCount, waitingCount, countsSummary } = projectCounts(entry.pulls, pullStages);
   return (
     <Row className="px-4 py-3.5 transition-colors duration-fast ease-standard first:rounded-t-lg last:rounded-b-lg hover:bg-surface-raised/40">
       <ProjectRowStatus entry={entry} state={state} open={open} />

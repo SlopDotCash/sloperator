@@ -2,7 +2,7 @@
 import { Exit } from "effect";
 import { Text } from "ink";
 import { useCallback, useState } from "react";
-import { type AccountEntry, type Acting, Accounts, Boat, BoatSpec, BoxSpec, CiMachine, CiSpec, Engine, GitHub, IssueMachine, Maintainer, PrMachine, PrSpec, type ProjectEntry, ProjectMachine, ProjectSpec, type Provider, type PullEntry, type Repository, Words, dollars, failureOf, lasting, projectTold, providerNames, pullStageMeta, useAct, useBoat, useBox, useDirectory, useGitHub, useLocalGitHub, useProject, useRoster, useSloperator } from "@repo/app";
+import { type AccountEntry, type Acting, Accounts, Boat, BoatSpec, BoxSpec, CiMachine, CiSpec, Engine, GitHub, IssueMachine, IssueSpec, Maintainer, PrMachine, PrSpec, type ProjectEntry, ProjectMachine, ProjectSpec, type Provider, type PullEntry, type Repository, Words, dollars, failureOf, lasting, projectTold, providerNames, pullStageMeta, useAct, useBoat, useBox, useDirectory, useGitHub, useLocalGitHub, useProject, useRoster, useSloperator } from "@repo/app";
 import { type Tab, nextTab, previousTab } from "../../gen/tui.ts";
 import { type Asker, useAsker } from "./asking.ts";
 import { logText } from "./clipboard.ts";
@@ -30,7 +30,9 @@ function ProjectList({ height, active, place }: { height: number; active: boolea
   const github = useGitHub(world.github).state;
   const acting = useAct();
   const projectCell = useCallback((id: string) => world.project(id), [world]);
+  const pullCell = useCallback((key: string) => world.pull(key.slice(0, key.lastIndexOf("#")), Number(key.slice(key.lastIndexOf("#") + 1))), [world]);
   const states = useStates("projects", projects.map((entry) => entry.id), projectCell, ProjectMachine);
+  const pulls = useStates("project-pulls", projects.flatMap((entry) => entry.pulls.map((pull) => `${entry.id}#${pull.number}`)), pullCell, PrMachine);
   const follow = (repo: Repository) => {
     void acting.act(Maintainer.follow(repo)).then((followed) => { if (followed !== undefined) place.pick(followed); });
   };
@@ -56,9 +58,11 @@ function ProjectList({ height, active, place }: { height: number; active: boolea
     if (!state) continue;
     const seen = ProjectSpec.shown(state, at);
     const { tone, label } = Words.shownAs[seen];
+    const stages = new Map(entry.pulls.flatMap((pull) => { const pr = pulls.get(`${entry.id}#${pull.number}`); return pr ? [[pull.number, pr.stage] as const] : []; }));
+    const { countsSummary, waitingCount } = Words.projectCounts(entry.pulls, stages);
     rows.push({
       id: `project/${entry.id}`,
-      line: <Text><Dot tone={tone} /> <Text bold>{entry.id}</Text> <Said tone={tone}>{label}</Said> <Text color="gray">{projectTold(state, at, entry.doing)}</Text></Text>,
+      line: <Text><Dot tone={tone} /> <Text bold>{entry.id}</Text> <Said tone={tone}>{label}</Said>{countsSummary !== "" ? <Text color={waitingCount > 0 ? "yellow" : "gray"}> {countsSummary}</Text> : null} <Text color="gray">· {projectTold(state, at, entry.doing)}</Text></Text>,
       enter: { key: "enter", label: "open", run: () => { place.pick(entry.id); } },
     });
   }
@@ -123,13 +127,13 @@ function settingsRows({ id, state, accounts, asker, acting, can, boatOffered }: 
     const toggle = (key: string, text: string, on: boolean, offered: boolean, set: (on: boolean) => void): Row => ({
       id: `settings/${key}`,
       line: <Text>  <Text color={on ? "green" : "gray"}>{on ? "[x]" : "[ ]"}</Text> {text}{offered ? "" : <Text color="gray"> (not offered now)</Text>}</Text>,
-      ...(offered && !acting.busy ? { enter: { key: "enter", label: on ? "turn off" : "turn on", run: () => { set(!on); } } } : {}),
+      actions: offered && !acting.busy ? [{ key: " ", label: on ? "turn off" : "turn on", run: () => { set(!on); } }] : [],
     });
     rows.push(toggle("wait", "Wait for CI before merging", state.waitForCi, can({ type: "setWaitForCi", on: !state.waitForCi }), (on) => void acting.act(Maintainer.setWaitForCi(id, on))));
     rows.push(toggle("box", "Run in a container", state.inBox, can({ type: "setInBox", on: !state.inBox }) && (boatOffered || state.inBox), (on) => void acting.act(Maintainer.setInBox(id, on))));
     rows.push(toggle("fixci", "Watch CI and fix", state.fixCi, can({ type: "setFixCi", on: !state.fixCi }), (on) => void acting.act(Maintainer.setFixCi(id, on))));
     rows.push(toggle("outside", "Allow outside code on this computer", state.runsOutsideCode, can({ type: "setRunsOutsideCode", on: !state.runsOutsideCode }), (on) => void acting.act(Maintainer.setRunsOutsideCode(id, on))));
-    rows.push(toggle("issues", "Watch issues (bugs only)", state.watchIssues, can({ type: "setWatchIssues", on: !state.watchIssues }), (on) => void acting.act(Maintainer.setWatchIssues(id, on))));
+    rows.push(toggle("issues", "Watch issues (bugs only): triages open issues for real bugs, skips ones already handled, and opens fix PRs", state.watchIssues, can({ type: "setWatchIssues", on: !state.watchIssues }), (on) => void acting.act(Maintainer.setWatchIssues(id, on))));
     if (state.watchIssues) rows.push(prompt("issue", "Issue criteria", state.issuePrompt, "none", (text) => void acting.act(Maintainer.setIssuePrompt(id, text))));
     rows.push({
       id: "settings/mode",
@@ -307,6 +311,7 @@ function Detail({ entry, height, active, place, leave }: { entry: ProjectEntry; 
     });
     if (opened && view.hasDetails) {
       if (view.guardedBlocked) rows.push({ id: `${key}/blocked`, wrap: true, line: <Text color="yellow">      Touches guarded files: change the guarded-files setting to let Sloperator fix and merge it.</Text> });
+      rows.push({ id: `${key}/branch`, line: <Text color="gray">      Branch {pull.branch}{view.closedNote !== "" ? ` · ${view.closedNote}` : ""}{view.handedReason !== "" ? ` · ${view.handedReason}` : ""}</Text> });
       if (pull.guardedFiles.length > 0) rows.push({ id: `${key}/guarded`, wrap: true, line: <Text color="gray">      Guarded files: {pull.guardedFiles.join(", ")}</Text> });
       if (pull.said !== "") rows.push({ id: `${key}/said`, wrap: true, line: <Text>      Review: {pull.said}</Text> });
       if (pull.refusal !== "") rows.push({ id: `${key}/refusal`, wrap: true, line: <Text color="red">      Refused: {pull.refusal}</Text> });
@@ -330,7 +335,7 @@ function Detail({ entry, height, active, place, leave }: { entry: ProjectEntry; 
       if (view.canRetry) actions.push({ key: "r", label: "retry", run: () => void acting.act(Maintainer.retryIssue(id, issue.number)) });
       rows.push({
         id: key,
-        line: <Text>  <Dot tone={view.tone} /> <Said tone={view.tone}>{view.label}</Said> #{issue.number} {issue.title}{view.pullNumber > 0 ? <Text color="cyan"> · PR #{view.pullNumber}</Text> : null}{issueState.attempts > 0 ? <Text color="gray"> · {issueState.attempts} tries</Text> : null}{view.meta !== "" ? <Text color="gray"> · {view.meta.split("\n")[0]}</Text> : null}</Text>,
+        line: <Text>  <Dot tone={view.tone} /> <Said tone={view.tone}>{view.label}</Said> #{issue.number} {issue.title}{view.pullNumber > 0 ? <Text color="cyan"> · PR #{view.pullNumber}</Text> : null}{issueState.attempts > 0 ? <Text color="gray"> · {issueState.attempts}/{IssueSpec.maxAttempts} fixes</Text> : null}{issue.said === "" && view.tip !== view.label ? <Text color="gray"> · {view.tip.replace(`${view.label} · `, "")}</Text> : null}{view.meta !== "" ? <Text color="gray"> · {view.meta.split("\n")[0]}</Text> : null}</Text>,
         ...(issue.said !== "" ? { enter: { key: "enter", label: opened ? "hide details" : "details", run: () => { toggleDetails(key); } } } : {}),
         actions,
       });
@@ -341,7 +346,7 @@ function Detail({ entry, height, active, place, leave }: { entry: ProjectEntry; 
     const room = Math.max(3, height - rows.length - 4);
     rows.push({
       id: "log",
-      line: <Text color="gray">  {lines.length === 0 ? "Nothing yet" : `${lines.length} lines`}</Text>,
+      line: <Text color="gray">  {lines.length === 0 ? "Nothing yet" : Words.counted(lines.length, "line")}</Text>,
       ...(lines.length === 0 ? {} : {
         enter: { key: "enter", label: "read it all", run: () => asker.ask({ kind: "Reading", title: `Log of ${id}`, text: logText(lines) }) },
         actions: [{ key: "y", label: "copy", run: () => { copy(logText(lines), `${lines.length} lines of the log of ${id}`); } }],

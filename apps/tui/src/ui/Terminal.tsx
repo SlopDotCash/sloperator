@@ -1,5 +1,5 @@
 // spec/tui/index.md, "Story: Run Sloperator in a terminal"
-import { Exit, type ManagedRuntime } from "effect";
+import type { ManagedRuntime } from "effect";
 import { Box, Text, useInput, useWindowSize } from "ink";
 import { useState, useSyncExternalStore } from "react";
 import { type Tone, Words, useDirectory, useQueue, useSloperator } from "@repo/app";
@@ -10,7 +10,7 @@ import type { Board } from "../board.ts";
 import { AccountsArea } from "./AccountsArea.tsx";
 import { Boundary } from "./Boundary.tsx";
 import { Asked } from "./ask.tsx";
-import { AskContext, type Asker, type Question } from "./asking.ts";
+import { AskContext, type Asker, type Question, accepted } from "./asking.ts";
 import { ContributorArea } from "./ContributorArea.tsx";
 import { DiagnosticsArea } from "./DiagnosticsArea.tsx";
 import { keyName, toneColor } from "./rows.ts";
@@ -20,7 +20,7 @@ import { TracesArea } from "./TracesArea.tsx";
 
 const areas: readonly Area[] = ["Accounts", "Maintainer", "Contributor", "Traces", "Diagnostics"];
 
-function Nav({ area, narrow }: { area: Area; narrow: boolean }) {
+function Nav({ area, narrow, tiny }: { area: Area; narrow: boolean; tiny: boolean }) {
   const { world } = useSloperator();
   const needs = useDirectory((directory) => directory.needs);
   const projectIds = useDirectory((directory) => directory.projects.map((entry) => entry.id));
@@ -50,7 +50,7 @@ function Nav({ area, narrow }: { area: Area; narrow: boolean }) {
         const count = needs.filter((need) => need.area === name).length;
         return (
           <Text key={name}>
-            <Text inverse={name === area} bold={name === area}> {index + 1} {narrow && name !== area ? name.slice(0, 4) : name}</Text>
+            <Text inverse={name === area} bold={name === area}> {index + 1}{tiny && name !== area ? "" : ` ${narrow && name !== area ? name.slice(0, 4) : name}`}</Text>
             {mark(name)}
             {count > 0 ? <Text color="yellow"> !{count}</Text> : null}
             <Text> </Text>
@@ -100,7 +100,7 @@ export function Terminal({ cell, board, support, onQuit }: TerminalProps) {
   };
   const confirmed = async (): Promise<boolean> => {
     setQuestion(undefined);
-    return Exit.isSuccess(await send({ type: "confirm" }));
+    return accepted(send({ type: "confirm" }));
   };
 
   useInput((input, key) => {
@@ -160,11 +160,11 @@ export function Terminal({ cell, board, support, onQuit }: TerminalProps) {
     <PinsContext value={board}>
     <AskContext value={asker}>
       <Box flexDirection="column" width={columns} height={height}>
-        <Nav area={state.area} narrow={columns < 100} />
+        <Nav area={state.area} narrow={columns < 100} tiny={columns < 70} />
         {banners.map((banner) => <Text key={banner.key} color={toneColor[banner.tone]} wrap="wrap">{banner.text}</Text>)}
         <Box flexDirection="column" height={bodyHeight} overflow="hidden">
           <Box display={fullScreen ? "none" : "flex"} flexDirection="column"><Boundary key={state.area} active={free}>{area}</Boundary></Box>
-          {shown ? <Asked key={shown.turn} question={shown.asked} answered={answered} confirmed={confirmed} height={bodyHeight} /> : null}
+          {shown ? <Asked key={shown.turn} question={shown.asked} answered={answered} confirmed={confirmed} height={bodyHeight} width={columns} /> : null}
         </Box>
         {attention !== "" ? <Text color="yellow" wrap="truncate-end">Needs you: {attention}</Text> : null}
         <Text color="gray" wrap="truncate-end">1-5 areas · ↑↓ rows · ⏎ open · {state.project !== "" ? "esc back · " : ""}? keys · q quit</Text>

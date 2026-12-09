@@ -105,7 +105,8 @@ export function privateFile(folder: string): Vault & { readonly entries: () => R
         const all = read();
         if (value === "") delete all[name];
         else all[name] = value;
-        write(all);
+        if (Object.keys(all).length === 0) rmSync(file, { force: true });
+        else write(all);
       },
       catch: (cause) => failed(`keep ${name}`, cause instanceof Error ? cause.message : String(cause)),
     }),
@@ -142,29 +143,53 @@ function chosenIn(folder: string): Keeper {
   }
 }
 
+function missingTool(kind: Keeper, program: string): Vault {
+  const why = `${program} was not found: sign-ins are kept in ${named[kind]} and cannot be used until it is installed again`;
+  return {
+    kind,
+    keep: (name) => Effect.fail(failed(`keep ${name}`, why, "Missing")),
+    recall: (name) => Effect.fail(failed(`recall ${name}`, why, "Missing")),
+  };
+}
+
+function layered(ring: Vault, plain: ReturnType<typeof privateFile>): Vault {
+  return {
+    kind: ring.kind,
+    keep: (name, value) => Effect.andThen(ring.keep(name, value), Effect.suspend(() => (name in plain.entries() ? plain.keep(name, "") : Effect.void))),
+    recall: (name) => Effect.flatMap(ring.recall(name), (found) => (found !== "" ? Effect.succeed(found) : plain.recall(name))),
+  };
+}
+
 export const chooseVault = (system: System, folder: string, located: (program: string) => string, env: Readonly<Record<string, string>>): Effect.Effect<Choice> => Effect.gen(function* () {
   const graphical = system === "MacOS" || (env.DISPLAY ?? "") !== "" || (env.WAYLAND_DISPLAY ?? "") !== "";
   const program = system === "MacOS" ? "security" : "secret-tool";
   const file = located(program);
   const ring = file === "" ? undefined : (system === "MacOS" ? keychain : secretService)({ file, service: serviceOf(folder), env, patience: graphical ? 120 : 10 });
-  const keyring = ring !== undefined && (yield* answers(ring));
-  const chosen = chosenIn(folder);
-  const kind = keeperFor(system, keyring, chosen);
+  const answered = ring !== undefined && (yield* answers(ring));
+  const kind = keeperFor(system, ring !== undefined, answered, chosenIn(folder));
   writeFileSync(path.join(folder, "keeper"), `${kind}\n`, { mode: 0o600 });
   const plain = privateFile(folder);
-  if (kind === "PrivateFile" || ring === undefined) {
+  if (kind === "PrivateFile") {
     const why = file === "" ? `${program} was not found` : "the system keyring did not answer";
     return { vault: plain, status: `Sign-ins are kept in ${secretsFile(folder)}, readable by you alone: ${why}.`, warning: `Sign-ins are kept in a file, not the keyring: ${why}.` };
   }
-  if (!keyring) {
-    return { vault: ring, status: `Sign-ins are kept in ${named[kind]}, which did not answer at start.`, warning: `${named[keyringOf(system)]} did not answer at start: sign-ins may fail until it does.` };
+  if (ring === undefined) return { vault: missingTool(kind, program), status: `Sign-ins are kept in ${named[kind]}, but ${program} was not found.`, warning: `${program} was not found: sign-ins kept in ${named[kind]} cannot be used until it is installed again.` };
+  if (!answered) return { vault: layered(ring, plain), status: `Sign-ins are kept in ${named[kind]}, which did not answer at start.`, warning: `${named[keyringOf(system)]} did not answer at start: sign-ins may fail until it does.` };
+  const waiting = Object.entries(plain.entries());
+  let moved = 0;
+  for (const [name, value] of waiting) {
+    const held = yield* ring.recall(name).pipe(Effect.catch(() => Effect.succeed(undefined)));
+    if (held === undefined) continue;
+    const kept = held !== "" || (yield* Effect.as(ring.keep(name, value), true).pipe(Effect.catch(() => Effect.succeed(false))));
+    if (!kept) continue;
+    yield* plain.keep(name, "").pipe(Effect.ignore);
+    moved += 1;
   }
-  if (!existsSync(secretsFile(folder))) return { vault: ring, status: `Sign-ins are kept in ${named[kind]}.`, warning: "" };
-  const moving = Object.entries(plain.entries());
-  const moved = yield* Effect.forEach(moving, ([name, value]) => Effect.as(ring.keep(name, value), 1).pipe(Effect.catch(() => Effect.succeed(0))));
-  const all = moved.every((one) => one === 1);
-  if (all) rmSync(secretsFile(folder), { force: true });
-  return all
-    ? { vault: ring, status: `Sign-ins are kept in ${named[kind]}; ${moving.length} moved there from secrets.json, which was deleted.`, warning: "" }
-    : { vault: ring, status: `Sign-ins are kept in ${named[kind]}; some in secrets.json could not be moved there.`, warning: "Some sign-ins in secrets.json could not be moved into the keyring." };
+  const left = waiting.length - moved;
+  const status = waiting.length === 0
+    ? `Sign-ins are kept in ${named[kind]}.`
+    : left === 0
+      ? `Sign-ins are kept in ${named[kind]}; ${moved} moved there from secrets.json, which was deleted.`
+      : `Sign-ins are kept in ${named[kind]}; ${left} still in secrets.json are read from there until they move.`;
+  return { vault: layered(ring, plain), status, warning: left === 0 ? "" : `${left} sign-ins in secrets.json could not be moved into the keyring yet.` };
 });
