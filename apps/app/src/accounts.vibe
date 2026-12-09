@@ -22,7 +22,7 @@ export interface Vendor {
   readonly longDays: number
 }
 
-export const credentialStore = 'cli_auth_credentials_store="auto"'
+const codexStore = (mac: boolean) => `cli_auth_credentials_store="${One.codexKeyringOnly(mac) ? "keyring" : "auto"}"`
 const alone = (): Readonly<Record<string, string>> => ({})
 const agyApart = (home: string, agent: boolean): Readonly<Record<string, string>> => ({
   XDG_CONFIG_HOME: `${home}/.config`,
@@ -33,7 +33,7 @@ export const cycleProviders: readonly Provider[] = ["Claude", "ChatGPT", "Antigr
 export const localProviders: readonly Provider[] = ["Antigravity", "Claude", "ChatGPT"]
 export const vendors: Record<Provider, Vendor> = {
   Claude: { program: "claude", home: "CLAUDE_CONFIG_DIR", apart: alone, login: ["auth", "login", "--claudeai"], logout: ["auth", "logout"], longDays: 7 },
-  ChatGPT: { program: "codex", home: "CODEX_HOME", apart: alone, login: ["login", "-c", credentialStore], logout: ["logout", "-c", credentialStore], longDays: 7 },
+  ChatGPT: { program: "codex", home: "CODEX_HOME", apart: alone, login: ["login"], logout: ["logout"], longDays: 7 },
   Grok: { program: "grok", home: "GROK_HOME", apart: alone, login: ["login"], logout: ["logout"], longDays: 7 },
   Antigravity: { program: "agy", home: "HOME", apart: agyApart, login: [], logout: [], longDays: 7 },
 }
@@ -233,17 +233,14 @@ effect function tell(provider: Provider, event: Many.Event, syncDirectory?: (dir
 
 type More = Pick<Command, "input" | "cwd" | "id" | "until" | "timeout" | "tty" | "mixed">
 
-export function codexConfigArgs(entry: Pick<AccountEntry, "local">): readonly string[] {
-  return entry.local ? [] : ["-c", credentialStore]
-}
-
 effect function runCli(entry: Pick<AccountEntry, "id" | "provider" | "local">, args: readonly string[], more: More = {}, heard?: (line: string) => void, agent = false) {
   const host = try Host
   const vendor = vendors[entry.provider]
   const home = homeOf(host.support, entry)
   const kept = agent && One.runsApart(entry.provider, entry.local === true) ? try personsConfig() : {}
   const env = entry.local ? {} : { ...kept, ...vendor.apart(home, agent), [vendor.home]: home }
-  const run = (passArgs: readonly string[]) => host.run({ program: vendor.program, args: passArgs, env, ...more }, heard)
+  const stored = !entry.local && entry.provider === "ChatGPT" ? ["-c", codexStore(host.platform === "macos")] : []
+  const run = (passArgs: readonly string[]) => host.run({ program: vendor.program, args: [...stored, ...passArgs], env, ...more }, heard)
   const first = try run(args)
   if (entry.local && entry.provider === "ChatGPT" && first.code !== 0 && codexConfigError.test(`${first.out}\n${first.err}`)) {
     return try run(["-c", codexFallbackEffort, ...args])
@@ -566,7 +563,7 @@ effect function usage(entry: AccountEntry) {
     return claudeReading(ran.out, try seconds())
   }
   if (entry.provider === "ChatGPT") {
-    const [limits] = try asked(entry, ["app-server", ...codexConfigArgs(entry)], ["account/rateLimits/read"])
+    const [limits] = try asked(entry, ["app-server"], ["account/rateLimits/read"])
     const read = Schema.decodeUnknownOption(CodexLimits)(limits)
     if (Option.isNone(read)) return undefined
     let reading: Reading = { session: One.unknown, sessionReset: 0 }
@@ -612,13 +609,13 @@ effect function who(entry: AccountEntry) {
     return { alive: true, label: status.value.email ?? "", plan: status.value.subscriptionType ?? "", ends: typeof ends === "number" ? inSeconds(ends) : dated(ends ?? "") }
   }
   if (entry.provider === "ChatGPT") {
-    const ran = try cli(entry, ["login", "status", ...codexConfigArgs(entry)], { timeout: probeSeconds })
+    const ran = try cli(entry, ["login", "status"], { timeout: probeSeconds })
     if (ran.code !== 0) {
       const text = `${ran.out}\n${ran.err}`.trim()
       if (codexLoggedOut.test(text)) return gone
       throw new HostFailed({ what: "codex login status", why: text || `exit ${ran.code}` })
     }
-    const [account] = asked(entry, ["app-server", ...codexConfigArgs(entry)], ["account/read"]) catch () => [undefined]
+    const [account] = asked(entry, ["app-server"], ["account/read"]) catch () => [undefined]
     const read = Option.getOrUndefined(Schema.decodeUnknownOption(CodexRead)(account))?.account
     return { alive: true, label: read?.email ?? "", plan: read?.planType ?? "", ends: 0 }
   }
@@ -659,8 +656,7 @@ const lastWords = (ran: { out: string; err: string }) =>
 effect function loggedIn(entry: AccountEntry, heard: (line: string) => void) {
   const host = try Host
   const vendor = vendors[entry.provider]
-  const loginArgs = entry.local && entry.provider === "ChatGPT" ? ["login"] : vendor.login
-  const ran = runCli(entry, loginArgs, { id: loginOf(entry.id), tty: true, timeout: signInSeconds, ...(entry.local ? {} : { cwd: homeOf(host.support, entry) }) }, heard) catch effect (error) => {
+  const ran = runCli(entry, vendor.login, { id: loginOf(entry.id), tty: true, timeout: signInSeconds, ...(entry.local ? {} : { cwd: homeOf(host.support, entry) }) }, heard) catch effect (error) => {
     if (reasonOf(error) === "Missing") throw new NotInstalled({ program: vendor.program })
     if (reasonOf(error) === "TimedOut") throw new SignInFailed({ why: `the sign-in was not finished within ${signInSeconds / 60} minutes` })
     throw error

@@ -65,6 +65,10 @@
         "e34a412627d1",
         "d8213b8fd5eb"
       ],
+      "Story: Stay signed in / An added Codex account keeps its sign-in in the Keychain on a Mac": [
+        "6538bd38c74b",
+        "7eb239151ac7"
+      ],
       "Story: Stay signed in / A sign-in the provider no longer renews has lapsed, and the person is asked to sign in again": [
         "5eab39d7d66e",
         "7fc47db623eb",

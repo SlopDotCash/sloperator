@@ -1997,6 +1997,11 @@ fn exists_under(root: &Path, path: &str) -> bool {
 }
 
 #[tauri::command]
+fn host_platform() -> &'static str {
+    std::env::consts::OS
+}
+
+#[tauri::command]
 fn host_environment(names: Vec<String>) -> HashMap<String, String> {
     environment_of(&names)
 }
@@ -2358,6 +2363,7 @@ pub fn run() {
             host_list,
             host_environment,
             host_exists,
+            host_platform,
             host_request,
             host_keep,
             host_recall,

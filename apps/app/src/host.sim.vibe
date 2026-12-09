@@ -25,6 +25,7 @@ export function simulatedHost(sim: Sim, latency: number = 0) {
   return Layer.succeed(Host, {
     support,
     simulated: true,
+    get platform() { return sim.host.user.platform },
     run: effect (command, heard) => {
       try lag()
       const at = try Clock.currentTimeMillis

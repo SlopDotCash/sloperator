@@ -10,6 +10,8 @@ export interface Files {
 export interface SimUser {
   readonly env: Readonly<Record<string, string>>;
   readonly files: Set<string>;
+  platform: string;
+  keyring: boolean;
 }
 
 export interface Waits {

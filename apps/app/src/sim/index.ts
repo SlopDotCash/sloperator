@@ -41,6 +41,8 @@ export function simulation(): Sim {
   const user: SimUser = {
     env: { HOME: "/home/ada", XDG_CONFIG_HOME: "/home/ada/.config" },
     files: new Set(["/home/ada/.config/git/config", "/home/ada/.config/gh/hosts.yml", "/home/ada/.config/mise/config.toml", "/home/ada/.local/share/mise/shims/node"]),
+    platform: "linux",
+    keyring: false,
   };
   const vendors = simVendors(files, user);
   const repos = simRepos();

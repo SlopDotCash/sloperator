@@ -231,8 +231,12 @@ it.effect('With automatic switching off the person is asked, their choice resume
     try sync(() => { sim.vendors.flaky = true })
     const reconnected = try worked("ChatGPT")
     const named = [(try Accounts.entryOf(first)).label, (try Accounts.entryOf(first)).plan]
+    const store = () => sim.vendors.runs.findLast((each) => each.program === "codex")?.args.slice(0, 2)
+    const onLinux = store()
+    try sync(() => { sim.host.user.platform = "macos"; sim.host.user.keyring = true })
+    const onMac = [try worked("ChatGPT"), store()]
     try Effect.try(() => assert.deepStrictEqual(
-      [before, read, refused, resumed, nothing, firstBack, switched, allBack, reconnected, named],
+      [before, read, refused, resumed, nothing, firstBack, switched, allBack, reconnected, named, onLinux, onMac],
       [
         `Fixed it. ${first}`, ["SignedIn", 12, 3],
         ["OutOfUsage", `${first} spent asking manual 1/2`],
@@ -242,6 +246,8 @@ it.effect('With automatic switching off the person is asked, their choice resume
         `${first} ready quiet auto 1/2`,
         [["SignedIn", 0, 3], ["SignedIn", 0, 0], `${first} ready quiet auto 2/2`],
         `Fixed it. ${first}`, ["ada@analytical.engine", "plus"],
+        ["-c", 'cli_auth_credentials_store="auto"'],
+        [`Fixed it. ${first}`, ["-c", 'cli_auth_credentials_store="keyring"']],
       ],
     ))
   }
@@ -1659,7 +1665,7 @@ it.effect('Local accounts for Antigravity, Claude and Codex are discovered on th
     const ranAll = [try worked("Antigravity", localAgy), try worked("Claude", localClaude), try worked("ChatGPT", localCodex)]
     const claudeUsageAfterRun = try glance(localClaude)
     const codexArgsUsed = sim.vendors.runs.find((each) => each.program === "codex")?.args ?? []
-    const codexSkippedKeyringOverride = !codexArgsUsed.includes(Accounts.credentialStore)
+    const codexSkippedKeyringOverride = !codexArgsUsed.some((arg) => arg.startsWith("cli_auth_credentials_store"))
     try Accounts.remove(localAgy)
     try Accounts.remove(localClaude)
     try Accounts.remove(localCodex)

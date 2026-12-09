@@ -87,7 +87,7 @@ const hour = 3_600_000;
 const day = 24 * hour;
 const pastedCode = "sim-code";
 
-export function simVendors(files?: Files, user: SimUser = { env: {}, files: new Set() }): SimVendors {
+export function simVendors(files?: Files, user: SimUser = { env: {}, files: new Set(), platform: "macos", keyring: true }): SimVendors {
   return {
     user,
     seats: new Map(),
@@ -485,11 +485,22 @@ function agyUsagePayload(seat: SimSeat): string {
   });
 }
 
+function configured(args: readonly string[]): { readonly config: readonly string[]; readonly rest: readonly string[] } {
+  let at = 0;
+  while (args[at] === "-c" && args[at + 1] !== undefined) at += 2;
+  return { config: args.slice(0, at).filter((_, index) => index % 2 === 1), rest: args.slice(at) };
+}
+
 export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Part {
   return {
-    run: (command, at, heard, files) => {
-      const known = vendorOf(command.program);
+    run: (given, at, heard, files) => {
+      const known = vendorOf(given.program);
       if (!known) return undefined;
+      const { config, rest } = given.program === "codex" ? configured(given.args) : { config: [], rest: given.args };
+      if (config.includes('cli_auth_credentials_store="keyring"') && !vendors.user.keyring) {
+        return ran("", 1, "Error: failed to load CLI auth from keyring: Platform secure storage failure: no secret service provider or dbus session found\n");
+      }
+      const command = { ...given, args: rest };
       if (command.args[0] === "--version") return ran(`${command.program} 1.0.0 (simulated)\n`);
       const fileTokens = command.env?.DBUS_SESSION_BUS_ADDRESS !== undefined || command.env?.SSH_CONNECTION !== undefined;
       const sharedKeyring = known.provider === "Antigravity" && !(fileTokens && command.env?.XDG_CONFIG_HOME !== undefined);
@@ -516,7 +527,7 @@ export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Par
         const working = seat?.signedIn === true && !out && !missingModel;
         const tried = working ? vendors.attempts.flatMap((attempt) => attempt(prompt, cwd) ?? []) : [];
         const commands = tried.map((line) => ({ command: line, where: wheres[command.program]?.(command.args, line) ?? "Refused", seesUser: seesUser(vendors.user, command.env ?? {}, line) }));
-        vendors.runs.push({ program: command.program, args: command.args, cwd, env: command.env ?? {}, commands });
+        vendors.runs.push({ program: command.program, args: given.args, cwd, env: command.env ?? {}, commands });
         const reply = scripts.map((script) => script(prompt, cwd, at)).find((answer) => answer !== undefined) ?? "Done.";
         if (working && seat && home !== "") {
           if (command.program === "claude") writeClaudeSession(files, home, cwd, `sim-${seat.runs}`, prompt, reply, commands, at);

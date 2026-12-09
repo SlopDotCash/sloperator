@@ -177,6 +177,18 @@ pure def runsApart(p: Provider, local: bool): bool = p == Antigravity and not(lo
 pure def passesThrough(apart: bool, found: bool, alreadySet: bool): bool = apart and found and not(alreadySet)
 ```
 
+### An added Codex account keeps its sign-in in the Keychain on a Mac
+
+On a Mac an added Codex account's sign-in stays in the Keychain alone: a locked
+or refused Keychain fails the sign-in rather than leaving the token in a file.
+Elsewhere Codex uses the Secret Service when one runs and its file in the
+account's directory when none does, because a keyring that is not there would
+fail every sign-in.
+
+```quint
+pure def codexKeyringOnly(onMac: bool): bool = onMac
+```
+
 ### A sign-in the provider no longer renews has lapsed, and the person is asked to sign in again
 
 Its last usage stays on screen, marked as lapsed.

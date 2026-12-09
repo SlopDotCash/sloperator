@@ -45,6 +45,7 @@ export function reasonOf(failure: HostFailed): Reason {
 export service Host {
   readonly support: string
   readonly simulated: boolean
+  readonly platform: string
   run(command: Command, heard?: (line: string) => void): Ran!HostFailed
   install(program: string, heard?: (line: string) => void): Ran!HostFailed
   say(id: string, text: string): void!HostFailed

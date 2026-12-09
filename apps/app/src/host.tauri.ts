@@ -135,11 +135,12 @@ function request(ask: Ask): Effect.Effect<Answer, HostFailed> {
 export const tauriHost: Layer.Layer<Host> = Layer.effect(
   Host,
   Effect.map(
-    Effect.promise(() => invoke("host_reset").then(() => invoke<string>("host_support"))),
-    (support) =>
+    Effect.promise(() => invoke("host_reset").then(() => Promise.all([invoke<string>("host_support"), invoke<string>("host_platform")]))),
+    ([support, platform]) =>
       Host.of({
         support,
         simulated: false,
+        platform,
         run,
         install,
         say: (id: string, text: string) => call<undefined>(`say to ${id}`, "host_say", { id, text }),
