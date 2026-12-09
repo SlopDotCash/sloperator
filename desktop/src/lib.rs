@@ -514,7 +514,7 @@ fn install_plan(program: &str, path: &str) -> Result<InstallSpec, Failure> {
                     args: vec!["install".to_owned(), "gh".to_owned()],
                 })
             } else {
-                platform::gh_fallback()
+                platform::gh_fallback(path)
             }
         }
         "git" => {
@@ -2331,6 +2331,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 pub fn run() {
+    platform::prepare_process();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app)
@@ -2765,7 +2766,10 @@ mod tests {
                 args: vec!["install".into(), "gh".into()],
             }
         );
-        assert_eq!(install_plan("gh", &empty_path), platform::gh_fallback());
+        assert_eq!(
+            install_plan("gh", &empty_path),
+            platform::gh_fallback(&empty_path)
+        );
         assert_eq!(
             install_plan("git", &tools_path).expect("git with brew"),
             InstallSpec {
@@ -3068,6 +3072,10 @@ mod tests {
             .trim()
             .parse()
             .expect("parse grandchild pid");
+        let exit_deadline = Instant::now() + Duration::from_secs(1);
+        while pid_alive(grandchild_pid) && Instant::now() < exit_deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert!(
             !pid_alive(grandchild_pid),
             "grandchild {grandchild_pid} should be terminated after pipe drain grace"
