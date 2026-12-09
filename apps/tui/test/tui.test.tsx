@@ -60,7 +60,17 @@ it('Moves between every area with one key, reads the keys, and quits only when a
   expect(other.quits()).toBe(1);
 });
 
-it('Adds GitHub accounts from gh and through the browser, switches the active one, and removes one only when confirmed (spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "Story: Switch the active GitHub account"; spec/tui/index.md, "What cannot be undone is done only from a confirmation the person answered yes")', async () => {
+it('Adds GitHub accounts from gh (offered while GitHub only rate-limits that sign-in, not once revoked) and through the browser, switches the active one, and removes one only when confirmed (spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "A `gh` sign-in is offered for import while GitHub is only rate-limiting it"; spec/app/github/index.md, "Story: Switch the active GitHub account"; spec/tui/index.md, "What cannot be undone is done only from a confirmation the person answered yes")', async () => {
+  const throttled = start((sim) => { sim.github.ghChecks = "rateLimited"; });
+  await throttled.sees("u use an account from gh");
+  await throttled.press("u");
+  await throttled.sees("ada-at-work");
+  await throttled.press(keys.enter);
+  await throttled.sees(/ada-lovelace .*gh CLI Active/);
+  const revoked = start((sim) => { sim.github.ghChecks = "revoked"; });
+  await revoked.sees("● gh ");
+  await revoked.sees(/s sign in with GitHub · c check gh$/m);
+  expect(revoked.frame()).not.toContain("use an account from gh");
   const tui = start();
   await tui.sees("u use an account from gh");
   await tui.press("u");
