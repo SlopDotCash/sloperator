@@ -36,7 +36,8 @@ pure def goRed(w: Watch): Watch = { ...w, health: if (w.attempts >= maxAttempts)
 ### A fix arrives as a pull request, never as a push to the watched branch
 
 Sloperator reads the failing job's log, makes the fix on a branch of its own,
-and opens a pull request against the watched branch. That pull request is
+and opens a pull request against the watched branch, titled the way the
+repository asks pull request titles to be written. That pull request is
 merged by the same rules as any other ([Pull request](./pr.md)).
 
 ```quint

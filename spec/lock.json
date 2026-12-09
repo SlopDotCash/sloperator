@@ -427,7 +427,7 @@
         "bcc700904061"
       ],
       "Story: Keep CI green on the branches I chose / A fix arrives as a pull request, never as a push to the watched branch": [
-        "7b2172d6c4e1",
+        "d8d729535b4e",
         "83db6d06bd18",
         "bcc700904061"
       ],
@@ -575,7 +575,7 @@
         "ccd2280d39dd"
       ],
       "Story: Watch issues and fix real bugs automatically / A bug fix arrives as a pull request, and bounded attempts prevent infinite retries": [
-        "cd9fe4c61c6f",
+        "2aba995c7de1",
         "615330ff47db",
         "ccd2280d39dd"
       ],
