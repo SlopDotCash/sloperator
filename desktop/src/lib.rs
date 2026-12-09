@@ -7,18 +7,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use core_foundation::base::{CFType, TCFType};
-use core_foundation::data::CFData;
-use core_foundation::dictionary::CFDictionary;
-use core_foundation::string::CFString;
-use core_foundation_sys::string::CFStringRef;
-use security_framework::base::Error as SecurityError;
-use security_framework_sys::access_control::kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-use security_framework_sys::base::{errSecDuplicateItem, errSecSuccess};
-use security_framework_sys::item::{
-    kSecAttrAccount, kSecAttrService, kSecClass, kSecClassGenericPassword, kSecValueData,
-};
-use security_framework_sys::keychain_item::{SecItemAdd, SecItemDelete, SecItemUpdate};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
@@ -29,12 +17,18 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch, Notify, OnceCell};
 
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod platform;
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod platform;
+
 const SERVICE: &str = "cash.slop.sloperator";
 const SUPPORT_DIR: &str = "Sloperator";
 const MAIN_WINDOW: &str = "main";
 const TRAY: &str = "main";
 const PATH_MARK: &str = "__SLOPERATOR_PATH__";
-const ITEM_NOT_FOUND: i32 = -25300;
 const PATH_WAIT_FAST: Duration = Duration::from_secs(5);
 const PATH_WAIT_INTERACTIVE: Duration = Duration::from_secs(8);
 const PATH_RETRY: Duration = Duration::from_secs(60);
@@ -78,15 +72,6 @@ const ALLOWED_HOST_SUFFIXES: &[&str] = &[".actions.githubusercontent.com"];
 
 static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 static INSTALL_SEQ: AtomicU64 = AtomicU64::new(0);
-
-extern "C" {
-    fn proc_listchildpids(
-        ppid: libc::pid_t,
-        buffer: *mut libc::c_void,
-        buffersize: libc::c_int,
-    ) -> libc::c_int;
-    static kSecAttrAccessible: CFStringRef;
-}
 
 #[derive(Default)]
 struct Found {
@@ -275,7 +260,7 @@ fn login_shell_command_for(shell: &str, interactive: bool) -> (String, Vec<Strin
             ],
         ),
         _ => (
-            "/bin/zsh".to_owned(),
+            platform::FALLBACK_SHELL.to_owned(),
             vec![
                 posix_flag.to_owned(),
                 format!("printf '{PATH_MARK}%s{PATH_MARK}' \"$PATH\""),
@@ -379,7 +364,7 @@ async fn ask_shell_path(program: &str, args: &[String], wait: Duration) -> Optio
 }
 
 async fn login_shell_path() -> Option<String> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| platform::FALLBACK_SHELL.into());
     let (program, fast_args) = login_shell_command_for(&shell, false);
     if let Some(path) = ask_shell_path(&program, &fast_args, PATH_WAIT_FAST).await {
         return Some(path);
@@ -388,12 +373,12 @@ async fn login_shell_path() -> Option<String> {
     if let Some(path) = ask_shell_path(&program, &interactive_args, PATH_WAIT_INTERACTIVE).await {
         return Some(path);
     }
-    if program != "/bin/zsh" {
-        let (fallback, fallback_fast) = login_shell_command_for("/bin/zsh", false);
+    if program != platform::FALLBACK_SHELL {
+        let (fallback, fallback_fast) = login_shell_command_for(platform::FALLBACK_SHELL, false);
         if let Some(path) = ask_shell_path(&fallback, &fallback_fast, PATH_WAIT_FAST).await {
             return Some(path);
         }
-        let (_, fallback_interactive) = login_shell_command("/bin/zsh");
+        let (_, fallback_interactive) = login_shell_command(platform::FALLBACK_SHELL);
         return ask_shell_path(&fallback, &fallback_interactive, PATH_WAIT_INTERACTIVE).await;
     }
     None
@@ -404,7 +389,6 @@ fn widened(found: &str) -> String {
         ".local/bin",
         ".volta/bin",
         ".local/share/mise/shims",
-        "Library/pnpm",
         ".fnm/current/bin",
         ".nvm/current/bin",
         ".bun/bin",
@@ -413,16 +397,14 @@ fn widened(found: &str) -> String {
         ".cargo/bin",
         ".npm-global/bin",
     ]
+    .into_iter()
+    .chain(platform::NEAR_PATHS.iter().copied())
     .map(|part| home().join(part).to_string_lossy().into_owned());
-    let far = [
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        "/usr/bin",
-        "/bin",
-        "/usr/sbin",
-        "/sbin",
-    ]
-    .map(str::to_owned);
+    let far = platform::FAR_PATHS
+        .iter()
+        .copied()
+        .chain(["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+        .map(str::to_owned);
     let mut parts: Vec<String> = Vec::new();
     for part in found.split(':').map(str::to_owned).chain(near).chain(far) {
         if !part.is_empty() && !parts.contains(&part) {
@@ -525,7 +507,7 @@ fn install_plan(program: &str, path: &str) -> Result<InstallSpec, Failure> {
         "gh" => {
             let brew = locate_tool("brew", path).ok_or_else(|| Failure {
                 reason: "Missing",
-                why: "Homebrew is required to install gh (install Homebrew from https://brew.sh or download gh from https://cli.github.com)".to_owned(),
+                why: platform::GH_MISSING.to_owned(),
             })?;
             Ok(InstallSpec {
                 program: brew,
@@ -539,10 +521,7 @@ fn install_plan(program: &str, path: &str) -> Result<InstallSpec, Failure> {
                     args: vec!["install".to_owned(), "git".to_owned()],
                 })
             } else {
-                Ok(InstallSpec {
-                    program: PathBuf::from("/usr/bin/xcode-select"),
-                    args: vec!["--install".to_owned()],
-                })
+                platform::git_fallback()
             }
         }
         "claude" => {
@@ -578,16 +557,15 @@ fn install_plan(program: &str, path: &str) -> Result<InstallSpec, Failure> {
             } else if let Some(brew) = locate_tool("brew", path) {
                 Ok(InstallSpec {
                     program: brew,
-                    args: vec![
-                        "install".to_owned(),
-                        "--cask".to_owned(),
-                        "codex".to_owned(),
-                    ],
+                    args: platform::CODEX_BREW_ARGS
+                        .iter()
+                        .map(|&arg| arg.to_owned())
+                        .collect(),
                 })
             } else {
                 Err(Failure {
                     reason: "Missing",
-                    why: "npm or Homebrew is required to install codex".to_owned(),
+                    why: platform::CODEX_MISSING.to_owned(),
                 })
             }
         }
@@ -715,29 +693,6 @@ fn request_error_reason(is_timeout: bool, is_connect: bool) -> &'static str {
     }
 }
 
-fn child_pids(ppid: i32) -> Vec<i32> {
-    if ppid <= 0 {
-        return Vec::new();
-    }
-    let count = unsafe { proc_listchildpids(ppid, std::ptr::null_mut(), 0) };
-    if count <= 0 {
-        return Vec::new();
-    }
-    let capacity = usize::try_from(count).unwrap_or(0).saturating_add(16);
-    let mut pids = vec![0i32; capacity];
-    let byte_len =
-        i32::try_from(pids.len().saturating_mul(std::mem::size_of::<i32>())).unwrap_or(i32::MAX);
-    let written =
-        unsafe { proc_listchildpids(ppid, pids.as_mut_ptr().cast::<libc::c_void>(), byte_len) };
-    if written <= 0 {
-        return Vec::new();
-    }
-    let valid = usize::try_from(written).unwrap_or(0).min(pids.len());
-    pids.truncate(valid);
-    pids.retain(|&pid| pid > 0 && pid != ppid);
-    pids
-}
-
 fn collect_tree(root: i32) -> ProcessTree {
     let our_pid = std::process::id() as i32;
     let our_pgid = unsafe { libc::getpgrp() };
@@ -762,7 +717,7 @@ fn collect_tree(root: i32) -> ProcessTree {
             continue;
         }
         stack.push((pid, true));
-        for child in child_pids(pid) {
+        for child in platform::child_pids(pid) {
             if !seen.contains(&child) {
                 stack.push((child, false));
             }
@@ -799,7 +754,8 @@ fn pid_alive(pid: i32) -> bool {
         return false;
     }
     let rc = unsafe { libc::kill(pid, 0) };
-    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    (rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+        && !platform::zombie(pid)
 }
 
 fn pgid_alive(pgid: i32) -> bool {
@@ -1308,14 +1264,19 @@ async fn spawned(
         why: format!("{} is not installed", command.program),
     })?;
     let mut process = if command.tty {
-        let mut wrapped = Command::new("/usr/bin/script");
-        wrapped.args(["-q", "/dev/null"]).arg(&program);
-        wrapped
+        let shell = command
+            .env
+            .get("SHELL")
+            .cloned()
+            .or_else(|| std::env::var("SHELL").ok());
+        platform::pty_command(&program, &command.args, shell.as_deref())
     } else {
-        Command::new(&program)
+        let mut direct = Command::new(&program);
+        direct.args(&command.args);
+        direct
     };
+    platform::clean_env(&mut process);
     process
-        .args(&command.args)
         .envs(&command.env)
         .env("PATH", &path)
         .stdin(Stdio::piped())
@@ -1325,6 +1286,9 @@ async fn spawned(
         .kill_on_drop(true);
     if command.tty {
         process.env("TERM", "xterm-256color");
+        if let Some(shell) = platform::PTY_SHELL {
+            process.env("SHELL", shell);
+        }
     }
     if let Some(cwd) = &command.cwd {
         let root = support_async(app.clone()).await?;
@@ -2167,78 +2131,13 @@ async fn host_request(app: AppHandle, host: State<'_, Host>, ask: Ask) -> Result
     }
 }
 
-fn keychain_match_pairs(service: &str, name: &str) -> Vec<(CFString, CFType)> {
-    vec![
-        (
-            unsafe { CFString::wrap_under_get_rule(kSecClass) },
-            unsafe { CFString::wrap_under_get_rule(kSecClassGenericPassword) }.into_CFType(),
-        ),
-        (
-            unsafe { CFString::wrap_under_get_rule(kSecAttrService) },
-            CFString::from(service).into_CFType(),
-        ),
-        (
-            unsafe { CFString::wrap_under_get_rule(kSecAttrAccount) },
-            CFString::from(name).into_CFType(),
-        ),
-    ]
-}
-
-fn keychain_accessible_pair() -> (CFString, CFType) {
-    (
-        unsafe { CFString::wrap_under_get_rule(kSecAttrAccessible) },
-        unsafe { CFString::wrap_under_get_rule(kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly) }
-            .into_CFType(),
-    )
-}
-
-fn keep_keychain_secret(service: &str, name: &str, value: &[u8]) -> Result<(), Failure> {
-    let match_pairs = keychain_match_pairs(service, name);
-    let accessible_pair = keychain_accessible_pair();
-    let value_pair = (
-        unsafe { CFString::wrap_under_get_rule(kSecValueData) },
-        CFData::from_buffer(value).into_CFType(),
-    );
-    let mut add_pairs = match_pairs.clone();
-    add_pairs.push(accessible_pair.clone());
-    add_pairs.push(value_pair.clone());
-    let add_dict = CFDictionary::from_CFType_pairs(&add_pairs);
-    let status = unsafe { SecItemAdd(add_dict.as_concrete_TypeRef(), std::ptr::null_mut()) };
-    if status == errSecSuccess {
-        return Ok(());
-    }
-    if status == errSecDuplicateItem {
-        let query_dict = CFDictionary::from_CFType_pairs(&match_pairs);
-        let update_dict = CFDictionary::from_CFType_pairs(&[accessible_pair, value_pair]);
-        let updated = unsafe {
-            SecItemUpdate(
-                query_dict.as_concrete_TypeRef(),
-                update_dict.as_concrete_TypeRef(),
-            )
-        };
-        if updated == errSecSuccess {
-            return Ok(());
-        }
-        let _ = unsafe { SecItemDelete(query_dict.as_concrete_TypeRef()) };
-        let added = unsafe { SecItemAdd(add_dict.as_concrete_TypeRef(), std::ptr::null_mut()) };
-        if added == errSecSuccess {
-            return Ok(());
-        }
-        return Err(failed(SecurityError::from_code(added)));
-    }
-    Err(failed(SecurityError::from_code(status)))
-}
-
 #[tauri::command]
 async fn host_keep(name: String, value: String) -> Result<(), Failure> {
     tokio::task::spawn_blocking(move || {
         if value.is_empty() {
-            return match security_framework::passwords::delete_generic_password(SERVICE, &name) {
-                Err(error) if error.code() != ITEM_NOT_FOUND => Err(failed(error)),
-                _ => Ok(()),
-            };
+            return platform::forget_secret(SERVICE, &name);
         }
-        keep_keychain_secret(SERVICE, &name, value.as_bytes())
+        platform::keep_secret(SERVICE, &name, value.as_bytes())
     })
     .await
     .map_err(failed)?
@@ -2246,15 +2145,9 @@ async fn host_keep(name: String, value: String) -> Result<(), Failure> {
 
 #[tauri::command]
 async fn host_recall(name: String) -> Result<String, Failure> {
-    tokio::task::spawn_blocking(move || {
-        match security_framework::passwords::get_generic_password(SERVICE, &name) {
-            Ok(value) => String::from_utf8(value).map_err(failed),
-            Err(error) if error.code() == ITEM_NOT_FOUND => Ok(String::new()),
-            Err(error) => Err(failed(error)),
-        }
-    })
-    .await
-    .map_err(failed)?
+    tokio::task::spawn_blocking(move || platform::recall_secret(SERVICE, &name))
+        .await
+        .map_err(failed)?
 }
 
 #[tauri::command]
@@ -2264,19 +2157,9 @@ async fn host_open(url: String) -> Result<(), Failure> {
         return Err(failed(format!("{} links are not opened", parsed.scheme())));
     }
     let target = parsed.as_str().to_owned();
-    tokio::task::spawn_blocking(move || {
-        let status = std::process::Command::new("/usr/bin/open")
-            .arg(&target)
-            .status()
-            .map_err(failed)?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(failed(format!("open exited with {status}")))
-        }
-    })
-    .await
-    .map_err(failed)?
+    tokio::task::spawn_blocking(move || platform::open_url(&target))
+        .await
+        .map_err(failed)?
 }
 
 #[tauri::command]
@@ -2377,8 +2260,7 @@ fn host_attention(
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    TrayIconBuilder::with_id(TRAY)
-        .icon_templated(tauri::include_image!("icons/tray.png"))
+    platform::tray_icon(TrayIconBuilder::with_id(TRAY))
         .tooltip("Sloperator")
         .menu(&tray_menu(app, &[])?)
         .show_menu_on_left_click(true)
@@ -2455,6 +2337,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Sloperator failed to start")
         .run(|app, event| match event {
+            #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => show_main(app),
             RunEvent::Exit => {
                 let host = app.state::<Host>();
@@ -2737,16 +2620,18 @@ mod tests {
         assert!(!fish_fast_args.iter().any(|arg| arg == "-i"));
 
         let (tcsh_bin, _) = login_shell_command("/bin/tcsh");
-        assert_eq!(tcsh_bin, "/bin/zsh");
+        assert_eq!(tcsh_bin, platform::FALLBACK_SHELL);
 
         let (csh_bin, _) = login_shell_command("/bin/csh");
-        assert_eq!(csh_bin, "/bin/zsh");
+        assert_eq!(csh_bin, platform::FALLBACK_SHELL);
 
         let path = widened("/custom/bin");
         assert!(path.contains(".local/bin"));
         assert!(path.contains(".volta/bin"));
         assert!(path.contains(".local/share/mise/shims"));
-        assert!(path.contains("Library/pnpm"));
+        for near in platform::NEAR_PATHS {
+            assert!(path.contains(near));
+        }
         assert!(path.contains(".fnm/current/bin"));
         assert!(path.contains(".nvm/current/bin"));
         assert!(path.contains(".asdf/shims"));
@@ -2805,13 +2690,7 @@ mod tests {
                 args: vec!["install".into(), "git".into()],
             }
         );
-        assert_eq!(
-            install_plan("git", &empty_path).expect("git fallback"),
-            InstallSpec {
-                program: PathBuf::from("/usr/bin/xcode-select"),
-                args: vec!["--install".into()],
-            }
-        );
+        assert_eq!(install_plan("git", &empty_path), platform::git_fallback());
         assert_eq!(
             install_plan("claude", &tools_path).expect("claude with npm"),
             InstallSpec {
@@ -2885,7 +2764,10 @@ mod tests {
             install_plan("codex", &brew_only_path).expect("codex brew fallback"),
             InstallSpec {
                 program: brew_only,
-                args: vec!["install".into(), "--cask".into(), "codex".into()],
+                args: platform::CODEX_BREW_ARGS
+                    .iter()
+                    .map(|&arg| arg.to_owned())
+                    .collect(),
             }
         );
     }
@@ -3234,15 +3116,15 @@ mod tests {
         let dir = TempDir::new("pty");
         let pid_file = dir.path.join("grandchild.pid");
         let script = format!("sleep 30 & echo $! > '{}' ; wait", pid_file.display());
-        let mut child = Command::new("/usr/bin/script")
-            .args(["-q", "/dev/null", "/bin/sh", "-c", &script])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .expect("spawn script");
+        let mut child =
+            platform::pty_command(Path::new("/bin/sh"), &["-c".to_owned(), script], None)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .process_group(0)
+                .kill_on_drop(true)
+                .spawn()
+                .expect("spawn script");
         let root_pid = i32::try_from(child.id().expect("pid")).expect("i32 pid");
 
         let mut grandchild_pid = 0i32;
@@ -3269,19 +3151,5 @@ mod tests {
             !pid_alive(grandchild_pid),
             "grandchild process {grandchild_pid} leaked after script termination"
         );
-    }
-
-    #[test]
-    fn keychain_accessibility_uses_after_first_unlock_this_device_only() {
-        let (key, value) = keychain_accessible_pair();
-        assert_eq!(
-            key.to_string(),
-            unsafe { CFString::wrap_under_get_rule(kSecAttrAccessible) }.to_string()
-        );
-        let expected = unsafe {
-            CFString::wrap_under_get_rule(kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
-        }
-        .into_CFType();
-        assert_eq!(value, expected);
     }
 }

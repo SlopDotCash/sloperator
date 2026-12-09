@@ -50,18 +50,20 @@ no server of Sloperator's own.
 
 ## How it is built, in one paragraph
 
-A Tauri 2 app for macOS 14.0 or later (universal Apple silicon and Intel).
+A Tauri 2 app for macOS 14.0 or later (universal Apple silicon and Intel) and
+for x86-64 Linux (AppImage, .deb and .rpm, on WebKitGTK 4.1).
 The engine (VibeLang on Effect) runs inside the app's webview together with the
 React UI; there is no Electron and no Node process. The Rust side is a thin
 host exposing 17 scoped IPC commands across its boundaries: running allowlisted
 CLIs (`claude`, `codex`, `grok`, `agy`, `gh`, `git`, `boat`) with a given
-environment, PTY support and streamed output; running hardcoded macOS install
+environment, PTY support and streamed output; running hardcoded install
 recipes for those same 7 CLIs on demand (`host_install`); making allowlisted
 HTTPS requests (including `app.slop.cash`'s GitHub OAuth callback Worker)
 without the browser's CORS rules; symlink-safe file I/O under the app's support
-directory; macOS Keychain storage; opening browser URLs; native notifications;
-and updating the menu-bar tray. The window hides to the menu bar instead of
-closing and background throttling is off, so the loops keep running. The same
+directory; system keychain storage (the Keychain on macOS, the Secret Service on
+Linux); opening browser URLs; native notifications; and updating the menu-bar
+tray (a StatusNotifier/AppIndicator tray icon on Linux). The window hides to the
+menu bar instead of closing and background throttling is off, so the loops keep running. The same
 engine runs in a browser on a simulated host, with fake vendor CLIs, GitHub,
 boat and slop.cash at the process and HTTP boundary: that build is the
 prototype, the test double, and what app.slop.cash serves.
@@ -668,7 +670,7 @@ to download the Mac app.
 
 ## Out of scope for the product
 
-Windows and Linux; mobile; teams and shared accounts; a hosted Sloperator
+Windows; mobile; teams and shared accounts; a hosted Sloperator
 service; providers beyond the four; code hosts beyond GitHub; container
 providers beyond boat.dev; anything that moves money.
 

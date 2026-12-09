@@ -127,3 +127,33 @@ jobs:
       - run: cargo fmt --manifest-path desktop/Cargo.toml --check
       - run: cargo clippy --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path desktop/Cargo.toml
+
+  desktop-linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf file
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy && rustup default stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/target
+          key: desktop-check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: desktop-check-${{ runner.os }}-${{ runner.arch }}-
+      - run: mkdir -p apps/app/dist
+      - run: cargo fmt --manifest-path desktop/Cargo.toml --check
+      - run: cargo clippy --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --manifest-path desktop/Cargo.toml
+      - run: pnpm install --frozen-lockfile
+      - env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: pnpm desktop:build:linux
+      - run: ls -la desktop/target/release/bundle/appimage desktop/target/release/bundle/deb desktop/target/release/bundle/rpm

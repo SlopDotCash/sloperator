@@ -7,8 +7,8 @@ this is the record of one. Which of a provider's accounts new work uses, and
 what happens when that one runs out, is the [roster](./roster.md).
 
 The sign-in itself is the provider's own, and its tokens stay in the provider's
-own store (macOS Keychain for Claude, Codex and Antigravity, and mode-0600 files inside the
-account's mode-0700 directory for Grok Build): the record holds when
+own store (on macOS, the Keychain for Claude, Codex and Antigravity; mode-0600 files
+inside the account's mode-0700 directory for Grok Build): the record holds when
 the sign-in lapses, never the token. On Linux, Claude keeps its file in the
 account's directory, Codex uses the Secret Service when one runs and that file
 otherwise, and an added Antigravity account keeps its file there too, because
