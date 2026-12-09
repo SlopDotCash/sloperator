@@ -78,6 +78,7 @@ export interface Merge {
   readonly why: string
   readonly conflict: boolean
   readonly pendingChecks: boolean
+  readonly raced: boolean
 }
 
 export interface BranchRun {
@@ -154,7 +155,8 @@ effect function validRepo(repo: string) {
   return repo
 }
 
-const mergeConflictPattern = /not mergeable|merge conflict|out of date|base branch was modified/i
+const mergeConflictPattern = /not mergeable|merge conflict|out of date/i
+const baseMovedPattern = /base branch was modified/i
 
 export function guards(path: string): boolean {
   const parts = path.toLowerCase().split("/")
@@ -433,9 +435,13 @@ effect function cachedMergeMethod(handle: string, repo: string) {
   return method
 }
 
-export effect function mergePinned(handle: string, repo: string, number: number, sha: string) {
+export effect function mergePinned(handle: string, repo: string, number: number, sha: string, base: string) {
   const method = try cachedMergeMethod(handle, repo)
-  return github(handle, "PUT", `/repos/${repo}/pulls/${number}/merge`, { sha, merge_method: method }) |> Effect.map(%, (): Merge => ({ merged: true, why: "", conflict: false, pendingChecks: false })) catch effect (error) => match (error) {
+  return try repoLock(`merge:${repo.toLowerCase()}:${base}`, mergeOnce(handle, repo, number, sha, method))
+}
+
+effect function mergeOnce(handle: string, repo: string, number: number, sha: string, method: MergeMethod) {
+  return github(handle, "PUT", `/repos/${repo}/pulls/${number}/merge`, { sha, merge_method: method }) |> Effect.map(%, (): Merge => ({ merged: true, why: "", conflict: false, pendingChecks: false, raced: false })) catch effect (error) => match (error) {
     when GitHubRefused: do {
       const permanent403 = error.status === 403 && !isRateLimitRefusal(error.status, error.body)
       if (!permanent403 && error.status !== 405 && error.status !== 409 && error.status !== 422) throw error
@@ -445,8 +451,9 @@ export effect function mergePinned(handle: string, repo: string, number: number,
         try sync(() => { mergeMethodCache.get(host)?.delete(`${handle}:${repo.toLowerCase()}`) })
       }
       const pendingChecks = error.status === 405 && pendingCheckPattern.test(why)
-      const conflict = !pendingChecks && (error.status === 405 || error.status === 409) && mergeConflictPattern.test(why)
-      const answer: Merge = { merged: false, why, conflict, pendingChecks }
+      const raced = error.status === 405 && baseMovedPattern.test(why)
+      const conflict = !pendingChecks && !raced && (error.status === 405 || error.status === 409) && mergeConflictPattern.test(why)
+      const answer: Merge = { merged: false, why, conflict, pendingChecks, raced }
       answer
     };
     default: throw error;

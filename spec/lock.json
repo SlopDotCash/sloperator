@@ -596,6 +596,11 @@
         "644b9e68cc26",
         "6d4a6d3e3148"
       ],
+      "Story: Review, fix, finish and merge / A commit too new to have checks yet is still waiting for them": [
+        "e01e9a464195",
+        "deb54c1c9a67",
+        "6d4a6d3e3148"
+      ],
       "Story: Review, fix, finish and merge / An approved pull request whose CI fails is fixed like any other": [
         "719e4de7689b",
         "e1d3b4d8dda0",
@@ -619,6 +624,11 @@
       "Story: Review, fix, finish and merge / A merge paused by expected status checks returns to waiting for CI": [
         "5b7a663cf916",
         "a2595303ac83",
+        "6d4a6d3e3148"
+      ],
+      "Story: Review, fix, finish and merge / A merge that loses a race for its base branch is asked for again": [
+        "a744c03564d7",
+        "0180ff23ccf7",
         "6d4a6d3e3148"
       ],
       "Story: Review, fix, finish and merge / A merge conflict on an approved pull request is resolved as a fix": [

@@ -2443,7 +2443,7 @@ it.effect('Exact GitHub 403 refusal surfaces without retry loops, rate-limit 403
     const p32State = try pull(32)
     const rateLimitedResult = effect {
       sim.repos.limited = true
-      try Repo.mergePinned("ada-lovelace", id, 31, "abc")
+      try Repo.mergePinned("ada-lovelace", id, 31, "abc", "main")
       return "ok"
     } catch effect (error) => {
       sim.repos.limited = false
@@ -2988,12 +2988,14 @@ it.effect('A Maintainer pass automatically heals pre-existing stale OAuth 403 PR
   }
 })
 
-it.effect('Approved PRs hitting merge conflicts (405/409 or mergeable_state dirty) automatically transition to Fixing, resolve conflicts, push, re-review, and merge while non-conflict refusals go to NeedsPerson and unpushable fork conflicts wait for author (spec/app/maintainer/pr.md, "A merge conflict on an approved pull request is resolved as a fix"; spec/app/maintainer/pr.md, "A merge GitHub refuses goes to the person")', () => effect {
+it.effect(`Approved PRs hitting merge conflicts (405/409 or mergeable_state dirty) automatically transition to Fixing, resolve conflicts, push, re-review, and merge while non-conflict refusals go to NeedsPerson, unpushable fork conflicts wait for author, and a merge that lost a race for its base is asked for again untouched, an outsider's too (spec/app/maintainer/pr.md, "A merge conflict on an approved pull request is resolved as a fix"; spec/app/maintainer/pr.md, "A merge GitHub refuses goes to the person"; spec/app/maintainer/pr.md, "A merge that loses a race for its base branch is asked for again")`, () => effect {
   const { sim, layer } = following([
     { number: 101, title: "Conflict on merge PUT 405", mergeStatus: 405, refusal: "Pull Request is not mergeable", rounds: ["approve", "approve"] },
     { number: 102, title: "Conflict reported by pullState dirty", mergeable: false, mergeableState: "dirty", rounds: ["approve", "approve"] },
     { number: 103, title: "Non-conflict branch protection 405", mergeStatus: 405, refusal: "Required status check is expected.", rounds: ["approve"] },
     { number: 104, title: "Unpushable fork conflict", author: "charles-b", association: "CONTRIBUTOR", headRepo: "charles-b/engine", branch: "fork-conflict", canModify: false, mergeable: false, mergeableState: "dirty", mergeStatus: 405, refusal: "Pull Request is not mergeable", rounds: ["approve"] },
+    { number: 105, title: "Merged while another merge landed", baseRaces: 2, rounds: ["approve"] },
+    { number: 106, title: "Outsider merged while another merge landed", author: "dora-k", association: "NONE", baseRaces: 1, rounds: ["approve"] },
   ])
   provide layer {
     try begun()
@@ -3001,28 +3003,46 @@ it.effect('Approved PRs hitting merge conflicts (405/409 or mergeable_state dirt
     try Maintainer.setRunsOutsideCode(id, true)
     try Maintainer.tick()
     const logs = (try listed()).logs[id] ?? []
-    const states = [try pull(101), try pull(102), try pull(103), try pull(104)]
+    const states = [try pull(101), try pull(102), try pull(103), try pull(104), try pull(105), try pull(106)]
+    const fates = [fate(sim, 101), fate(sim, 102), fate(sim, 103), fate(sim, 104), fate(sim, 105), fate(sim, 106)]
+    const shown = (try listed()).projects.find((held) => held.id === id)?.doing
+    try later("31 seconds")
+    try later("31 seconds")
+    const raced = [try pull(105), try pull(106), fate(sim, 105), fate(sim, 106)]
+    const racedLogs = ((try listed()).logs[id] ?? []).map((line) => line.text)
     try Effect.try(() => assert.deepStrictEqual(
       [
         ...states,
-        fate(sim, 101),
-        fate(sim, 102),
-        fate(sim, 103),
-        fate(sim, 104),
+        ...fates,
         logs.some((line) => line.text.includes("#101: has merge conflicts with main; resolving conflicts automatically")),
         logs.some((line) => line.text.includes("#102: has merge conflicts with main; resolving conflicts automatically")),
+        shown,
+        ...raced,
+        racedLogs.some((text) => /#10[56]: has merge conflicts/.test(text)),
+        racedLogs.filter((text) => text.startsWith("#105: main moved while GitHub was merging")).length,
       ],
       [
         "Merged Pending head 1 approved 1 attempts 1 NoReason",
         "Merged Pending head 1 approved 1 attempts 1 NoReason",
         "NeedsPerson Pending head 0 approved 0 attempts 0 MergeRefused",
         "WaitingForAuthor Pending head 0 approved 0 attempts 0 NoReason",
+        "Approved Pending head 0 approved 0 attempts 0 NoReason",
+        "Approved Pending head 0 approved 0 attempts 0 NoReason",
         "merged after 2 reviews and 2 pushes",
         "merged after 2 reviews and 2 pushes",
         "open after 1 reviews and 1 pushes",
         "open after 1 reviews and 1 pushes",
+        "open after 1 reviews and 1 pushes",
+        "open after 1 reviews and 1 pushes",
         true,
         true,
+        "#105 waits to merge",
+        "Merged Passing head 0 approved 0 attempts 0 NoReason",
+        "Merged Pending head 0 approved 0 attempts 0 NoReason",
+        "merged after 1 reviews and 1 pushes",
+        "merged after 1 reviews and 1 pushes",
+        false,
+        2,
       ],
     ))
   }
@@ -3676,13 +3696,15 @@ it.effect('Cancelled or superseded workflow runs do not block merge or falsely m
   }
 })
 
-it.effect('A 405 expected required status check on NoChecks triggers deferMerge and merges once CI turns green (spec/app/maintainer/pr.md, "Sloperator merges only what it approved, never on failing CI, and waits for CI unless told not to"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge")', () => effect {
+it.effect('A commit with no checks yet is not merged within its first minute, then a 405 expected required status check on NoChecks triggers deferMerge and merges once CI turns green (spec/app/maintainer/pr.md, "Sloperator merges only what it approved, never on failing CI, and waits for CI unless told not to"; spec/app/maintainer/pr.md, "A commit too new to have checks yet is still waiting for them"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge")', () => effect {
   const { sim, repo, layer } = following([
     { number: 731, title: "Defer merge until required checks appear", mergeStatus: 405, refusal: 'Required status check "ci/test" is expected.', rounds: ["approve"] },
   ], (found) => { found.ciSeconds = -1 })
   provide layer {
     try begun()
     try Maintainer.tick()
+    const early = [try pull(731), ((try listed()).logs[id] ?? []).some((line) => line.text.includes("#731: asking GitHub to merge"))]
+    try later("61 seconds")
     const deferred = try pull(731)
     const deferLogged = ((try listed()).logs[id] ?? []).some((line) => line.text.includes("#731: waiting for required status checks"))
     try sync(() => {
@@ -3696,8 +3718,9 @@ it.effect('A 405 expected required status check on NoChecks triggers deferMerge 
     try later("35 seconds")
     const merged = [try pull(731), fate(sim, 731)]
     try Effect.try(() => assert.deepStrictEqual(
-      [deferred, deferLogged, merged],
+      [early, deferred, deferLogged, merged],
       [
+        ["Approved Pending head 0 approved 0 attempts 0 NoReason", false],
         "Approved Pending head 0 approved 0 attempts 0 NoReason",
         true,
         ["Merged Passing head 0 approved 0 attempts 0 NoReason", "merged after 1 reviews and 1 pushes"],

@@ -48,6 +48,7 @@ export interface SimPull {
   closeReason?: string;
   staleBase?: boolean;
   mergeBaseConflict?: boolean;
+  baseRaces?: number;
   state: "open" | "merged" | "closed";
 }
 
@@ -344,6 +345,10 @@ function merge(state: SimRepos, repo: SimRepo, pull: SimPull, now: number, sent:
   if (!method) return answered({ message: refusedMethods[asked === "squash" || asked === "rebase" ? asked : "merge"] }, 405);
   if (sha !== latest(pull.pushes, now)?.sha) return answered({ message: "Head branch was modified. Review and try the merge again." }, 409);
   if (pull.refusal !== "") return answered({ message: pull.refusal }, pull.mergeStatus ?? 405);
+  if ((pull.baseRaces ?? 0) > 0) {
+    pull.baseRaces = (pull.baseRaces ?? 0) - 1;
+    return answered({ message: "Base branch was modified. Review and try the merge again." }, 405);
+  }
   pull.state = "merged";
   const landed = mint(state);
   (repo.branches[pull.base] ??= []).push({ sha: landed, at: now, fate: "pass" });
@@ -855,7 +860,7 @@ export function maintainerAgent(state: SimRepos): Reply {
       if (/resolve all merge conflicts/i.test(prompt)) {
         pull.mergeable = true;
         pull.mergeableState = "clean";
-        if (/not mergeable|merge conflict|out of date|base branch was modified/i.test(pull.refusal)) {
+        if (/not mergeable|merge conflict|out of date/i.test(pull.refusal)) {
           pull.refusal = "";
           pull.mergeStatus = undefined;
         }

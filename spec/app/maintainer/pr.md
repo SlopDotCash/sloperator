@@ -258,6 +258,24 @@ pure def canReportCi(p: Pr, ci: Ci): bool = open(p) and ci != p.ci
 pure def reportCi(p: Pr, ci: Ci): Pr = { ...p, ci: ci }
 ```
 
+### A commit too new to have checks yet is still waiting for them
+
+GitHub starts the checks of a pushed commit a few seconds after the push, and
+until then reports none. For its first minute after Sloperator first sees a
+commit, "no checks" on it is read as checks still pending, so neither a merge
+nor a review takes a commit's checks to be absent before they could start.
+A commit with no checks after that minute has none.
+
+```quint
+pure val checksStartWithin = 60
+pure val sinceSeenValues = Set(0, 30, 59, 60, 300)
+pure def readCi(reported: Ci, sinceSeen: int): Ci =
+  if (reported == NoChecks and sinceSeen < checksStartWithin) Pending else reported
+pure def lawNoChecksOnANewCommitIsStillPending(reported: Ci, sinceSeen: int): bool =
+  (reported == NoChecks and sinceSeen < checksStartWithin implies readCi(reported, sinceSeen) == Pending) and
+  ((reported != NoChecks or sinceSeen >= checksStartWithin) implies readCi(reported, sinceSeen) == reported)
+```
+
 ### An approved pull request whose CI fails is fixed like any other
 
 Under `FixAndMerge` when Sloperator may run the fix and has tries left, it
@@ -342,6 +360,27 @@ pure def stepDeferringMergeWaitsForCi(before: Pr, via: str, after: Pr): bool =
 pure val eval_witness_canDeferMerge =
   (("see", false, false), "beginReview", ("judge", Approve, true, M::GuardedInsiders, M::FixAndMerge),
    ("merge", true, M::GuardedInsiders), "deferMerge")
+```
+
+### A merge that loses a race for its base branch is asked for again
+
+When another merge or push lands on the base branch while GitHub is merging,
+GitHub refuses with "Base branch was modified". Nothing conflicts and the pull
+request did not change, so it keeps its approval, its checks and its tries,
+and Sloperator asks for the merge again on its next pass. Sloperator merges
+into one base branch one pull request at a time, so its own parallel work
+does not race itself.
+
+```quint
+pure def canRetryMerge(p: Pr): bool = p.stage == Merging
+pure def retryMerge(p: Pr): Pr = { ...p, stage: Approved }
+pure def stepALostMergeRaceKeepsTheApproval(before: Pr, via: str, after: Pr): bool =
+  via == "retryMerge" implies
+    (after.stage == Approved and after.approvedHead == before.approvedHead and after.head == before.head and
+     after.ci == before.ci and after.attempts == before.attempts)
+pure val eval_witness_canRetryMerge =
+  (("see", false, false), "beginReview", ("judge", Approve, true, M::GuardedInsiders, M::FixAndMerge),
+   ("reportCi", Passing), ("merge", true, M::GuardedInsiders), "retryMerge")
 ```
 
 ### A merge conflict on an approved pull request is resolved as a fix
