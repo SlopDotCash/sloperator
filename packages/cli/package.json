@@ -15,7 +15,6 @@
     "@types/node": "catalog:",
     "playwright": "catalog:",
     "typescript": "catalog:",
-    "uqr": "catalog:",
     "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.4.2/vibestack-0.4.2.tgz",
     "vite": "catalog:",
     "vitest": "catalog:"

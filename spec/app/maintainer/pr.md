@@ -183,7 +183,7 @@ pure def worked(commits: int, p: Pr): Pr =
   val counted = { ...p, attempts: p.attempts + 1, head: p.head + commits, ci: if (commits > 0) Pending else p.ci }
   if (commits == 0 and counted.attempts >= maxAttempts) handOver(OutOfAttempts, counted) else { ...counted, stage: Found }
 pure def canPushFix(p: Pr): bool = p.stage == Fixing
-pure def pushFix(p: Pr): Pr = worked(1, p)
+pure def pushFix(p: Pr): Pr = worked(1, { ...p, guarded: false })
 pure def canGiveUpFix(p: Pr): bool = p.stage == Fixing
 pure def giveUpFix(p: Pr): Pr = worked(0, p)
 ```
@@ -192,8 +192,9 @@ pure def giveUpFix(p: Pr): Pr = worked(0, p)
 
 Sloperator's own fix can touch the files it and CI take their orders from,
 most often a workflow it edited to make CI pass. That fix is pushed like any
-other and reviewed again, and the pull request is guarded from then on, so
-approval and merge follow the project's guarded-file policy.
+other and reviewed again, and the pull request is guarded whenever its current
+diff touches guarded files, or cleared when a fix removes every guarded-file
+edit, so approval and merge follow the project's guarded-file policy.
 
 ```quint
 pure def canPushGuardedFix(p: Pr): bool = p.stage == Fixing
@@ -217,6 +218,22 @@ the pull request waits for the person and says that it could not be pushed.
 pure def canRefusePush(p: Pr): bool = p.stage == Fixing
 pure def refusePush(p: Pr): Pr = handOver(CannotPush, p)
 pure def sometimesAFixCouldNotBePushed(p: Pr): bool = p.stage == NeedsPerson and p.why == CannotPush
+```
+
+### A fix Sloperator cannot run or push waits for the author without spending an attempt
+
+When maintainer edits are disabled on a fork pull request or the project's
+guarded-file policy stops Sloperator from modifying the pull request while a
+fix is queued, Sloperator posts guidance for the author and waits for new
+commits without spending an attempt.
+
+```quint
+pure def canDeferToAuthor(p: Pr): bool = p.stage == Fixing
+pure def deferToAuthor(p: Pr): Pr = { ...p, stage: WaitingForAuthor, why: NoReason }
+pure def stepDeferringToAuthorCountsNoAttempt(before: Pr, via: str, after: Pr): bool =
+  via == "deferToAuthor" implies (after.stage == WaitingForAuthor and after.attempts == before.attempts and after.head == before.head)
+pure val eval_witness_canDeferToAuthor =
+  (("see", false, false), "beginReview", ("judge", AskForFix, true, M::GuardedInsiders, M::FixAndMerge), "deferToAuthor")
 ```
 
 ### An outsider's fix whose box cannot be had waits for the person
@@ -308,6 +325,23 @@ it. Sloperator does not try to bypass branch protection or permissions.
 ```quint
 pure def canRefuseMerge(p: Pr): bool = p.stage == Merging
 pure def refuseMerge(p: Pr): Pr = handOver(MergeRefused, p)
+```
+
+### A merge paused by expected status checks returns to waiting for CI
+
+Right after a push, GitHub can report no checks yet while branch protection
+expects required status checks to start. When GitHub refuses a merge because
+required status checks are still expected or pending, Sloperator returns the
+pull request to `Approved` with `Pending` CI and tries again once checks finish.
+
+```quint
+pure def canDeferMerge(p: Pr): bool = p.stage == Merging
+pure def deferMerge(p: Pr): Pr = { ...p, stage: Approved, ci: Pending }
+pure def stepDeferringMergeWaitsForCi(before: Pr, via: str, after: Pr): bool =
+  via == "deferMerge" implies (after.stage == Approved and after.ci == Pending and after.head == before.head)
+pure val eval_witness_canDeferMerge =
+  (("see", false, false), "beginReview", ("judge", Approve, true, M::GuardedInsiders, M::FixAndMerge),
+   ("merge", true, M::GuardedInsiders), "deferMerge")
 ```
 
 ### A merge conflict on an approved pull request is resolved as a fix

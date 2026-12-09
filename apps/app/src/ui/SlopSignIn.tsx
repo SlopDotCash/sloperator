@@ -7,7 +7,7 @@ import * as Traces from "../traces.vibe";
 import { Dot, Failed, Out } from "./bits.tsx";
 import { useAct, useDirectory, useSloperator } from "./here.ts";
 
-const clock = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+const countdown = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
 export function SlopSignIn({ waitingCount = 0 }: { waitingCount?: number }) {
   const { world } = useSloperator();
@@ -28,7 +28,7 @@ export function SlopSignIn({ waitingCount = 0 }: { waitingCount?: number }) {
           aria-label="Time left on slop.cash"
           className="rounded-md border border-border-strong bg-surface-well px-2 py-0.5 font-mono text-xs font-medium text-foreground tabular-nums"
         >
-          {clock(state.until - at)}
+          {countdown(state.until - at)}
         </span>
       )}
       {asking && <Spinner size="sm" label="Waiting for approval on slop.cash" />}

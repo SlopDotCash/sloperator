@@ -12,6 +12,7 @@ export interface Waits {
   readonly lines: readonly string[];
   readonly ends?: { readonly after: number; readonly ran: Ran };
   readonly said?: (text: string, heard: (line: string) => void) => Ran | undefined;
+  readonly finished?: () => void;
   readonly stopped?: () => void;
 }
 

@@ -83,6 +83,7 @@ const logOf = (projectId: string) => `contributor/${projectId}`
 const boxOf = (projectId: string) => `contributor/${projectId}`
 const slopIdOf = (projectId: string) => projectId.split(":")[0] ?? projectId
 const shaKey = (itemId: string) => `contributor/${itemId}/sha`
+const nodeKey = (itemId: string) => `contributor/${itemId}/node`
 const feesKey = (projectId: string) => `contributor/${projectId}/fees`
 const feeLabel = "slopbot:fee-needed"
 const unplaced: Place = { boxed: false }
@@ -187,6 +188,13 @@ effect function keepSha(itemId: string, sha: string) {
   })
 }
 
+effect function keepNode(itemId: string, node: string) {
+  try edit((directory) => {
+    const { [nodeKey(itemId)]: _gone, ...kept } = directory.kept
+    return { ...directory, kept: node === "" ? kept : { ...kept, [nodeKey(itemId)]: node } }
+  })
+}
+
 effect function say(projectId: string, text: string, tone: LogLine["tone"] = "Plain") {
   const now = (try listed()).funded.find((each) => each.id === projectId)?.doing
   if (now === text) return
@@ -214,18 +222,19 @@ effect function able() {
     if (!(try usable(entry))) throw new OutOfUsage({ account: entry.id })
     return
   }
-  let picked: AccountEntry | undefined = undefined
+  let first: AccountEntry | undefined = undefined
   for (const provider of Accounts.providers) {
+    for (const account of directory.accounts.filter((held) => held.provider === provider)) {
+      try ignore(Accounts.settled(account))
+    }
     const roster = try Accounts.rosterOf(provider)
     const entry = directory.accounts.find((held) => held.id === roster.active)
-    if (entry && !roster.activeSpent) {
-      picked = entry
-      break
-    }
-    picked = picked ?? entry
+    if (!entry) continue
+    if (!roster.activeSpent && (try usable(entry))) return
+    first = first ?? entry
   }
-  if (!picked) throw new NoAccount()
-  if (!(try usable(picked))) throw new OutOfUsage({ account: picked.id })
+  if (!first) throw new NoAccount()
+  throw new OutOfUsage({ account: first.id })
 }
 
 effect function ready() {
@@ -376,17 +385,36 @@ function reviewAsk(project: FundedEntry, entry: ItemEntry, handle: string, sha: 
 }
 
 effect function refresh() {
+  const world = try World
   const at = try seconds()
   const rawFound = try Slop.fundedProjects()
+  const existing = (try listed()).funded
   const counts = new Map<string, number>()
   for (const project of rawFound) counts.set(project.id, (counts.get(project.id) ?? 0) + 1)
-  const found = rawFound.map((project) => ({ ...project, entryId: (counts.get(project.id) ?? 0) > 1 ? `${project.id}:${project.repository}` : project.id }))
-  const queue = try queueNow()
-  for (const gone of (try listed()).funded.filter((held) => !found.some((each) => each.entryId === held.id))) {
+  const assigned = new Set<string>()
+  const found = rawFound.map((project) => {
+    const prior = existing.find((held) => slopIdOf(held.id) === project.id && held.repo === project.repository)
+    const preferred = prior !== undefined && !assigned.has(prior.id)
+      ? prior.id
+      : (counts.get(project.id) ?? 0) > 1 || assigned.has(project.id)
+        ? `${project.id}:${project.repository}`
+        : project.id
+    assigned.add(preferred)
+    return { ...project, entryId: preferred }
+  })
+  for (const gone of existing.filter((held) => !found.some((each) => each.entryId === held.id))) {
+    const queue = try queueNow()
     try sendQueue({ type: queue.current === gone.id ? "delistCurrent" : gone.standing === "Dry" ? "delistDry" : "delistWaiting" })
+    for (const item of gone.items) try promise(() => world.forget(`item/${item.id}`))
+    try promise(() => world.forget(`item/${gone.id}/`))
     try note(overall, `${gone.repo} is no longer funded on slop.cash: dropped`, "Bad")
     try note(logOf(gone.id), "No longer funded on slop.cash: dropped", "Bad")
-    try edit((directory) => ({ ...directory, funded: directory.funded.filter((each) => each.id !== gone.id) }))
+    const dropKeys = new Set([feesKey(gone.id), ...gone.items.flatMap((item) => [shaKey(item.id), nodeKey(item.id)])])
+    try edit((directory) => ({
+      ...directory,
+      funded: directory.funded.filter((each) => each.id !== gone.id),
+      kept: Object.fromEntries(Object.entries(directory.kept).filter(([key]) => !dropKeys.has(key))),
+    }))
   }
   for (const project of found) {
     const held = (try listed()).funded.find((each) => each.id === project.entryId)
@@ -443,6 +471,9 @@ effect function canConfineSelected() {
   }
   for (const provider of Accounts.providers) {
     if (!confines[provider]) continue
+    for (const account of directory.accounts.filter((held) => held.provider === provider)) {
+      try ignore(Accounts.settled(account))
+    }
     const roster = try Accounts.rosterOf(provider)
     const entry = directory.accounts.find((held) => held.id === roster.active)
     if (entry && !roster.activeSpent) return true
@@ -512,10 +543,15 @@ effect function inventory(project: FundedEntry, handle: string) {
   const base = project.base === "" ? try defaultBranch(handle, project.repo) : project.base
   if (base !== project.base) try amend(project.id, { base })
   const candidates = surveyed({ ...project, base }, handle) catch effect (error) => {
+    if (error instanceof GitHubRefused && (error.status === 401 || isRateLimitRefusal(error.status, error.body) || error.status >= 500)) throw error
+    if (holdOf(error) !== "NotHeld") throw error
     if (error._tag !== "GitFailed" && error._tag !== "GitHubRefused" && error._tag !== "Unreadable" && error._tag !== "AgentFailed" && error._tag !== "Held") throw error
     try note(logOf(project.id), `No inventory: ${causeOf(error)}`, "Bad")
-    const none: Candidate[] = []
-    return none
+    if (error instanceof GitHubRefused && (error.status === 404 || error.status === 410 || error.status === 403)) {
+      const none: Candidate[] = []
+      return none
+    }
+    throw error
   }
   let found = 0
   for (const { entry, taken: has } of candidates) {
@@ -609,18 +645,18 @@ effect function prepared(project: FundedEntry, entry: ItemEntry, handle: string,
   }
   if (!(try boxable())) throw new Aside({ why: "someone else's code runs only in a container: sign in to boat.dev and turn on Run in a container" })
   const sha = try Repo.checkOutPull(handle, dir, entry.number)
-  const diff = try Repo.diffOf(handle, project.repo, entry.number, diffLimit)
-  if (diff === "") {
-    try Repo.checkOutBranch(handle, dir, project.base)
-    try note(logOf(project.id), `${named(entry)} is too large for GitHub to show as one change`, "Bad")
-    const none: Prepared = { sha, ask: "", readOnly: true, place: unplaced }
-    return none
-  }
-  const place = try placed(project, handle, dir, true)
-  try Repo.checkOutBranch(handle, dir, project.base)
-  if (!place.boxed) throw new Aside({ why: "someone else's code runs only in a container" })
-  const review: Prepared = { sha, ask: reviewAsk(project, entry, handle, sha, diff, place), readOnly: true, place }
-  return review
+  return try ensuring(effect {
+    const diff = try Repo.diffOf(handle, project.repo, entry.number, diffLimit)
+    if (diff === "") {
+      try note(logOf(project.id), `${named(entry)} is too large for GitHub to show as one change`, "Bad")
+      const none: Prepared = { sha, ask: "", readOnly: true, place: unplaced }
+      return none
+    }
+    const place = try placed(project, handle, dir, true)
+    if (!place.boxed) throw new Aside({ why: "someone else's code runs only in a container" })
+    const review: Prepared = { sha, ask: reviewAsk(project, entry, handle, sha, diff, place), readOnly: true, place }
+    return review
+  }, ignore(Repo.checkOutBranch(handle, dir, project.base)))
 }
 
 effect function ran(project: FundedEntry, entry: ItemEntry, handle: string, dir: string, ready: Prepared) {
@@ -725,10 +761,12 @@ effect function work(project: FundedEntry, entry: ItemEntry, handle: string) {
     return undefined
   }
   if (opened === undefined) return
-  try sendItem(entry.id, { type: "submit" })
   try amendItem(project.id, entry.id, { result: opened.url })
+  if (opened.node !== "") try keepNode(entry.id, opened.node)
+  try sendItem(entry.id, { type: "submit" })
   try keepSha(entry.id, "")
   if (trace !== "" && makesCode(entry.kind)) try ignore(Traces.link(trace, opened.url, opened.node))
+  try keepNode(entry.id, "")
   try sendItem(entry.id, { type: "complete" })
   try say(project.id, `Done ${named(entry)}: ${opened.url}`, "Good")
 }
@@ -809,10 +847,23 @@ effect function stepped(handle: string) {
 }
 
 export effect function recoverSubmitted() {
-  for (const project of (try listed()).funded) {
+  const directory = try listed()
+  const handle = activeHandle() catch () => ""
+  for (const project of directory.funded) {
     for (const entry of project.items) {
       if ((try itemNow(entry.id)).stage !== "Submitted") continue
-      if (entry.trace !== "" && entry.result !== "" && makesCode(entry.kind)) try ignore(Traces.link(entry.trace, entry.result))
+      let url = entry.result
+      let node = directory.kept[nodeKey(entry.id)] ?? ""
+      if (makesCode(entry.kind) && handle !== "" && (url === "" || node === "")) {
+        const found = ownPull(handle, project.repo, branchOf(project, entry)) catch (): Opened => ({ url: "", node: "" })
+        if (url === "" && found.url !== "") {
+          url = found.url
+          try amendItem(project.id, entry.id, { result: url })
+        }
+        if (node === "" && found.node !== "") node = found.node
+      }
+      if (entry.trace !== "" && url !== "" && makesCode(entry.kind)) try ignore(Traces.link(entry.trace, url, node))
+      try keepNode(entry.id, "")
       try ignore(sendItem(entry.id, { type: "complete" }))
     }
   }
@@ -827,13 +878,21 @@ export effect function tick() {
   try beatQueue(at)
   const gate = ready() |> Effect.map(%, (handle) => ({ handle, held: "", kind: "NotHeld" as QueueHold })) catch (error) => ({ handle: "", held: causeOf(error), kind: holdOf(error) })
   if (gate.held !== "") return try holding(gate.held, gate.kind)
+  const currentHold = (try queueNow()).hold
+  if (currentHold === "NoAccount" || currentHold === "OutOfUsage" || currentHold === "NoGitHub") {
+    try sync(() => {
+      flight.delay = 0
+      flight.retryAt = 0
+    })
+  }
   if (at < flight.retryAt) return
   if (canRelease(try queueNow())) try ignore(sendQueue({ type: "release" }))
   const pulse = fork pulsing()
   const outcome = try ensuring(stepped(gate.handle), Fiber.interrupt(pulse))
+  const endedAt = try seconds()
   try sync(() => {
     flight.delay = outcome.held === "" ? 0 : Math.min(longestDelay, flight.delay === 0 ? firstDelay : flight.delay * 2)
-    flight.retryAt = outcome.held === "" ? 0 : at + flight.delay
+    flight.retryAt = outcome.held === "" ? 0 : endedAt + flight.delay
   })
   try holding(outcome.held, outcome.kind)
 }

@@ -69,6 +69,7 @@ const identity = "https://identity.slop.cash"
 const audience = "private-trace-api"
 const bearerName = "slop/bearer"
 const approvalSeconds = 300
+const revisionTtlSeconds = 600
 const json = { "content-type": "application/json", accept: "application/json", "user-agent": "sloperator" }
 const dollarAssets = ["USDC", "USDG", "USDT", "DAI", "USD", "PYUSD", "USDS"]
 const contextLabels: ReadonlyArray<readonly [string, string]> = [
@@ -94,14 +95,23 @@ function addDigits(one: string, other: string) {
   return out === "" ? "0" : out
 }
 
-interface Here { signing: Fiber.Fiber<unknown, unknown> | undefined }
+interface CachedRevision {
+  readonly revision: string
+  readonly at: number
+}
+
+interface Here {
+  signing: Fiber.Fiber<unknown, unknown> | undefined
+  readonly revisions: Map<string, CachedRevision>
+  readonly manifestUrls: Map<string, string>
+}
 
 const memory = new WeakMap<WorldShape, Here>()
 
 effect function here() {
   const world = try World
   return try sync(() => {
-    const found: Here = memory.get(world) ?? { signing: undefined }
+    const found: Here = memory.get(world) ?? { signing: undefined, revisions: new Map(), manifestUrls: new Map() }
     memory.set(world, found)
     return found
   })
@@ -253,6 +263,12 @@ effect function fundedBy(row: Cleared, listed: ReadonlyArray<Listed>, vaults: Re
   if (!detail.skillsPublished || detail.project.status !== "active") return []
   const manifestUrl = Effect.try(() => new URL("skill-manifest.json", row.project_url.endsWith("/") ? row.project_url : `${row.project_url}/`).toString()) catch () => `${slopSite}/projects/${found.id}/skill-manifest.json`
   const manifest = read(manifestUrl, Schema.decodeUnknownOption(Manifest)) catch (): Manifest => ({ revision: "" })
+  const memo = try here()
+  const now = try seconds()
+  try sync(() => {
+    memo.manifestUrls.set(found.id, manifestUrl)
+    if (manifest.revision !== "") memo.revisions.set(found.id, { revision: manifest.revision, at: now })
+  })
   const project: Funded = {
     id: found.id,
     repository: row.repository,
@@ -276,7 +292,13 @@ export effect function fundedProjects() {
 }
 
 export effect function policyRevision(projectId: string) {
-  const manifest = try read(`${slopSite}/projects/${projectId}/skill-manifest.json`, Schema.decodeUnknownOption(Manifest))
+  const memo = try here()
+  const now = try seconds()
+  const cached = memo.revisions.get(projectId)
+  if (cached !== undefined && cached.revision !== "" && now - cached.at < revisionTtlSeconds) return cached.revision
+  const url = memo.manifestUrls.get(projectId) ?? `${slopSite}/projects/${projectId}/skill-manifest.json`
+  const manifest = try read(url, Schema.decodeUnknownOption(Manifest))
+  if (manifest.revision !== "") try sync(() => { memo.revisions.set(projectId, { revision: manifest.revision, at: now }) })
   return manifest.revision
 }
 

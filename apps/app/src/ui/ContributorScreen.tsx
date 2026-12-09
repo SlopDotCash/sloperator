@@ -1,9 +1,11 @@
 // spec/app/contributor/index.md, "Story: Contribute where it pays most"; spec/app/contributor/item.md, "Story: Do everything there is to do"; spec/app/traces/index.md, "Story: Store my traces in slop.cash"
 import { Alert, Button, Checkbox, Dialog, DialogContent, DialogTitle, EmptyState, Input, Label, Select, Textarea, cn } from "@repo/ui";
-import { Effect, Stream } from "effect";
-import { useCallback, useRef, useState, useSyncExternalStore } from "react";
+import { Effect, Exit, Stream } from "effect";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 import { useMachine as useBoat } from "../../gen/app__boat.react.ts";
 import { useMachine as useQueue } from "../../gen/app__contributor.react.ts";
+import type { Queue } from "../../gen/app__contributor.ts";
 import { useMachine as useItem } from "../../gen/app__contributor__item.react.ts";
 import { type Item, type Stage, droppedAsRefused, maxAttempts } from "../../gen/app__contributor__item.ts";
 import { Machine as TraceMachine } from "../../gen/app__traces.effect.vibe";
@@ -13,7 +15,7 @@ import * as Contributor from "../contributor.vibe";
 import * as Traces from "../traces.vibe";
 import type { FundedEntry, ItemEntry, TraceEntry } from "../world.ts";
 import { Dot, Failed, Out, Row, Screen, type Tone } from "./bits.tsx";
-import { type Acting, clock, contributorShown, money, providerNames, useAct, useDirectory, useSloperator } from "./here.ts";
+import { type Acting, badgeTone, clock, contributorShown, createIncrementalStore, money, providerNames, useAct, useDirectory, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
 import { SlopSignIn } from "./SlopSignIn.tsx";
 
@@ -32,15 +34,6 @@ const staged: Record<Stage, { tone: Tone; label: string }> = {
   Submitted: { tone: "Warn", label: "Submitted" },
   Done: { tone: "Ok", label: "Done" },
   Dropped: { tone: "Bad", label: "Dropped: no proof" },
-};
-
-const badgeTone: Record<Tone, string> = {
-  Ok: "border-ok/35 bg-ok/10 text-ok",
-  Warn: "border-warn/35 bg-warn/10 text-warn",
-  Bad: "border-destructive/35 bg-destructive/10 text-destructive",
-  Live: "border-info/35 bg-info/10 text-info",
-  Info: "border-info/35 bg-info/10 text-info",
-  Idle: "border-border-strong bg-surface-raised text-muted-foreground",
 };
 
 type TraceStanding = "Recording" | "Sending" | "Stored" | "StoredOnly" | "Refused" | "Withheld" | "Waiting" | "Here";
@@ -77,40 +70,33 @@ const traceRef = (entry: TraceEntry): string => (entry.pull > 0 ? `${entry.proje
 
 function useWaitingTraces(traces: readonly TraceEntry[]): number {
   const { world } = useSloperator();
+  const [store] = useState(() => createIncrementalStore<string, boolean>());
+  useSyncExternalStore(store.subscribeLifecycle, store.lifecycleSnapshot, store.lifecycleSnapshot);
   const idsKey = traces.filter((entry) => entry.kind === "Contributor").map((entry) => entry.id).join("\0");
-  const countRef = useRef(0);
-  const subscribe = useCallback((notify: () => void) => {
+  const subscribe = useCallback((notify: () => void) => store.subscribe(notify, () => {
     const ids = idsKey === "" ? [] : idsKey.split("\0");
-    if (ids.length === 0) {
-      countRef.current = 0;
-      return () => undefined;
-    }
-    const waiting = new Map<string, boolean>();
-    const fibers = ids.map((id) =>
-      world.trace(id).runFork(
+    store.sync(
+      "traces",
+      ids.map((id) => ({ id, key: id })),
+      (id) => {
+        const runtime = world.trace(id);
+        if (runtime.cachedContext === undefined) return undefined;
+        const now = runtime.runSyncExit(Effect.flatMap(TraceMachine, (machine) => machine.get()));
+        return Exit.isSuccess(now) ? waitsForSignIn(now.value) : undefined;
+      },
+      (id, onValue) => world.trace(id).runFork(
         Effect.gen(function* () {
           const machine = yield* TraceMachine;
-          yield* Stream.runForEach(machine.changes, (state) =>
-            Effect.sync(() => {
-              const next = waitsForSignIn(state);
-              if (waiting.get(id) === next) return;
-              waiting.set(id, next);
-              let total = 0;
-              for (const value of waiting.values()) if (value) total += 1;
-              if (countRef.current === total) return;
-              countRef.current = total;
-              notify();
-            }),
-          );
+          yield* Stream.runForEach(machine.changes, (state) => Effect.sync(() => { onValue(waitsForSignIn(state)); }));
         }),
       ),
     );
-    return () => {
-      for (const fiber of fibers) fiber.interruptUnsafe();
-    };
-  }, [world, idsKey]);
-  const getSnapshot = useCallback(() => (idsKey === "" ? 0 : countRef.current), [idsKey]);
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  }), [store, world, idsKey]);
+  const getSnapshot = useCallback(() => store.snapshot("traces"), [store]);
+  const waiting = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  let total = 0;
+  for (const isWaiting of waiting.values()) if (isWaiting) total += 1;
+  return total;
 }
 
 const shownOf = (item: Item): { tone: Tone; label: string } => (droppedAsRefused(item) ? { tone: "Bad", label: "Dropped: GitHub refused it" } : item.stage === "Working" && item.refusals > 0 ? { tone: "Warn", label: "Submission refused: trying again" } : staged[item.stage]);
@@ -123,13 +109,25 @@ function ItemRow({ entry, fees }: { entry: ItemEntry; fees: readonly string[] })
   const { tone, label } = shownOf(state);
   const out = state.stage === "Skipped" || state.stage === "Dropped";
   const fee = pullOf(entry) > 0 && fees.includes(String(pullOf(entry)));
+  const href = entry.result || entry.url;
+  const itemContent = (
+    <>
+      {entry.number > 0 ? <span className="mr-1.5 font-mono text-xs text-muted-foreground tabular-nums">#{entry.number}</span> : null}
+      {entry.title}
+    </>
+  );
   return (
     <li className="flex items-center gap-3 px-4 py-2.5 text-sm transition-colors duration-fast ease-standard hover:bg-surface-raised/40">
       <Dot tone={tone} label={label} />
-      <Out className={cn("min-w-0 flex-1 truncate no-underline hover:underline", out && "text-muted-foreground line-through")} href={entry.result || entry.url}>
-        {entry.number > 0 ? <span className="mr-1.5 font-mono text-xs text-muted-foreground tabular-nums">#{entry.number}</span> : null}
-        {entry.title}
-      </Out>
+      {href !== "" ? (
+        <Out className={cn("min-w-0 flex-1 truncate no-underline hover:underline", out && "text-muted-foreground line-through")} href={href}>
+          {itemContent}
+        </Out>
+      ) : (
+        <span className={cn("min-w-0 flex-1 truncate font-medium", out ? "text-muted-foreground line-through" : "text-foreground")}>
+          {itemContent}
+        </span>
+      )}
       {state.attempts > 0 && state.stage !== "Done" && <span aria-label="Attempts used" className="font-mono text-xs text-muted-foreground tabular-nums">{state.attempts}/{maxAttempts}</span>}
       {fee && <span title="Pay it on slop.cash yourself if you want this pull request counted. Sloperator never pays." className="inline-flex shrink-0 items-center rounded-sm border border-warn/35 bg-warn/10 px-2 py-0.5 text-xs font-bold text-warn">fee asked</span>}
       {entry.result !== "" && <Out className="shrink-0 font-mono text-xs font-medium text-primary" href={entry.result}>{entry.kind === "Review" ? "review" : "pull request"}</Out>}
@@ -153,8 +151,17 @@ function Inventory({ project }: { project: FundedEntry }) {
           </div>
         );
       })}
-      <LogView name={`contributor/${project.id}`} label={`Log of ${project.repo}`} className="h-56 bg-surface-well" />
+      <LogView name={`contributor/${project.id}`} label={`Log of ${project.repo}`} className="h-56" />
     </section>
+  );
+}
+
+function TraceAge({ recordedAt }: { recordedAt: number }) {
+  const at = useDirectory((directory) => directory.at);
+  return (
+    <time className="w-14 shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums" dateTime={new Date(recordedAt * 1000).toISOString()}>
+      {traceAge(at - recordedAt)}
+    </time>
   );
 }
 
@@ -168,16 +175,28 @@ interface TraceRowProps {
 function TraceRow({ entry, opening, onOpen, onAskRemove }: TraceRowProps) {
   const { world } = useSloperator();
   const { state, can } = useTrace(world.trace(entry.id));
-  const at = useDirectory((directory) => directory.at);
   const { act, busy, failed, why } = useAct();
+  const [expanded, setExpanded] = useState(false);
   if (!state) return null;
   const now = traceStanding(state, entry);
   const ref = traceRef(entry);
   const disabled = busy || opening;
-  const subtitle = (now === "Refused" || now === "Withheld") && entry.why !== "" ? `${traceShown[now].label} · ${entry.why}` : traceShown[now].label;
+  const hasReason = (now === "Refused" || now === "Withheld") && entry.why !== "";
+  const subtitle = hasReason ? `${traceShown[now].label} · ${entry.why}` : traceShown[now].label;
   return (
     <li className="flex flex-col gap-2 px-4 py-3 transition-colors duration-fast ease-standard hover:bg-surface-raised/40">
       <div className="flex min-h-8 items-center gap-3">
+        {hasReason ? (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={expanded ? `Collapse reason for ${ref}` : `Expand reason for ${ref}`}
+            onClick={() => setExpanded((openNow) => !openNow)}
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-fast ease-standard outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {expanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+          </button>
+        ) : null}
         <Dot tone={traceShown[now].tone} label={traceShown[now].label} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <div className="flex items-center gap-2">
@@ -187,10 +206,10 @@ function TraceRow({ entry, opening, onOpen, onAskRemove }: TraceRowProps) {
             </span>
             <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[traceShown[now].tone])}>{traceShown[now].chip}</span>
           </div>
-          <span className={now === "Refused" ? "truncate text-xs font-medium text-destructive" : "truncate text-xs text-muted-foreground"}>{subtitle}</span>
+          <span title={subtitle} className={now === "Refused" ? "truncate text-xs font-medium text-destructive" : "truncate text-xs text-muted-foreground"}>{subtitle}</span>
         </div>
         <span className="w-16 shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums">{now === "StoredOnly" ? "–" : traceSize(entry.bytes)}</span>
-        <time className="w-14 shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums" dateTime={new Date(entry.at * 1000).toISOString()}>{traceAge(at - entry.at)}</time>
+        <TraceAge recordedAt={entry.at} />
         <div className="flex shrink-0 items-center gap-1.5">
           {onThisMac(state) && <Button variant="ghost" size="sm" disabled={disabled} aria-label={`Open the trace of ${ref}`} onClick={() => onOpen(entry)}>Open</Button>}
           {entry.kind === "Contributor" && (state.linked || state.stage === "Recording") && can({ type: "withhold" }) && <Button variant="outline" size="sm" disabled={disabled} aria-label={`Withhold the trace of ${ref}`} onClick={() => void act(Traces.withhold(entry.id))}>Withhold</Button>}
@@ -198,6 +217,11 @@ function TraceRow({ entry, opening, onOpen, onAskRemove }: TraceRowProps) {
           {can({ type: "discard" }) && <Button variant="ghost" size="sm" disabled={disabled} aria-label={`Remove the trace of ${ref} from this Mac`} onClick={() => onAskRemove(entry, state.stage === "Stored")}>Remove from this Mac</Button>}
         </div>
       </div>
+      {expanded && hasReason && (
+        <p className={cn("ml-8 rounded-md border border-border bg-surface-well px-3 py-2 font-mono text-xs wrap-break-word whitespace-pre-wrap", now === "Refused" ? "text-destructive" : "text-muted-foreground")}>
+          {entry.why}
+        </p>
+      )}
       <Failed tag={failed} why={why} />
     </li>
   );
@@ -231,7 +255,8 @@ function RecentTraces({ traces, waitingCount }: { traces: readonly TraceEntry[];
           onClick={() => setToggled(!open)}
           className="inline-flex items-center gap-2 rounded-sm font-display text-xs font-semibold tracking-widest text-muted-foreground uppercase outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <span>{open ? "▾" : "▸"} Recent traces</span>
+          {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+          <span>Recent traces</span>
           <span className="font-mono tabular-nums">{traces.length}</span>
           {waitingCount > 0 && (
             <span className={cn("inline-flex items-center rounded-sm border px-1.5 py-0.5 text-xs font-bold tracking-normal normal-case", badgeTone.Warn)}>
@@ -338,6 +363,35 @@ function SettingsForm({ acting, queueTraces, waitingCount }: { acting: Acting; q
   );
 }
 
+function ContributorHeaderBeat({ state, held, fallbackAt }: { state: Queue; held: string; fallbackAt: number }) {
+  const now = useDirectory((directory) => directory.at);
+  const lastStep = state.beat > 0 ? state.beat : fallbackAt;
+  if (lastStep <= 0) return null;
+  const running = contributorShown(state, held, now, fallbackAt);
+  return (
+    <span className="inline-flex items-center gap-2 rounded-sm border border-border bg-card px-2.5 py-1 font-mono text-xs text-muted-foreground tabular-nums">
+      <Dot tone={running.tone} label={running.said} />
+      <time aria-label="Last step">{clock(lastStep)}</time>
+    </span>
+  );
+}
+
+function ContributorStatusBanner({ state, held, fallbackAt, next, hasFunded }: { state: Queue; held: string; fallbackAt: number; next: number; hasFunded: boolean }) {
+  const now = useDirectory((directory) => directory.at);
+  if (!state.on) return null;
+  const running = contributorShown(state, held, now, fallbackAt);
+  if (running.tone === "Warn") return <Alert variant="warn">{running.said}</Alert>;
+  if (running.tone === "Bad") return <Alert variant="destructive">{running.said}</Alert>;
+  if (state.current === "" && state.open === 0 && hasFunded) {
+    return (
+      <p role="status" className="rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
+        Nothing left to do in any funded project{next > 0 ? <> · next look <time className="font-mono text-foreground tabular-nums">{clock(next)}</time></> : null}
+      </p>
+    );
+  }
+  return null;
+}
+
 export function ContributorScreen() {
   const { world } = useSloperator();
   const { state, can } = useQueue(world.queue);
@@ -345,14 +399,11 @@ export function ContributorScreen() {
   const traces = useDirectory((directory) => directory.traces);
   const { held, at, next, model, prompt } = useDirectory((directory) => directory.contributor);
   const overallLines = useDirectory((directory) => directory.logs.contributor);
-  const now = useDirectory((directory) => directory.at);
   const waitingCount = useWaitingTraces(traces);
   const acting = useAct();
   const [picked, setPicked] = useState("");
   if (!state) return null;
   const { act, busy, failed, why } = acting;
-  const running = contributorShown(state, held, now, at);
-  const lastStep = state.beat > 0 ? state.beat : at;
   const ordered = [...funded].sort((one, other) => other.pool - one.pool || one.id.localeCompare(other.id));
   const shown = ordered.find((project) => project.id === picked) ?? ordered.find((project) => project.id === state.current);
   const standing = (project: FundedEntry): { tone: Tone; label: string } =>
@@ -363,15 +414,11 @@ export function ContributorScreen() {
     <Screen
       title="Contributor"
       actions={<>
-        {lastStep > 0 && <span className="inline-flex items-center gap-2 rounded-sm border border-border bg-card px-2.5 py-1 font-mono text-xs text-muted-foreground tabular-nums"><Dot tone={running.tone} label={running.said} /><time aria-label="Last step">{clock(lastStep)}</time></span>}
+        <ContributorHeaderBeat state={state} held={held} fallbackAt={at} />
         {can({ type: "setOn", on: !state.on }) && <Button variant={state.on ? "outline" : "primary"} disabled={busy} onClick={() => void act(Contributor.setOn(!state.on))}>{state.on ? "Turn off" : "Turn on"}</Button>}
       </>}
     >
-      {state.on && running.tone === "Warn" && <Alert variant="destructive">{running.said}</Alert>}
-      {state.on && running.tone === "Bad" && <Alert variant="destructive">{running.said}</Alert>}
-      {state.on && running.tone !== "Warn" && running.tone !== "Bad" && state.current === "" && state.open === 0 && funded.length > 0 && (
-        <p role="status" className="rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">Nothing left to do in any funded project{next > 0 ? <> · next look <time className="font-mono text-foreground tabular-nums">{clock(next)}</time></> : null}</p>
-      )}
+      <ContributorStatusBanner state={state} held={held} fallbackAt={at} next={next} hasFunded={funded.length > 0} />
       <SettingsForm key={`${model}\0${prompt}`} acting={acting} queueTraces={state.traces} waitingCount={waitingCount} />
       <Failed tag={failed} why={why} />
       {ordered.length === 0 ? <EmptyState title="No funded project listed yet" /> : (
@@ -400,7 +447,7 @@ export function ContributorScreen() {
       )}
       {shown && <Inventory project={shown} />}
       <RecentTraces traces={traces} waitingCount={waitingCount} />
-      {overallLines && overallLines.length > 0 && <LogView name="contributor" label="Contributor log" className="h-44 bg-surface-well" />}
+      {overallLines && overallLines.length > 0 && <LogView name="contributor" label="Contributor log" className="h-44" />}
     </Screen>
   );
 }

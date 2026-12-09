@@ -1,6 +1,6 @@
 // spec/app/accounts/index.md, "Story: See what is left on each account"; spec/app/accounts/index.md, "Story: Stay signed in"; spec/app/accounts/roster.md, "Story: Switch the active account"; spec/app/accounts/roster.md, "Story: Keep working when an account runs out"; spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "Story: Switch the active GitHub account"; spec/app/boat/index.md, "Story: Connect boat.dev"; spec/app/boat/index.md, "Story: Give each job a machine that fits it"; spec/app/boat/box.md, "Story: Run a job off my Mac"
 import { Alert, Button, Checkbox, Dialog, DialogContent, DialogTitle, Input, Label, Spinner, cn } from "@repo/ui";
-import { Box, GitBranch, KeyRound } from "lucide-react";
+import { Box, ChevronDown, ChevronRight, GitBranch, KeyRound, Terminal } from "lucide-react";
 import { useState } from "react";
 import { useMachine as useAccount } from "../../gen/app__accounts.react.ts";
 import { type Account, full, hasSession, room } from "../../gen/app__accounts.ts";
@@ -17,20 +17,11 @@ import { type Cli, type InstallResult, githubClis, opened } from "../engine.vibe
 import * as GitHub from "../github.vibe";
 import type { AccountEntry, BoxEntry, Provider } from "../world.ts";
 import { Dot, Failed, Meter, Out, Row, Screen, type Tone } from "./bits.tsx";
-import { type Acting, type CliTools, type LocalAccounts, dollars, lasting, longNamed, providerNames, resetting, useAct, useCliTools, useDirectory, useLocalAccounts, useLocalGitHub, useSloperator } from "./here.ts";
+import { type Acting, type CliTools, type LocalAccounts, type VendorSignIn, badgeTone, dayOf, dollars, lasting, longNamed, providerNames, resetting, useAct, useCliTools, useDirectory, useLocalAccounts, useLocalGitHub, useSloperator, useVendorSignIn } from "./here.ts";
+import { LogView } from "./LogView.tsx";
 
-const dayOf = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 const sizes: readonly Size[] = ["Small", "Standard", "Large", "XLarge"];
 const hourly = (size: Size) => `$${(milliDollarsPerHourOf(size) / 1000).toFixed(3)}/h`;
-
-const badgeTone: Record<Tone, string> = {
-  Ok: "border-ok/35 bg-ok/10 text-ok",
-  Warn: "border-warn/35 bg-warn/10 text-warn",
-  Bad: "border-destructive/35 bg-destructive/10 text-destructive",
-  Live: "border-info/35 bg-info/10 text-info",
-  Info: "border-info/35 bg-info/10 text-info",
-  Idle: "border-border-strong bg-surface-raised text-muted-foreground",
-};
 
 const boxPhases: Record<Phase, { tone: Tone; label: string }> = {
   NoBox: { tone: "Idle", label: "Stopped" },
@@ -52,6 +43,16 @@ function nextReset(state: Account, at: number): string {
   if (state.long >= full && state.longReset > at) resets.push(state.longReset);
   if (resets.length === 0) return "";
   return resetting(full, Math.max(...resets), at);
+}
+
+function ActiveResetCountdown({ used, reset }: { used: number; reset: number }) {
+  const at = useDirectory((directory) => directory.at);
+  return <>{resetting(used, reset, at)}</>;
+}
+
+function ResetCountdown({ used, reset }: { used: number; reset: number }) {
+  if (used <= 0 || reset <= 0) return null;
+  return <ActiveResetCountdown used={used} reset={reset} />;
 }
 
 function CliStrip({
@@ -158,6 +159,7 @@ function GitHubSection({
   if (!state) return null;
 
   const availableGh = localGh.handles.filter((handle) => !accounts.some((entry) => entry.handle === handle));
+  const canStartSignIn = !acting.busy && !signing.busy && !state.signingIn && can({ type: "startSignIn" });
 
   const startOAuth = async () => {
     signing.clear();
@@ -189,7 +191,7 @@ function GitHubSection({
               key={handle}
               variant="outline"
               size="sm"
-              disabled={signing.busy || acting.busy || !can({ type: "startSignIn" })}
+              disabled={!canStartSignIn}
               onClick={() => void importFromGh(handle)}
             >
               Use {handle} from gh
@@ -202,7 +204,7 @@ function GitHubSection({
           )}
           <Button
             size="sm"
-            disabled={signing.busy || state.signingIn || !can({ type: "startSignIn" })}
+            disabled={!canStartSignIn}
             onClick={() => void startOAuth()}
           >
             Sign in with GitHub
@@ -253,6 +255,7 @@ function GitHubSection({
             const isActive = handle === state.active;
             const tone: Tone = lapsed ? "Bad" : isActive ? "Ok" : "Idle";
             const label = lapsed ? "Sign-in lapsed" : isActive ? "Active" : "Ready";
+            const ghAvailable = localGh.handles.includes(handle);
             return (
               <Row key={handle} className="px-4 py-3">
                 <Dot tone={tone} label={label} />
@@ -265,18 +268,37 @@ function GitHubSection({
                   {name !== "" && name !== handle && <span className="truncate text-xs text-muted-foreground">{name}</span>}
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  {via === "OAuth" && localGh.handles.includes(handle) && (
+                  {via === "OAuth" && ghAvailable && (
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={acting.busy || signing.busy || !can({ type: "startSignIn" })}
+                      disabled={!canStartSignIn}
                       onClick={() => void importFromGh(handle)}
                     >
                       Use gh CLI
                     </Button>
                   )}
-                  {lapsed && (
-                    <Button size="sm" disabled={acting.busy || signing.busy} onClick={() => void startOAuth()}>Sign in again</Button>
+                  {lapsed && via === "Cli" && (
+                    <>
+                      <Button
+                        size="sm"
+                        disabled={!canStartSignIn}
+                        onClick={() => void importFromGh(handle)}
+                      >
+                        {ghAvailable ? "Sign in again (gh)" : "Retry gh CLI"}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={!canStartSignIn}
+                        onClick={() => void startOAuth()}
+                      >
+                        Use OAuth
+                      </Button>
+                    </>
+                  )}
+                  {lapsed && via === "OAuth" && (
+                    <Button size="sm" disabled={!canStartSignIn} onClick={() => void startOAuth()}>Sign in again</Button>
                   )}
                   {can({ type: "choose", handle }) && (
                     <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(GitHub.choose(handle))}>Make active</Button>
@@ -294,16 +316,16 @@ function GitHubSection({
 
 interface ProviderShared {
   provider: Provider;
-  at: number;
   acting: Acting;
   signingIn: boolean;
   onAgain: (entry: AccountEntry) => void;
   onRemove: (entry: AccountEntry) => void;
 }
 
-function Waiting({ id, at }: { id: string; at: number }) {
+function Waiting({ id }: { id: string }) {
   const { world } = useSloperator();
   const { state } = useAccount(world.account(id));
+  const at = useDirectory((directory) => directory.at);
   return state ? <span className="font-mono text-xs text-muted-foreground tabular-nums">{state.login === "Lapsed" ? "sign in again" : nextReset(state, at)}</span> : null;
 }
 
@@ -315,7 +337,7 @@ function Offer({ entry, provider, acting }: ProviderShared & { entry: AccountEnt
   return <Button size="sm" disabled={acting.busy} onClick={() => void acting.act(Accounts.choose(entry.id))}>Use {entry.label}</Button>;
 }
 
-function AccountRow({ entry, provider, at, acting, signingIn, onAgain, onRemove }: ProviderShared & { entry: AccountEntry }) {
+function AccountRow({ entry, provider, acting, signingIn, onAgain, onRemove }: ProviderShared & { entry: AccountEntry }) {
   const { world } = useSloperator();
   const { state } = useAccount(world.account(entry.id));
   const roster = useRoster(world.roster(provider));
@@ -335,8 +357,8 @@ function AccountRow({ entry, provider, at, acting, signingIn, onAgain, onRemove 
         {meta !== "" && <span className="truncate font-mono text-xs text-muted-foreground tabular-nums">{meta}</span>}
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-1.5 pt-0.5 font-mono tabular-nums">
-        {showSession && <Meter label="5-hour" used={state.session}>{resetting(state.session, state.sessionReset, at)}</Meter>}
-        <Meter label={longNamed(state.long < 0 ? Accounts.vendors[provider].longDays : state.longDays)} used={state.long}>{resetting(state.long, state.longReset, at)}</Meter>
+        {showSession && <Meter label="5-hour" used={state.session}><ResetCountdown used={state.session} reset={state.sessionReset} /></Meter>}
+        <Meter label={longNamed(state.long < 0 ? Accounts.vendors[provider].longDays : state.longDays)} used={state.long}><ResetCountdown used={state.long} reset={state.longReset} /></Meter>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         {state.login === "Lapsed" && <Button size="sm" disabled={acting.busy || signingIn} onClick={() => onAgain(entry)}>Sign in again</Button>}
@@ -380,14 +402,14 @@ function SignInInline({ provider, label, onCancel }: { provider: Provider; label
 function ProviderCard({
   provider,
   entries,
-  at,
   tools,
   localAccounts,
   acting,
-  signing,
+  vendorSignIn,
+  signingBusy,
   signingProvider,
-  signingMode,
-  signingAgain,
+  signingBrowserHere,
+  signingAgainLabel,
   onStartSignIn,
   onUseLocal,
   onCancelSignIn,
@@ -395,14 +417,14 @@ function ProviderCard({
 }: {
   provider: Provider;
   entries: readonly AccountEntry[];
-  at: number;
   tools: CliTools;
   localAccounts: LocalAccounts;
   acting: Acting;
-  signing: Acting;
+  vendorSignIn: VendorSignIn;
+  signingBusy: boolean;
   signingProvider: Provider | undefined;
-  signingMode: "browser" | "local" | undefined;
-  signingAgain: AccountEntry | undefined;
+  signingBrowserHere: boolean;
+  signingAgainLabel: string | undefined;
   onStartSignIn: (provider: Provider, entry: AccountEntry | undefined) => Promise<void>;
   onUseLocal: (provider: Provider) => Promise<void>;
   onCancelSignIn: () => void;
@@ -415,7 +437,6 @@ function ProviderCard({
 
   const program = Accounts.vendors[provider].program;
   const cliEntry = tools.state[program];
-  const isSigningHere = signing.busy && signingProvider === provider && signingMode === "browser";
   const auto = `auto-${provider}`;
   const ran = entries.find((entry) => entry.id === state.active);
   const another = readyOthers(state) > 0;
@@ -444,9 +465,8 @@ function ProviderCard({
 
   const shared: ProviderShared = {
     provider,
-    at,
     acting,
-    signingIn: signing.busy,
+    signingIn: signingBusy,
     onAgain: (entry) => void beginAgain(entry),
     onRemove,
   };
@@ -469,7 +489,7 @@ function ProviderCard({
           {detectedLocal && (
             <Button
               size="sm"
-              disabled={signing.busy || acting.busy || cliEntry.phase === "installing"}
+              disabled={signingBusy || acting.busy || cliEntry.phase === "installing"}
               onClick={() => void onUseLocal(provider)}
             >
               Use local account ({detectedLocal.label})
@@ -478,7 +498,7 @@ function ProviderCard({
           <Button
             variant="outline"
             size="sm"
-            disabled={signing.busy || cliEntry.phase === "installing"}
+            disabled={signingBusy || cliEntry.phase === "installing"}
             onClick={() => void beginAdd()}
           >
             Add {providerNames[provider]} account
@@ -496,22 +516,22 @@ function ProviderCard({
         }}
       />
 
-      {isSigningHere && (
-        <SignInInline provider={provider} label={signingAgain?.label} onCancel={onCancelSignIn} />
+      {signingBrowserHere && (
+        <SignInInline provider={provider} label={signingAgainLabel} onCancel={onCancelSignIn} />
       )}
 
-      {!signing.busy && signingProvider === provider && signing.failed !== "" && (
-        <Failed tag={signing.failed} why={signing.why} />
+      {!signingBusy && signingProvider === provider && vendorSignIn.failed !== "" && (
+        <Failed tag={vendorSignIn.failed} why={vendorSignIn.why} />
       )}
 
       {state.asking && ran && (
         <Alert variant={another ? "warn" : "destructive"} className="flex flex-wrap items-center gap-3">
           <span className="font-semibold">{ran.label} ran out.</span>
           <span>{another ? "Another account is ready" : "Nothing left"}</span>
-          <Waiting id={ran.id} at={at} />
+          <Waiting id={ran.id} />
           <span className="ml-auto flex flex-wrap gap-2">
             {entries.map((entry) => <Offer key={entry.id} entry={entry} {...shared} />)}
-            <Button variant="outline" size="sm" disabled={acting.busy || signing.busy} onClick={() => void beginAdd()}>Add account</Button>
+            <Button variant="outline" size="sm" disabled={acting.busy || signingBusy} onClick={() => void beginAdd()}>Add account</Button>
             {can({ type: "dismiss" }) && <Button variant="ghost" size="sm" disabled={acting.busy} onClick={() => void acting.act(Accounts.dismiss(provider))}>Wait</Button>}
           </span>
         </Alert>
@@ -681,51 +701,74 @@ function BoatSection({ tools }: { tools: CliTools }) {
   );
 }
 
+function AccountsActivityLog() {
+  const logCount = useDirectory((directory) => directory.logs.accounts?.length ?? 0);
+  const [open, setOpen] = useState(false);
+  if (logCount === 0) return null;
+  return (
+    <section aria-label="Account activity log" className="flex flex-col rounded-lg border border-border bg-card">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((shownNow) => !shownNow)}
+        className="flex items-center justify-between gap-3 rounded-lg px-4 py-2.5 text-left transition-colors duration-fast ease-standard outline-none hover:bg-surface-raised/40 focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <span className="inline-flex items-center gap-2 text-xs font-semibold tracking-widest text-muted-foreground uppercase">
+          {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+          <Terminal size={14} aria-hidden="true" />
+          <span>Activity log</span>
+        </span>
+        <span className="rounded-sm bg-surface-raised px-1.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">{logCount}</span>
+      </button>
+      {open && (
+        <div className="border-t border-border p-3">
+          <LogView name="accounts" label="Accounts activity log" className="h-48" />
+        </div>
+      )}
+    </section>
+  );
+}
+
+function providerFromSigningId(signingId: string, accounts: readonly AccountEntry[]): Provider | undefined {
+  if (signingId === "") return undefined;
+  const known = accounts.find((entry) => entry.id === signingId);
+  if (known) return known.provider;
+  const lower = signingId.toLowerCase();
+  return Accounts.providers.find((provider) => lower.startsWith(`${provider.toLowerCase()}-`));
+}
+
 export function AccountsScreen() {
   const accounts = useDirectory((directory) => directory.accounts);
-  const at = useDirectory((directory) => directory.at);
+  const signingId = useDirectory((directory) => directory.signing);
+  const vendorPairing = useDirectory((directory) => directory.pairing.vendor);
   const tools = useCliTools();
   const localAccounts = useLocalAccounts();
   const acting = useAct();
-  const signing = useAct();
-  const [signingProvider, setSigningProvider] = useState<Provider | undefined>(undefined);
-  const [signingMode, setSigningMode] = useState<"browser" | "local" | undefined>(undefined);
-  const [signingAgain, setSigningAgain] = useState<AccountEntry | undefined>(undefined);
+  const vendorSignIn = useVendorSignIn();
   const [removingAccount, setRemovingAccount] = useState<AccountEntry | undefined>(undefined);
   const [removingGitHub, setRemovingGitHub] = useState<string | undefined>(undefined);
 
+  const directorySigningProvider = providerFromSigningId(signingId, accounts);
+  const directoryHasPairing = signingId !== "" || vendorPairing.url !== "" || vendorPairing.code !== "";
+  const signingBusy = vendorSignIn.busy || directoryHasPairing;
+  const activeProvider = vendorSignIn.busy
+    ? vendorSignIn.provider
+    : directorySigningProvider ?? vendorSignIn.provider;
+  const signingAgainLabel = vendorSignIn.againLabel ?? (signingId !== "" ? accounts.find((entry) => entry.id === signingId)?.label : undefined);
+
   const startProviderSignIn = async (provider: Provider, entry: AccountEntry | undefined) => {
-    signing.clear();
-    setSigningProvider(provider);
-    setSigningMode("browser");
-    setSigningAgain(entry);
-    const done = entry ? await signing.act(Accounts.signInAgain(entry.id)) : await signing.act(Accounts.add(provider));
-    if (done !== undefined) {
-      setSigningProvider(undefined);
-      setSigningMode(undefined);
-      setSigningAgain(undefined);
-    }
+    vendorSignIn.clear();
+    await vendorSignIn.startBrowser(provider, entry);
   };
 
   const takeLocalProviderAccount = async (provider: Provider) => {
-    signing.clear();
-    setSigningProvider(provider);
-    setSigningMode("local");
-    setSigningAgain(undefined);
-    const done = await signing.act(Accounts.takeLocal(provider));
-    if (done !== undefined) {
-      setSigningProvider(undefined);
-      setSigningMode(undefined);
-      void localAccounts.refresh();
-    }
+    vendorSignIn.clear();
+    const ok = await vendorSignIn.takeLocal(provider);
+    if (ok) void localAccounts.refresh();
   };
 
   const cancelProviderSignIn = () => {
-    signing.cancel();
-    signing.clear();
-    setSigningProvider(undefined);
-    setSigningMode(undefined);
-    setSigningAgain(undefined);
+    vendorSignIn.cancel();
   };
 
   const confirmRemoveAccount = async (entry: AccountEntry) => {
@@ -762,30 +805,36 @@ export function AccountsScreen() {
           </div>
         </header>
         <div className="flex flex-col gap-3">
-          {Accounts.providers.map((provider) => (
-            <ProviderCard
-              key={provider}
-              provider={provider}
-              entries={accounts.filter((entry) => entry.provider === provider)}
-              at={at}
-              tools={tools}
-              localAccounts={localAccounts}
-              acting={acting}
-              signing={signing}
-              signingProvider={signingProvider}
-              signingMode={signingMode}
-              signingAgain={signingAgain}
-              onStartSignIn={startProviderSignIn}
-              onUseLocal={takeLocalProviderAccount}
-              onCancelSignIn={cancelProviderSignIn}
-              onRemove={setRemovingAccount}
-            />
-          ))}
+          {Accounts.providers.map((provider) => {
+            const signingBrowserHere = activeProvider === provider
+              && ((vendorSignIn.busy && vendorSignIn.mode === "browser") || directoryHasPairing);
+            return (
+              <ProviderCard
+                key={provider}
+                provider={provider}
+                entries={accounts.filter((entry) => entry.provider === provider)}
+                tools={tools}
+                localAccounts={localAccounts}
+                acting={acting}
+                vendorSignIn={vendorSignIn}
+                signingBusy={signingBusy}
+                signingProvider={activeProvider}
+                signingBrowserHere={signingBrowserHere}
+                signingAgainLabel={signingAgainLabel}
+                onStartSignIn={startProviderSignIn}
+                onUseLocal={takeLocalProviderAccount}
+                onCancelSignIn={cancelProviderSignIn}
+                onRemove={setRemovingAccount}
+              />
+            );
+          })}
         </div>
         <Failed tag={acting.failed} why={acting.why} />
       </section>
 
       <BoatSection tools={tools} />
+
+      <AccountsActivityLog />
 
       <Dialog open={removingAccount !== undefined} onOpenChange={(open) => { if (!open) setRemovingAccount(undefined); }}>
         <DialogContent>

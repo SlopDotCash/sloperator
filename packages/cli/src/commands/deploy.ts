@@ -10,6 +10,7 @@ interface DeployFlags {
   readonly stage: string | undefined;
   readonly "dry-run": boolean;
   readonly verify: boolean;
+  readonly "verify-only": boolean;
   readonly destroy: boolean;
   readonly url: string | undefined;
 }
@@ -111,7 +112,7 @@ async function runAlchemy(
   bin: ResolvedBin,
   args: readonly string[],
   cwd: string,
-  options: { readonly capture: boolean; readonly tee: boolean },
+  options: { readonly capture: boolean; readonly tee: boolean; readonly io: CliContext["io"] },
 ): Promise<{ readonly exitCode: number; readonly output: string; readonly error?: Error }> {
   return new Promise((resolve) => {
     const child = spawn(bin.command, [...bin.prefixArgs, ...args], {
@@ -126,11 +127,11 @@ async function runAlchemy(
       child.stderr?.setEncoding("utf8");
       child.stdout?.on("data", (chunk: string) => {
         chunks.push(chunk);
-        if (options.tee) process.stdout.write(chunk);
+        if (options.tee) options.io.writeOut(chunk);
       });
       child.stderr?.on("data", (chunk: string) => {
         chunks.push(chunk);
-        if (options.tee) process.stderr.write(chunk);
+        if (options.tee) options.io.writeErr(chunk);
       });
     }
     child.once("error", (error) => {
@@ -143,14 +144,17 @@ async function runAlchemy(
 }
 
 export async function runDeploy(
-  { flags }: { readonly flags: DeployFlags; readonly positionals: readonly string[] },
+  { flags, positionals }: { readonly flags: DeployFlags; readonly positionals: readonly string[] },
   ctx: CliContext,
 ): Promise<CommandResult> {
+  if (positionals.length > 0) {
+    return { ok: false, message: `Unexpected positional argument(s): ${positionals.join(" ")}.`, exitCode: 2 };
+  }
   if (flags["dry-run"] && flags.destroy) {
     return { ok: false, message: "Cannot combine --dry-run and --destroy.", exitCode: 2 };
   }
-  if (flags.verify && (flags["dry-run"] || flags.destroy)) {
-    return { ok: false, message: "Cannot combine --verify with --dry-run or --destroy.", exitCode: 2 };
+  if ((flags.verify || flags["verify-only"]) && (flags["dry-run"] || flags.destroy)) {
+    return { ok: false, message: "Cannot combine --verify or --verify-only with --dry-run or --destroy.", exitCode: 2 };
   }
   if (flags.stage !== undefined && flags.stage.trim().length === 0) {
     return { ok: false, message: "Flag --stage requires a non-empty stage name.", exitCode: 2 };
@@ -158,12 +162,15 @@ export async function runDeploy(
   if (flags.url !== undefined && flags.url.trim().length === 0) {
     return { ok: false, message: "Flag --url requires a non-empty URL.", exitCode: 2 };
   }
+  if (flags["verify-only"] && !flags.url) {
+    return { ok: false, message: "Flag --verify-only requires --url <url>.", exitCode: 2 };
+  }
 
   const { resolveStage, verifyDeploymentEndpoints } = await import("vibestack/alchemy");
   const configPath = path.join(ctx.rootDir, "alchemy.run.ts");
   const target = resolveStage({ stage: flags.stage, cwd: ctx.rootDir });
 
-  if (flags.verify && flags.url && !flags.destroy && !flags["dry-run"]) {
+  if (flags["verify-only"] && flags.url) {
     const receipt = await verifyDeploymentEndpoints(
       flags.url,
       [{ path: "/", expectedStatus: 200 }],
@@ -198,7 +205,7 @@ export async function runDeploy(
   if (ctx.json) args.push("--log-format", "json");
 
   const capture = ctx.json || (flags.verify && !flags.url && action === "deploy");
-  const result = await runAlchemy(alchemyBin, args, ctx.rootDir, { capture, tee: capture && !ctx.json });
+  const result = await runAlchemy(alchemyBin, args, ctx.rootDir, { capture, tee: capture && !ctx.json, io: ctx.io });
 
   if (result.error) {
     return { ok: false, message: result.error.message, exitCode: 1 };

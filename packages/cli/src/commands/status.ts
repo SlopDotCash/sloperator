@@ -67,6 +67,27 @@ function listSpecs(rootDir: string): readonly string[] {
     .sort();
 }
 
+function stripYamlComment(line: string): string {
+  let quote: "'" | '"' | undefined;
+  for (let index = 0; index < line.length; index += 1) {
+    const ch = line[index];
+    if (quote !== undefined) {
+      if (ch === "\\" && quote === '"') {
+        index += 1;
+      } else if (ch === quote) {
+        quote = undefined;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "#" && (index === 0 || /\s/.test(line[index - 1]))) {
+      return line.slice(0, index);
+    }
+  }
+  return line;
+}
+
 function readWorkspacePatterns(rootDir: string): readonly string[] {
   const workspaceFile = path.join(rootDir, "pnpm-workspace.yaml");
   if (!fs.existsSync(workspaceFile)) return ["apps/*", "packages/*"];
@@ -74,8 +95,16 @@ function readWorkspacePatterns(rootDir: string): readonly string[] {
   const patterns: string[] = [];
   let inPackages = false;
   for (const rawLine of content.split(/\r?\n/)) {
-    const stripped = rawLine.replace(/#.*$/, "");
+    const stripped = stripYamlComment(rawLine);
     if (!inPackages) {
+      const inline = /^packages\s*:\s*\[([^\]]*)\]\s*$/.exec(stripped);
+      if (inline) {
+        for (const entry of inline[1].split(",")) {
+          const value = entry.trim().replace(/^["']|["']$/g, "");
+          if (value.length > 0) patterns.push(value);
+        }
+        break;
+      }
       if (/^packages\s*:\s*$/.test(stripped)) inPackages = true;
       continue;
     }
@@ -140,7 +169,14 @@ export const statusCommand = defineCommand({
       description: "Filter to one workspace package by name or relative path",
     },
   },
-  run: ({ flags }, ctx) => {
+  run: ({ flags, positionals }, ctx) => {
+    if (positionals.length > 0) {
+      return {
+        ok: false,
+        message: `Unexpected positional argument(s): ${positionals.join(" ")}.`,
+        exitCode: 2,
+      };
+    }
     const rootManifest = readJsonRecord(path.join(ctx.rootDir, "package.json"));
     const project = typeof rootManifest?.name === "string" ? rootManifest.name : path.basename(ctx.rootDir);
     const allPackages = listWorkspacePackages(ctx.rootDir);
@@ -153,6 +189,7 @@ export const statusCommand = defineCommand({
       return {
         ok: false,
         message: `Unknown workspace package "${flags.package}". Available: ${available}.`,
+        exitCode: 2,
       };
     }
 

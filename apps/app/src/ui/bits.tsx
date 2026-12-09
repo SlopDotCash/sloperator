@@ -128,6 +128,7 @@ const failures: Record<string, string> = {
   SignInFailed: "Sign-in did not finish",
   GitHubRefused: "GitHub refused",
   NoSuchAccount: "That account is gone",
+  AccountBusy: "That account is currently running a job",
   NoBox: "No box could be started",
   BoatRefused: "boat.dev refused",
   GitFailed: "git refused",

@@ -29,7 +29,7 @@ const isRoot = (value: unknown): value is Root =>
 const hotData: unknown = import.meta.hot?.data;
 const savedRoot: unknown = typeof hotData === "object" && hotData !== null && "root" in hotData ? hotData.root : undefined;
 const world = worldOver(localStorage);
-const sim = simulation();
+let sim: ReturnType<typeof simulation> | undefined;
 const mount = document.getElementById("root");
 if (!mount) throw new Error("Missing #root element");
 const root: Root = isRoot(savedRoot) ? savedRoot : createRoot(mount);
@@ -45,7 +45,7 @@ async function wire(next: Wiring): Promise<void> {
   if (previous) await previous.here.engine.dispose().catch(() => undefined);
   if (token !== generation) return;
   const { engine, simulated, tauri, loop } = next;
-  const host = tauri.inTauri ? tauri.tauriHost : simulated.simulatedHost(sim, 300);
+  const host = tauri.inTauri ? tauri.tauriHost : simulated.simulatedHost((sim ??= simulation()), 300);
   const here: Sloperator = { world, simulated: !tauri.inTauri, engine: ManagedRuntime.make(Layer.mergeAll(Layer.succeed(engine.World, world), host)) };
   wiring = next;
   running = { here, loop: here.engine.runFork(loop.run()) };

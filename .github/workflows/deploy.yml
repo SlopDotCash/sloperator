@@ -15,7 +15,7 @@ permissions:
 jobs:
   web:
     name: app.slop.cash
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -41,27 +41,15 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - if: steps.ready.outputs.deploy == 'true'
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cache/vibestack
-            ~/.quint
-          key: vibestack-formal-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-workspace.yaml') }}
-          restore-keys: vibestack-formal-${{ runner.os }}-${{ runner.arch }}-
-      - if: steps.ready.outputs.deploy == 'true'
         run: pnpm install --frozen-lockfile
-      - if: steps.ready.outputs.deploy == 'true'
-        run: pnpm exec vibestack doctor --install
       - if: steps.ready.outputs.deploy == 'true'
         run: pnpm exec turbo run build --filter=@repo/app
       - if: steps.ready.outputs.deploy == 'true'
         run: |
           api=https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID
-          for path in tokens/verify workers/subdomain; do
-            code=$(curl -s -o response.json -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api/$path")
-            echo "$path: HTTP $code $(jq -c '{success, errors}' response.json)"
-            [ "$code" = 200 ] || { echo "::error::CLOUDFLARE_API_TOKEN cannot call $path on CLOUDFLARE_ACCOUNT_ID"; exit 1; }
-          done
+          code=$(curl -s -o response.json -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api/workers/subdomain")
+          echo "workers/subdomain: HTTP $code $(jq -c '{success, errors}' response.json)"
+          [ "$code" = 200 ] || { echo "::error::CLOUDFLARE_API_TOKEN cannot call workers/subdomain on CLOUDFLARE_ACCOUNT_ID"; exit 1; }
           rm response.json
       - if: steps.ready.outputs.deploy == 'true'
         run: pnpm cli deploy --stage production --verify

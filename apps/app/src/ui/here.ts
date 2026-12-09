@@ -6,7 +6,7 @@ import * as Accounts from "../accounts.vibe";
 import { type Cli, type InstallResult, type Installed, type World as WorldService, checkCli, clis, installCli, installed } from "../engine.vibe";
 import * as GitHub from "../github.vibe";
 import type { Host } from "../host.vibe";
-import type { Directory, LogLine, Provider, World } from "../world.ts";
+import type { AccountEntry, Directory, LogLine, Provider, World } from "../world.ts";
 import type { Tone } from "./bits.tsx";
 
 export interface Sloperator {
@@ -28,10 +28,20 @@ export function useSloperator(): Sloperator {
 function alike(one: unknown, other: unknown): boolean {
   if (Object.is(one, other)) return true;
   if (typeof one !== "object" || typeof other !== "object" || one === null || other === null) return false;
-  if (Array.isArray(one) !== Array.isArray(other)) return false;
-  const ours = Object.entries(one);
-  const theirs = new Map(Object.entries(other));
-  return ours.length === theirs.size && ours.every(([name, value]) => theirs.has(name) && Object.is(value, theirs.get(name)));
+  if (Array.isArray(one) || Array.isArray(other)) {
+    if (!Array.isArray(one) || !Array.isArray(other) || one.length !== other.length) return false;
+    for (let index = 0; index < one.length; index += 1) {
+      if (!Object.is(one[index], other[index])) return false;
+    }
+    return true;
+  }
+  const keysOne = Object.keys(one);
+  const keysOther = Object.keys(other);
+  if (keysOne.length !== keysOther.length) return false;
+  for (const key of keysOne) {
+    if (!Object.hasOwn(other, key) || !Object.is((one as Record<string, unknown>)[key], (other as Record<string, unknown>)[key])) return false;
+  }
+  return true;
 }
 
 export function useDirectory<T>(select: (directory: Directory) => T): T {
@@ -132,17 +142,20 @@ export const providerNames: Record<Provider, string> = {
   Antigravity: "Antigravity",
 };
 
-export const installs: Record<Cli, string> = {
-  claude: "npm install -g @anthropic-ai/claude-code",
-  codex: "npm install -g @openai/codex",
-  grok: "curl -fsSL https://x.ai/cli/install.sh | bash",
-  agy: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
-  gh: "brew install gh",
-  git: "xcode-select --install",
-  boat: "curl -fsSL https://boat.dev/install | sh",
+export const badgeTone: Record<Tone, string> = {
+  Ok: "border-ok/35 bg-ok/10 text-ok",
+  Warn: "border-warn/35 bg-warn/10 text-warn",
+  Bad: "border-destructive/35 bg-destructive/10 text-destructive",
+  Live: "border-info/35 bg-info/10 text-info",
+  Info: "border-info/35 bg-info/10 text-info",
+  Idle: "border-border-strong bg-surface-raised text-muted-foreground",
 };
 
-export const clock = (seconds: number): string => new Date(seconds * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+const clockFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+const dayFormat = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+
+export const clock = (seconds: number): string => clockFormat.format(seconds * 1000);
+export const dayOf = (seconds: number): string => dayFormat.format(seconds * 1000);
 
 export function ago(seconds: number): string {
   if (seconds < 90) return `${Math.max(0, seconds)} s ago`;
@@ -181,7 +194,7 @@ export function projectTold(project: Project, at: number, doing: string): string
     case "ShownStalled": return `Stalled since ${clock(project.beat)}`;
     case "ShownHeld": return `Held: ${maintainerHolds[project.hold]}`;
     case "ShownWorking": return `${doing === "" ? "Working" : doing}. ${last}`;
-    case "ShownWatching": return `Watching. Nothing to do. ${last}`;
+    case "ShownWatching": return doing !== "" ? `Watching · ${doing}. ${last}` : `Watching. Nothing to do. ${last}`;
     default: {
       const _exhaustive: never = seen;
       return _exhaustive;
@@ -215,14 +228,121 @@ export function contributorShown(queue: Queue, heldText: string, at: number, fal
   }
 }
 
+const logLineIds = new WeakMap<LogLine, number>();
+let nextLogLineId = 1;
+
 export function keyedLogs(lines: readonly LogLine[]): Array<{ key: string; line: LogLine }> {
-  const seen = new Map<string, number>();
   return lines.map((line) => {
-    const said = `${line.at} ${line.text}`;
-    const times = (seen.get(said) ?? 0) + 1;
-    seen.set(said, times);
-    return { key: `${said} ${times}`, line };
+    let id = logLineIds.get(line);
+    if (id === undefined) {
+      id = nextLogLineId;
+      nextLogLineId += 1;
+      logLineIds.set(line, id);
+    }
+    return { key: String(id), line };
   });
+}
+
+export interface IncrementalStore<K, V> {
+  sync(
+    this: void,
+    scope: string,
+    entries: readonly { readonly id: string; readonly key: K }[],
+    readSync: (key: K) => V | undefined,
+    subscribeKey: (key: K, onValue: (value: V) => void) => Fiber.Fiber<unknown, unknown>,
+  ): void;
+  subscribe(this: void, notify: () => void, onAttach: () => void): () => void;
+  subscribeLifecycle(this: void, notify: () => void): () => void;
+  lifecycleSnapshot(this: void): number;
+  snapshot(this: void, scope: string): ReadonlyMap<K, V>;
+}
+
+export function createIncrementalStore<K, V>(): IncrementalStore<K, V> {
+  const emptyMap: ReadonlyMap<K, V> = new Map<K, V>();
+  let currentScope = "";
+  const fibers = new Map<string, Fiber.Fiber<unknown, unknown>>();
+  const values = new Map<K, V>();
+  const byId = new Map<string, K>();
+  let currentSnapshot: ReadonlyMap<K, V> = emptyMap;
+  const listeners = new Set<() => void>();
+
+  const notifyAll = () => {
+    for (const listener of [...listeners]) listener();
+  };
+
+  const clearAll = () => {
+    for (const fiber of fibers.values()) fiber.interruptUnsafe();
+    fibers.clear();
+    values.clear();
+    byId.clear();
+    currentSnapshot = emptyMap;
+  };
+
+  return {
+    sync: (scope, entries, readSync, subscribeKey) => {
+      let dirty = false;
+      if (currentScope !== scope) {
+        clearAll();
+        currentScope = scope;
+        dirty = true;
+      }
+      const wanted = new Map<string, K>();
+      for (const entry of entries) wanted.set(entry.id, entry.key);
+      for (const [id, fiber] of [...fibers]) {
+        if (wanted.has(id)) continue;
+        fiber.interruptUnsafe();
+        fibers.delete(id);
+        const removed = byId.get(id);
+        if (removed !== undefined) values.delete(removed);
+        byId.delete(id);
+        dirty = true;
+      }
+      for (const [id, key] of wanted) {
+        if (fibers.has(id)) continue;
+        byId.set(id, key);
+        const seeded = readSync(key);
+        if (seeded !== undefined) {
+          values.set(key, seeded);
+          dirty = true;
+        }
+        const fiber = subscribeKey(key, (value) => {
+          if (fibers.get(id) !== fiber) return;
+          if (Object.is(values.get(key), value)) return;
+          values.set(key, value);
+          currentSnapshot = new Map(values);
+          notifyAll();
+        });
+        fibers.set(id, fiber);
+      }
+      if (dirty) {
+        currentSnapshot = values.size === 0 ? emptyMap : new Map(values);
+      }
+    },
+    subscribe: (notify, onAttach) => {
+      listeners.add(notify);
+      onAttach();
+      return () => {
+        listeners.delete(notify);
+      };
+    },
+    subscribeLifecycle: () => () => {
+      clearAll();
+    },
+    lifecycleSnapshot: () => 0,
+    snapshot: (scope) => (currentScope === scope ? currentSnapshot : emptyMap),
+  };
+}
+
+const focusRefreshMs = 30_000;
+
+function attachFocusRefresh(listeners: Set<() => void>, onRefresh: () => void, lastRefreshed: () => number): () => void {
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") return () => undefined;
+  const onFocus = () => {
+    if (listeners.size === 0) return;
+    if (Date.now() - lastRefreshed() >= focusRefreshMs) onRefresh();
+  };
+  window.addEventListener("focus", onFocus);
+  return () => { window.removeEventListener("focus", onFocus); };
 }
 
 export type CliPhase = "idle" | "checking" | "installing" | "installed" | "failed";
@@ -270,6 +390,9 @@ function cliStoreFor(engine: Sloperator["engine"]): CliStore {
   if (existing) return existing;
   let current = initialCliSnapshot();
   let loaded = false;
+  let generation = 0;
+  let lastRefreshedAt = 0;
+  let detachFocus: (() => void) | undefined;
   const listeners = new Set<() => void>();
   const running = new Map<Cli, Fiber.Fiber<InstallResult, unknown>>();
 
@@ -299,9 +422,11 @@ function cliStoreFor(engine: Sloperator["engine"]): CliStore {
   };
 
   const refreshAll = async (): Promise<void> => {
+    const turn = ++generation;
+    lastRefreshedAt = Date.now();
     const fiber = engine.runFork(installed());
     const exit = await new Promise<Exit.Exit<Installed[], unknown>>((done) => { fiber.addObserver(done); });
-    if (!Exit.isSuccess(exit)) return;
+    if (turn !== generation || !Exit.isSuccess(exit)) return;
     const next = { ...current };
     for (const found of exit.value) {
       const prev = next[found.program];
@@ -361,11 +486,20 @@ function cliStoreFor(engine: Sloperator["engine"]): CliStore {
   const store: CliStore = {
     subscribe: (listener) => {
       listeners.add(listener);
-      if (!loaded) {
+      if (listeners.size === 1) {
+        detachFocus = attachFocusRefresh(listeners, () => { void refreshAll(); }, () => lastRefreshedAt);
+      }
+      if (!loaded || Date.now() - lastRefreshedAt >= focusRefreshMs) {
         loaded = true;
         void refreshAll();
       }
-      return () => { listeners.delete(listener); };
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) {
+          detachFocus?.();
+          detachFocus = undefined;
+        }
+      };
     },
     snapshot: () => current,
     check,
@@ -403,6 +537,9 @@ function localGitHubStoreFor(engine: Sloperator["engine"]): LocalGitHubStore {
   if (existing) return existing;
   let current: { readonly handles: readonly string[]; readonly checking: boolean } = { handles: [], checking: false };
   let loaded = false;
+  let generation = 0;
+  let lastRefreshedAt = 0;
+  let detachFocus: (() => void) | undefined;
   const listeners = new Set<() => void>();
 
   const emit = () => {
@@ -410,10 +547,13 @@ function localGitHubStoreFor(engine: Sloperator["engine"]): LocalGitHubStore {
   };
 
   const refresh = async (): Promise<readonly string[]> => {
+    const turn = ++generation;
+    lastRefreshedAt = Date.now();
     current = { ...current, checking: true };
     emit();
     const fiber = engine.runFork(GitHub.onThisMac());
     const exit = await new Promise<Exit.Exit<string[], unknown>>((done) => { fiber.addObserver(done); });
+    if (turn !== generation) return current.handles;
     const handles = Exit.isSuccess(exit) ? exit.value : [];
     current = { handles, checking: false };
     emit();
@@ -423,11 +563,20 @@ function localGitHubStoreFor(engine: Sloperator["engine"]): LocalGitHubStore {
   const store: LocalGitHubStore = {
     subscribe: (listener) => {
       listeners.add(listener);
-      if (!loaded) {
+      if (listeners.size === 1) {
+        detachFocus = attachFocusRefresh(listeners, () => { void refresh(); }, () => lastRefreshedAt);
+      }
+      if (!loaded || Date.now() - lastRefreshedAt >= focusRefreshMs) {
         loaded = true;
         void refresh();
       }
-      return () => { listeners.delete(listener); };
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) {
+          detachFocus?.();
+          detachFocus = undefined;
+        }
+      };
     },
     snapshot: () => current,
     refresh,
@@ -462,6 +611,9 @@ function localAccountsStoreFor(engine: Sloperator["engine"]): LocalAccountsStore
   if (existing) return existing;
   let current: { readonly accounts: readonly Accounts.LocalAccount[]; readonly checking: boolean } = { accounts: [], checking: false };
   let loaded = false;
+  let generation = 0;
+  let lastRefreshedAt = 0;
+  let detachFocus: (() => void) | undefined;
   const listeners = new Set<() => void>();
 
   const emit = () => {
@@ -469,10 +621,13 @@ function localAccountsStoreFor(engine: Sloperator["engine"]): LocalAccountsStore
   };
 
   const refresh = async (): Promise<readonly Accounts.LocalAccount[]> => {
+    const turn = ++generation;
+    lastRefreshedAt = Date.now();
     current = { ...current, checking: true };
     emit();
     const fiber = engine.runFork(Accounts.onThisMac());
     const exit = await new Promise<Exit.Exit<Accounts.LocalAccount[], unknown>>((done) => { fiber.addObserver(done); });
+    if (turn !== generation) return current.accounts;
     const accounts = Exit.isSuccess(exit) ? exit.value : [];
     current = { accounts, checking: false };
     emit();
@@ -482,11 +637,20 @@ function localAccountsStoreFor(engine: Sloperator["engine"]): LocalAccountsStore
   const store: LocalAccountsStore = {
     subscribe: (listener) => {
       listeners.add(listener);
-      if (!loaded) {
+      if (listeners.size === 1) {
+        detachFocus = attachFocusRefresh(listeners, () => { void refresh(); }, () => lastRefreshedAt);
+      }
+      if (!loaded || Date.now() - lastRefreshedAt >= focusRefreshMs) {
         loaded = true;
         void refresh();
       }
-      return () => { listeners.delete(listener); };
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) {
+          detachFocus?.();
+          detachFocus = undefined;
+        }
+      };
     },
     snapshot: () => current,
     refresh,
@@ -500,4 +664,112 @@ export function useLocalAccounts(): LocalAccounts {
   const store = localAccountsStoreFor(engine);
   const { accounts, checking } = useSyncExternalStore(store.subscribe, store.snapshot);
   return { accounts, checking, refresh: store.refresh };
+}
+
+export interface VendorSignInSnapshot {
+  readonly busy: boolean;
+  readonly provider: Provider | undefined;
+  readonly mode: "browser" | "local" | undefined;
+  readonly againLabel: string | undefined;
+  readonly failed: string;
+  readonly why: string;
+}
+
+export interface VendorSignIn extends VendorSignInSnapshot {
+  startBrowser(this: void, provider: Provider, entry?: AccountEntry): Promise<boolean>;
+  takeLocal(this: void, provider: Provider): Promise<boolean>;
+  cancel(this: void): void;
+  clear(this: void): void;
+}
+
+interface VendorSignInStore {
+  subscribe(this: void, listener: () => void): () => void;
+  snapshot(this: void): VendorSignInSnapshot;
+  startBrowser(this: void, provider: Provider, entry?: AccountEntry): Promise<boolean>;
+  takeLocal(this: void, provider: Provider): Promise<boolean>;
+  cancel(this: void): void;
+  clear(this: void): void;
+}
+
+const idleVendorSignIn: VendorSignInSnapshot = {
+  busy: false,
+  provider: undefined,
+  mode: undefined,
+  againLabel: undefined,
+  failed: "",
+  why: "",
+};
+
+const vendorSignInStores = new WeakMap<Sloperator["engine"], VendorSignInStore>();
+
+function vendorSignInStoreFor(engine: Sloperator["engine"]): VendorSignInStore {
+  const existing = vendorSignInStores.get(engine);
+  if (existing) return existing;
+  let current: VendorSignInSnapshot = idleVendorSignIn;
+  let activeFiber: Fiber.Fiber<unknown, unknown> | undefined;
+  let generation = 0;
+  const listeners = new Set<() => void>();
+
+  const emit = () => {
+    for (const listener of listeners) listener();
+  };
+
+  const run = async (provider: Provider, mode: "browser" | "local", againLabel: string | undefined, program: Program<unknown>): Promise<boolean> => {
+    const turn = ++generation;
+    current = { busy: true, provider, mode, againLabel, failed: "", why: "" };
+    emit();
+    const fiber = engine.runFork(program);
+    activeFiber = fiber;
+    const exit = await new Promise<Exit.Exit<unknown, unknown>>((done) => { fiber.addObserver(done); });
+    if (activeFiber === fiber) activeFiber = undefined;
+    if (turn !== generation) return Exit.isSuccess(exit);
+    if (Exit.isSuccess(exit)) {
+      current = idleVendorSignIn;
+      emit();
+      return true;
+    }
+    const failure = failureOf(exit.cause);
+    current = failure.tag === ""
+      ? idleVendorSignIn
+      : { busy: false, provider, mode, againLabel, failed: failure.tag, why: failure.why };
+    emit();
+    return false;
+  };
+
+  const store: VendorSignInStore = {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    snapshot: () => current,
+    startBrowser: (provider, entry) => run(provider, "browser", entry?.label, entry ? Accounts.signInAgain(entry.id) : Accounts.add(provider)),
+    takeLocal: (provider) => run(provider, "local", undefined, Accounts.takeLocal(provider)),
+    cancel: () => {
+      generation += 1;
+      activeFiber?.interruptUnsafe();
+      activeFiber = undefined;
+      current = idleVendorSignIn;
+      emit();
+    },
+    clear: () => {
+      if (current.failed === "" && current.why === "") return;
+      current = { ...current, failed: "", why: "" };
+      emit();
+    },
+  };
+  vendorSignInStores.set(engine, store);
+  return store;
+}
+
+export function useVendorSignIn(): VendorSignIn {
+  const { engine } = useSloperator();
+  const store = vendorSignInStoreFor(engine);
+  const state = useSyncExternalStore(store.subscribe, store.snapshot);
+  return {
+    ...state,
+    startBrowser: store.startBrowser,
+    takeLocal: store.takeLocal,
+    cancel: store.cancel,
+    clear: store.clear,
+  };
 }

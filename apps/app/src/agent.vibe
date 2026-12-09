@@ -76,10 +76,24 @@ const headless: Record<Provider, (job: Job, entry: AccountEntry) => { args: stri
   Antigravity: (job) => ({ args: ["--input-format", "stream-json", "--output-format", "stream-json", ...(job.readOnly ? ["--mode", "plan"] : ["--dangerously-skip-permissions"]), ...modelled("--model", job.model)], input: `${JSON.stringify({ event: "user", message: { content: job.prompt } })}\n` }),
 }
 
-const limit = /claude:(rate_limit|billing_error)|usage_limit|usage limit|usage_not_included|out of credits|spend cap|hit your .{0,16}limit|QUOTA_EXHAUSTED|TerminalQuotaError|INSUFFICIENT_G1_CREDITS|quota exhausted|quota limit|rate limit/i
+const limit = /claude:(rate_limit|billing_error)|rate_limit_error|rate_limit_exceeded|insufficient_quota|RESOURCE_EXHAUSTED|usage_limit|usage limit|usage_not_included|out of credits|spend cap|hit your .{0,16}limit|QUOTA_EXHAUSTED|TerminalQuotaError|INSUFFICIENT_G1_CREDITS|quota exhausted|quota limit|too many requests|(?:HTTP|status|error|code)\s*[:=]?\s*429\b|\b429\s+(?:Too Many|rate|quota|limit)/i
 const lapse = /authentication_failed|authentication required|please sign in|Login expired|OAuth token revoked|refresh_token_(expired|reused|invalidated)|[Nn]ot (logged|signed) in|sign in again|grok login|401 Unauthorized/i
 const noModel = /claude:model_not_found|model_not_found|model not found|unknown model|unsupported model|model .{0,40}(?:not available|does not exist|unavailable)/i
-const resetting = /resets_at\\?"\s*:\s*(\d+)/
+const resettingNum = /resets_?[aA]t\\?"\s*:\s*(\d+)/
+const resettingIso = /resets_?[aA]t\\?"\s*:\s*\\?"(\d{4}-\d{2}-\d{2}T[^"\\]+)\\?"/
+
+function parseResetStamp(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return value > 100_000_000_000 ? Math.floor(value / 1000) : Math.floor(value)
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const asNum = Number(value)
+    if (Number.isFinite(asNum) && asNum > 0) return asNum > 100_000_000_000 ? Math.floor(asNum / 1000) : Math.floor(asNum)
+    const ms = Date.parse(value)
+    if (Number.isFinite(ms) && ms > 0) return Math.floor(ms / 1000)
+  }
+  return 0
+}
 
 function at(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null && key in value ? (value as Record<string, unknown>)[key] : undefined
@@ -136,12 +150,38 @@ function usedPercentOf(info: unknown): number {
   return short >= 0 ? Math.min(99, Math.round(short)) : -1
 }
 
+function isImportantEvent(event: unknown): boolean {
+  if (event === undefined) return false
+  const agyKind = worded(at(event, "event"))
+  if (agyKind === "result" || agyKind === "init") return true
+  const type = worded(at(event, "type"))
+  return type === "rate_limit_event"
+    || type === "result"
+    || type === "turn.failed"
+    || type === "turn.completed"
+    || type === "done"
+    || type === "init"
+    || type === "thread.started"
+    || (type === "system" && worded(at(event, "subtype")) === "init")
+    || type.includes("error")
+}
+
+function agyDeltaOf(event: unknown): string | undefined {
+  if (worded(at(event, "event")) !== "step_update") return undefined
+  const stepUpdate = at(event, "step_update")
+  if (worded(at(stepUpdate, "step_type")) !== "agent_response") return undefined
+  return worded(at(stepUpdate, "text_delta"))
+}
+
 function scanned(lines: readonly string[], code: number, err: string): { outcome: Outcome; reading: Accounts.Reading; model: string } {
   let reading: Accounts.Reading = {}
   let rejected: Accounts.Window | "" = ""
   let resets = 0
   let last = ""
+  let agyBuffer = ""
+  let agySawTool = false
   let result = ""
+  let errorResult = ""
   let model = ""
   let failed = code !== 0
   let sawError = false
@@ -156,8 +196,21 @@ function scanned(lines: readonly string[], code: number, err: string): { outcome
       continue
     }
     if (agyKind === "step_update") {
-      const text = said(event)
-      if (text !== "") last = text
+      const stepUpdate = at(event, "step_update")
+      const kind = worded(at(stepUpdate, "step_type"))
+      if (kind === "agent_response") {
+        const delta = worded(at(stepUpdate, "text_delta"))
+        if (delta !== "") {
+          if (agySawTool) {
+            agyBuffer = ""
+            agySawTool = false
+          }
+          agyBuffer += delta
+          last = agyBuffer
+        }
+      } else if (kind === "tool") {
+        agySawTool = true
+      }
       continue
     }
     if (agyKind === "result") {
@@ -168,6 +221,7 @@ function scanned(lines: readonly string[], code: number, err: string): { outcome
       if (response !== "") result = response
       if (resErr !== "") errors.push(resErr)
       const isErr = status !== "" && status !== "SUCCESS"
+      if (isErr && response !== "") errorResult = response
       failed = failed || isErr
       if (!isErr) completed = true
       continue
@@ -182,14 +236,13 @@ function scanned(lines: readonly string[], code: number, err: string): { outcome
       const window = windowOf(worded(at(info, "rateLimitType")))
       const refused = at(info, "status") === "rejected" && at(info, "isUsingOverage") !== true
       const usedPct = usedPercentOf(info)
-      const reset = counted(at(info, "resetsAt"))
-      const until = reset > 100_000_000_000 ? Math.floor(reset / 1000) : Math.max(0, Math.floor(reset))
+      const until = parseResetStamp(at(info, "resetsAt"))
       const percent = refused ? 100 : usedPct
       if (window === "session" && (refused || usedPct >= 0)) reading = { ...reading, session: percent, sessionReset: until }
       if (window === "long" && (refused || usedPct >= 0)) reading = { ...reading, long: percent, longReset: until }
-      if (refused && window !== "") {
-        rejected = window === "scoped" ? "long" : window
-        resets = until
+      if (refused) {
+        if (window !== "") rejected = window === "scoped" ? "long" : window
+        if (until > 0) resets = until
         errors.push("claude:rate_limit")
       }
     } else if (type === "result") {
@@ -197,6 +250,7 @@ function scanned(lines: readonly string[], code: number, err: string): { outcome
       const reasons = at(event, "errors")
       if (Array.isArray(reasons)) errors.push(...reasons.map(worded))
       const isErr = at(event, "is_error") === true || at(event, "status") === "error"
+      if (isErr && result !== "") errorResult = result
       failed = failed || isErr
       if (!isErr) completed = true
     } else if (type === "turn.completed" || type === "done") {
@@ -214,15 +268,16 @@ function scanned(lines: readonly string[], code: number, err: string): { outcome
   }
   if (!failed && sawError && !completed) failed = true
   if (!failed) return { reading, model, outcome: Outcome.Finished({ text: result || last }) }
-  const told = [...errors, result, err].join("\n")
+  const told = [...errors, errorResult, err].join("\n")
   if (limit.test(told)) {
-    const stamp = resetting.exec(told)?.[1]
+    const rawStamp = resettingNum.exec(told)?.[1] ?? resettingIso.exec(told)?.[1]
+    const parsedStamp = parseResetStamp(rawStamp)
     const window: Accounts.Window | "" = rejected !== "" ? rejected : /session limit|five[- ]hour|5[- ]hour/i.test(told) ? "session" : /weekly limit|monthly limit|QUOTA|Quota|Opus limit/i.test(told) ? "long" : ""
-    return { reading, model, outcome: Outcome.Exhausted({ window, resets: resets > 0 ? resets : stamp ? Number(stamp) : 0 }) }
+    return { reading, model, outcome: Outcome.Exhausted({ window, resets: resets > 0 ? resets : parsedStamp }) }
   }
   if (code === 41 || lapse.test(told)) return { reading, model, outcome: Outcome.SignedOut() }
-  if (noModel.test(told)) return { reading, model, outcome: Outcome.NoModel({ why: errors.find((error) => error !== "") || result || err.trim() || "model unavailable" }) }
-  return { reading, model, outcome: Outcome.Broke({ why: errors.find((error) => error !== "") || result || err.trim() || `exit ${code}` }) }
+  if (noModel.test(told)) return { reading, model, outcome: Outcome.NoModel({ why: errors.find((error) => error !== "") || errorResult || err.trim() || "model unavailable" }) }
+  return { reading, model, outcome: Outcome.Broke({ why: errors.find((error) => error !== "") || errorResult || err.trim() || `exit ${code}` }) }
 }
 
 effect function rolledOutModel(entry: AccountEntry, lines: readonly string[]) {
@@ -260,7 +315,16 @@ effect function chosen(job: Job, tried: readonly string[] = []) {
   for (const provider of searched(job)) {
     const roster = try Accounts.rosterOf(provider)
     const entry = entries.find((held) => held.id === roster.active)
-    if (entry && !roster.activeSpent && !tried.includes(entry.id)) return entry
+    if (entry && !tried.includes(entry.id)) {
+      if (!roster.activeSpent) return entry
+      const settledRoom = Accounts.settled(entry) |> Effect.map(%, room) catch () => false
+      if (settledRoom) return entry
+      const nextActive = (try Accounts.rosterOf(provider)).active
+      if (nextActive !== "" && nextActive !== entry.id && !tried.includes(nextActive)) {
+        const heir = entries.find((held) => held.id === nextActive)
+        if (heir && (Accounts.settled(heir) |> Effect.map(%, room) catch () => false)) return heir
+      }
+    }
     waiting = waiting ?? entry
   }
   if (!waiting) throw new NoAccount()
@@ -278,11 +342,51 @@ effect function attempt(job: Job, tried: readonly string[]): Turn!(NoAccount | O
   if (!room(try inner(Accounts.settled(entry)))) throw new OutOfUsage({ account: entry.id })
   const startedAt = try seconds()
   const { args, input } = headless[entry.provider](job, entry)
+  const liveImportant: string[] = []
+  let agyDeltaBuf = ""
+  const appendLog = (rawText: string) => {
+    const text = clean(rawText).trim()
+    if (text !== "") world.directory.edit((directory) => appended(directory, job.log, { at: Math.max(startedAt, directory.at), text, tone: "Plain" }))
+  }
+  const flushAgyDelta = () => {
+    if (agyDeltaBuf === "") return
+    const pending = agyDeltaBuf
+    agyDeltaBuf = ""
+    for (const part of pending.split("\n")) appendLog(part)
+  }
   const ran = try Accounts.agentCli(entry, args, { input, cwd: job.cwd === "" ? undefined : job.cwd, timeout: runTimeoutSeconds }, (line) => {
+    const event = parsed(line)
+    if (isImportantEvent(event)) {
+      liveImportant.push(line)
+      if (liveImportant.length > 64) liveImportant.shift()
+    }
+    const delta = agyDeltaOf(event)
+    if (delta !== undefined) {
+      agyDeltaBuf += delta
+      let nl = agyDeltaBuf.indexOf("\n")
+      while (nl >= 0) {
+        appendLog(agyDeltaBuf.slice(0, nl))
+        agyDeltaBuf = agyDeltaBuf.slice(nl + 1)
+        nl = agyDeltaBuf.indexOf("\n")
+      }
+      if (agyDeltaBuf.length >= 240) {
+        const cut = agyDeltaBuf.lastIndexOf(" ", 240)
+        const take = cut > 40 ? cut : 240
+        appendLog(agyDeltaBuf.slice(0, take))
+        agyDeltaBuf = agyDeltaBuf.slice(take).trimStart()
+      }
+      return
+    }
+    flushAgyDelta()
     const text = clean(shown(line))
     if (text !== "") world.directory.edit((directory) => appended(directory, job.log, { at: Math.max(startedAt, directory.at), text, tone: "Plain" }))
   })
-  const lines = ran.out.split("\n")
+  try sync(flushAgyDelta)
+  const rawLines = ran.out.split("\n")
+  const tailSeen = new Set(rawLines.slice(-128))
+  const lines = liveImportant.some((important) => !tailSeen.has(important))
+    ? [...rawLines, ...liveImportant.filter((important) => !tailSeen.has(important))]
+    : rawLines
   const { outcome, reading, model } = scanned(lines, ran.code, ran.err)
   if (outcome._tag !== "SignedOut" && Object.keys(reading).length > 0) try inner(Accounts.took(entry.id, reading))
   if (outcome._tag === "NoModel") throw new ModelUnavailable({ model: job.model || model, why: outcome.why })
@@ -291,6 +395,7 @@ effect function attempt(job: Job, tried: readonly string[]): Turn!(NoAccount | O
     const ranModel = job.model || model || (entry.provider === "ChatGPT" ? try rolledOutModel(entry, lines) : "")
     return { account: entry.id, model: ranModel, text: outcome.text, transcript: ran.out, events: lines.map(parsed).filter((event) => event !== undefined) }
   }
+  const causeLabel = outcome._tag === "SignedOut" ? "needs signing in again" : "ran out"
   if (outcome._tag === "Exhausted") try inner(Accounts.ranOut(entry.id, outcome.window, outcome.resets))
   else try inner(Accounts.lapsed(entry.id))
   if (job.account !== "") throw new OutOfUsage({ account: entry.id })
@@ -298,14 +403,15 @@ effect function attempt(job: Job, tried: readonly string[]): Turn!(NoAccount | O
   const roster = try Accounts.rosterOf(entry.provider)
   if (roster.active !== entry.id && !roster.activeSpent && !nextTried.includes(roster.active)) {
     const heir = (try listed()).accounts.find((held) => held.id === roster.active)?.label ?? roster.active
-    try note(job.log, `${entry.label} ran out. Running the turn again on ${heir}`, "Good")
+    try note(job.log, `${entry.label} ${causeLabel}. Running the turn again on ${heir}`, "Good")
     return try attempt(job, nextTried)
   }
   if (job.provider === undefined) {
     const fallback = chosen(job, nextTried) catch () => undefined
     if (fallback && !nextTried.includes(fallback.id) && room(try inner(Accounts.settled(fallback)))) {
-      try note(job.log, `${entry.label} ran out. Running the turn again on ${fallback.label}`, "Good")
-      return try attempt(job, nextTried)
+      try note(job.log, `${entry.label} ${causeLabel}. Running the turn again on ${fallback.label}`, "Good")
+      const nextJob = fallback.provider !== entry.provider ? { ...job, model: "" } : job
+      return try attempt(nextJob, nextTried)
     }
   }
   throw new OutOfUsage({ account: entry.id })

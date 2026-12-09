@@ -51,7 +51,18 @@ const swaps: readonly Swap[] = [
 
 const swept = (text: string): string => swaps.reduce((done, [pattern, marker, , keep]) => (keep ? done.replace(pattern, (found) => (keep(found) ? found : marker)) : done.replace(pattern, marker)), text);
 
-const found = ([pattern, , , keep]: Swap, text: string): boolean => [...text.matchAll(new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`))].some((match) => !keep?.(match[0]));
+const allKindsCount = new Set(swaps.map((swap) => swap[2])).size;
+
+function found([pattern, , , keep]: Swap, text: string): boolean {
+  pattern.lastIndex = 0;
+  let match = pattern.exec(text);
+  while (match !== null) {
+    if (!keep?.(match[0])) return true;
+    if (match[0].length === 0) pattern.lastIndex += 1;
+    match = pattern.exec(text);
+  }
+  return false;
+}
 
 function parsed(line: string): { readonly value: unknown } | undefined {
   if (!/^\s*[[{"]/.test(line)) return undefined;
@@ -69,13 +80,6 @@ function mapped(value: unknown, change: (text: string) => string): unknown {
   return value;
 }
 
-function strings(value: unknown): string[] {
-  if (typeof value === "string") return [value];
-  if (Array.isArray(value)) return value.flatMap(strings);
-  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(strings);
-  return [];
-}
-
 function scrubbed(text: string): string {
   return text.replace(block[0], block[1]).split("\n").map((line) => {
     const json = parsed(line);
@@ -83,17 +87,62 @@ function scrubbed(text: string): string {
   }).join("\n");
 }
 
-function forms(text: string): string[] {
-  const lines = text.split("\n").flatMap((line) => {
+function scanFlat(piece: string, kinds: Set<string>): void {
+  for (const swap of swaps) {
+    if (kinds.has(swap[2])) continue;
+    if (found(swap, piece)) {
+      kinds.add(swap[2]);
+      if (kinds.size >= allKindsCount) return;
+    }
+  }
+}
+
+function scanValue(value: unknown, kinds: Set<string>): void {
+  if (kinds.size >= allKindsCount) return;
+  if (typeof value === "string") {
+    scanText(value, kinds);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      scanValue(item, kinds);
+      if (kinds.size >= allKindsCount) return;
+    }
+    return;
+  }
+  if (typeof value === "object" && value !== null) {
+    for (const item of Object.values(value)) {
+      scanValue(item, kinds);
+      if (kinds.size >= allKindsCount) return;
+    }
+  }
+}
+
+function scanText(text: string, kinds: Set<string>): void {
+  if (kinds.size >= allKindsCount) return;
+  if (!kinds.has(block[2]) && text.includes("-----BEGIN ") && found(block, text)) {
+    kinds.add(block[2]);
+    if (kinds.size >= allKindsCount) return;
+  }
+  let start = 0;
+  while (start <= text.length) {
+    const end = text.indexOf("\n", start);
+    const line = end === -1 ? text.slice(start) : text.slice(start, end);
+    scanFlat(line, kinds);
+    if (kinds.size >= allKindsCount) return;
     const json = parsed(line);
-    return [line, ...(json ? strings(json.value).flatMap(forms) : [])];
-  });
-  return text.includes("\n") ? [text, ...lines] : lines;
+    if (json) {
+      scanValue(json.value, kinds);
+      if (kinds.size >= allKindsCount) return;
+    }
+    if (end === -1) break;
+    start = end + 1;
+  }
 }
 
 export function leaks(text: string): string[] {
   const kinds = new Set<string>();
-  for (const form of forms(text)) for (const swap of swaps) if (found(swap, form)) kinds.add(swap[2]);
+  scanText(text, kinds);
   return [...kinds];
 }
 

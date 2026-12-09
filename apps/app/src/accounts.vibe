@@ -11,6 +11,7 @@ import type { AccountEntry, Directory, Provider, World as WorldShape } from "./w
 import { nothingPaired } from "./world.ts"
 
 export error NotInstalled { program: string }
+export error AccountBusy { id: string; why: string }
 
 export interface Vendor {
   readonly program: Cli
@@ -55,13 +56,12 @@ schema RateLimits { primary?: RateWindow | null; secondary?: RateWindow | null }
 schema CodexLimits { rateLimits: RateLimits }
 schema GrokPeriod { type?: string; start?: string; end?: string }
 schema GrokConfig { creditUsagePercent: number; currentPeriod?: GrokPeriod }
-schema GrokBilling { config: GrokConfig; subscriptionTier?: string | null }
+schema GrokBilling { config: GrokConfig; subscriptionTier?: string | null; email?: string | null }
 schema AgyBucket { id?: string; window?: string; remaining_fraction?: number; reset_time?: string | null; disabled?: boolean }
 schema AgyGroup { name?: string; buckets?: AgyBucket[] }
 schema AgyUsageData { groups?: AgyGroup[] }
 schema AgyUsageCommand { name?: string; data?: AgyUsageData }
-schema AgyUsageOutput { status?: string; command?: AgyUsageCommand }
-schema GrokSignIn { email?: string | null }
+schema AgyUsageOutput { status?: string; error?: string | null; response?: string | null; command?: AgyUsageCommand }
 
 interface Seen {
   readonly alive: boolean
@@ -126,16 +126,24 @@ const log = "accounts"
 const keepAlive = 3600
 const daySeconds = 86400
 const readEverySeconds = 300
+const readRetrySeconds = 60
 const probeSeconds = 30
 const signInSeconds = 600
 const gone: Seen = { alive: false, label: "", plan: "", ends: 0 }
+const claudeLoggedOut = /not logged in|logged out|not signed in|please run \/login|login expired|authentication_failed|authentication required/i
 const codexLoggedOut = /not logged in|logged out|not signed in|no credentials|sign in/i
+const grokLoggedOut = /not signed in|not logged in|logged out|unauthorized|unauthenticated|authentication required|grok login|no credentials/i
 const codexConfigError = /error loading configuration|unknown variant/i
 const agyLoggedOut = /please sign in|not signed in|not logged in|authentication required|launch the cli without arguments/i
 const codexFallbackEffort = "model_reasoning_effort=high"
 const claudeUsageArgs = ["-p", "/usage", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--setting-sources", "user", "--strict-mcp-config", "--tools", ""]
 const claudeSessionLine = /Current session:\s*(\d+(?:\.\d+)?)%\s*used/i
 const claudeWeeklyLine = /Current week \(all models\):\s*(\d+(?:\.\d+)?)%\s*used/i
+const claudeResetIso = /(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)/
+const claudeResetRelative = /resets?\s+(?:in\s+)?(?:(\d+)\s*d(?:ays?)?)?\s*(?:(\d+)\s*h(?:ours?|rs?)?)?\s*(?:(\d+)\s*m(?:in(?:ute)?s?)?)?/i
+const claudeResetDate = /resets?\s+(?:at\s+)?([A-Z][a-z]{2})\s+(\d{1,2})(?:,\s*(\d{4}))?(?:,?\s*(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?(?:\s*\(([^)]+)\))?/i
+const claudeResetClock = /resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)(?:\s*\(([^)]+)\))?/i
+const monthNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 
 const inSeconds = (stamp: number) => (Number.isFinite(stamp) && stamp > 0 ? Math.floor(stamp > 100_000_000_000 ? stamp / 1000 : stamp) : 0)
 const dated = (text: string) => { const stamp = Date.parse(text); return Number.isNaN(stamp) ? 0 : Math.floor(stamp / 1000) }
@@ -181,6 +189,11 @@ export effect function rosterOf(provider: Provider) {
 effect function send(id: string, event: One.Event) {
   const world = try World
   return try within(try sync(() => world.account(id)), effect { return try (try One.Machine).send(event) })
+}
+
+effect function sendRoster(provider: Provider, event: Many.Event) {
+  const world = try World
+  return try within(try sync(() => world.roster(provider)), effect { return try (try Many.Machine).send(event) })
 }
 
 effect function tell(provider: Provider, event: Many.Event, syncDirectory?: (directory: Directory) => Directory) {
@@ -238,15 +251,35 @@ export effect function agentCli(entry: Pick<AccountEntry, "id" | "provider" | "l
   return entry.id === "" ? try work : try agentLocked(entry.id, work)
 }
 
-effect function asked(entry: AccountEntry, args: readonly string[], methods: readonly string[]) {
+interface RpcAnswer {
+  readonly result: unknown
+  readonly error: string
+}
+
+function rpcError(answer: unknown): string {
+  if (typeof answer !== "object" || answer === null || !("error" in answer)) return ""
+  const err = (answer as Record<string, unknown>).error
+  if (typeof err === "string") return err
+  if (typeof err === "object" && err !== null && "message" in err && typeof (err as Record<string, unknown>).message === "string") {
+    return (err as Record<string, unknown>).message as string
+  }
+  return ""
+}
+
+effect function askedRaw(entry: AccountEntry, args: readonly string[], methods: readonly string[]) {
   const first = { jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "sloperator", title: "Sloperator", version: "0.1.1" } } }
   const calls = [first, { jsonrpc: "2.0", method: "initialized" }, ...methods.map((method, index) => ({ jsonrpc: "2.0", id: index + 1, method, params: {} }))]
   const ran = try cli(entry, args, { input: calls.map((call) => `${JSON.stringify(call)}\n`).join(""), until: methods.map((_, index) => index + 1), timeout: probeSeconds })
   const answers = ran.out.split("\n").map(parsed)
-  return methods.map((_, index) => {
+  return methods.map((_, index): RpcAnswer => {
     const answer = answers.find((found) => typeof found === "object" && found !== null && "id" in found && found.id === index + 1)
-    return typeof answer === "object" && answer !== null && "result" in answer ? answer.result : undefined
+    const result = typeof answer === "object" && answer !== null && "result" in answer ? answer.result : undefined
+    return { result, error: rpcError(answer) || (ran.code !== 0 ? ran.err.trim() : "") }
   })
+}
+
+effect function asked(entry: AccountEntry, args: readonly string[], methods: readonly string[]) {
+  return (try askedRaw(entry, args, methods)).map((answer) => answer.result)
 }
 
 effect function heirOf(provider: Provider, except: string) {
@@ -263,35 +296,39 @@ effect function heirOf(provider: Provider, except: string) {
   return heir
 }
 
+effect function changeLocked(entry: AccountEntry, event: One.Event) {
+  const before = try stateOf(entry.id)
+  const told = try send(entry.id, event)
+  if (One.room(before) === One.room(told.state)) return told.state
+  const roster = try rosterOf(entry.provider)
+  if (!roster.members.includes(entry.id)) return told.state
+  if (One.room(told.state)) {
+    if (roster.active === entry.id) {
+      if (Many.canComeBackActive(roster)) try tell(entry.provider, { type: "comeBackActive" })
+    } else if (Many.canComeBackOther(roster, entry.id)) {
+      try tell(entry.provider, { type: "comeBackOther", id: entry.id })
+    }
+  } else if (roster.active !== entry.id) {
+    if (Many.canRunOutOther(roster, entry.id)) try tell(entry.provider, { type: "runOutOther", id: entry.id })
+  } else {
+    const heir = Many.switches(roster) ? try heirOf(entry.provider, entry.id) : ""
+    if (Many.canRunOutActive(roster, heir)) try tell(entry.provider, { type: "runOutActive", heir })
+  }
+  return told.state
+}
+
 effect function change(entry: AccountEntry, event: One.Event) {
-  return try locked(`state/${entry.id}`, effect {
-    const before = try stateOf(entry.id)
-    const told = try send(entry.id, event)
-    if (One.room(before) === One.room(told.state)) return told.state
-    try locked(`roster/${entry.provider}`, effect {
-      const roster = try rosterOf(entry.provider)
-      if (!roster.members.includes(entry.id)) return
-      if (One.room(told.state)) {
-        if (roster.active === entry.id) {
-          if (Many.canComeBackActive(roster)) try tell(entry.provider, { type: "comeBackActive" })
-        } else if (Many.canComeBackOther(roster, entry.id)) {
-          try tell(entry.provider, { type: "comeBackOther", id: entry.id })
-        }
-      } else if (roster.active !== entry.id) {
-        if (Many.canRunOutOther(roster, entry.id)) try tell(entry.provider, { type: "runOutOther", id: entry.id })
-      } else {
-        const heir = Many.switches(roster) ? try heirOf(entry.provider, entry.id) : ""
-        if (Many.canRunOutActive(roster, heir)) try tell(entry.provider, { type: "runOutActive", heir })
-      }
-    })
-    return told.state
-  })
+  return try locked(`roster/${entry.provider}`, changeLocked(entry, event))
+}
+
+effect function settledLocked(entry: AccountEntry) {
+  const now = try seconds()
+  const state = try stateOf(entry.id)
+  return One.canElapse(state, now) ? try changeLocked(entry, { type: "elapse", at: now }) : state
 }
 
 export effect function settled(entry: AccountEntry) {
-  const now = try seconds()
-  const state = try stateOf(entry.id)
-  return One.canElapse(state, now) ? try change(entry, { type: "elapse", at: now }) : state
+  return try locked(`roster/${entry.provider}`, settledLocked(entry))
 }
 
 const keptReset = (used: number, reset: number, held: number, now: number) =>
@@ -325,12 +362,63 @@ function claudeBucketPercent(bucket: ClaudeUsageBucket): number | undefined {
   if (typeof bucket.percent === "number" && Number.isFinite(bucket.percent)) return bucket.percent
   if (typeof bucket.used_percentage === "number" && Number.isFinite(bucket.used_percentage)) return bucket.used_percentage
   if (typeof bucket.utilization === "number" && Number.isFinite(bucket.utilization)) {
-    return bucket.utilization > 0 && bucket.utilization < 1 ? bucket.utilization * 100 : bucket.utilization
+    return bucket.utilization > 0 && bucket.utilization <= 1 ? bucket.utilization * 100 : bucket.utilization
   }
   return undefined
 }
 
-function claudeReading(out: string): Reading | undefined {
+function toHour24(hour: number, meridiem: string | undefined): number {
+  if (!meridiem) return hour
+  const lower = meridiem.toLowerCase()
+  if (lower === "am") return hour === 12 ? 0 : hour
+  return hour === 12 ? 12 : hour + 12
+}
+
+function claudeTextReset(section: string, now: number): number {
+  const iso = claudeResetIso.exec(section)
+  if (iso?.[1]) {
+    const parsedIso = dated(iso[1])
+    if (parsedIso > now) return parsedIso
+  }
+  const rel = claudeResetRelative.exec(section)
+  if (rel && (rel[1] || rel[2] || rel[3])) {
+    const delta = (Number(rel[1] ?? 0) * daySeconds) + (Number(rel[2] ?? 0) * 3600) + (Number(rel[3] ?? 0) * 60)
+    if (delta > 0) return now + delta
+  }
+  const byDate = claudeResetDate.exec(section)
+  if (byDate) {
+    const monthIndex = monthNames.indexOf((byDate[1] ?? "").toLowerCase())
+    const day = Number(byDate[2] ?? 0)
+    if (monthIndex >= 0 && day >= 1 && day <= 31) {
+      const base = new Date(now * 1000)
+      const utc = /utc|gmt/i.test(byDate[7] ?? "")
+      const year = byDate[3] ? Number(byDate[3]) : (utc ? base.getUTCFullYear() : base.getFullYear())
+      const hour = byDate[4] ? toHour24(Number(byDate[4]), byDate[6]) : 0
+      const minute = byDate[5] ? Number(byDate[5]) : 0
+      const make = (y: number) => Math.floor((utc ? Date.UTC(y, monthIndex, day, hour, minute) : new Date(y, monthIndex, day, hour, minute).getTime()) / 1000)
+      const candidate = make(year)
+      if (candidate > now) return candidate
+      if (!byDate[3]) {
+        const nextYear = make(year + 1)
+        if (nextYear > now) return nextYear
+      }
+    }
+  }
+  const byClock = claudeResetClock.exec(section)
+  if (byClock) {
+    const hour = toHour24(Number(byClock[1] ?? 0), byClock[3])
+    const minute = Number(byClock[2] ?? 0)
+    const utc = /utc|gmt/i.test(byClock[4] ?? "")
+    const base = new Date(now * 1000)
+    const candidate = Math.floor((utc
+      ? Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate(), hour, minute)
+      : new Date(base.getFullYear(), base.getMonth(), base.getDate(), hour, minute).getTime()) / 1000)
+    return candidate > now ? candidate : candidate + daySeconds
+  }
+  return 0
+}
+
+function claudeReading(out: string, now: number): Reading | undefined {
   let text = ""
   for (const line of out.split("\n")) {
     const decoded = Schema.decodeUnknownOption(ClaudeUsageEvent)(parsed(line))
@@ -383,10 +471,17 @@ function claudeReading(out: string): Reading | undefined {
   const sessionMatch = claudeSessionLine.exec(text)
   const weeklyMatch = claudeWeeklyLine.exec(text)
   if (!sessionMatch && !weeklyMatch) return undefined
+  const nextSection = (start: number) => {
+    const rest = text.slice(start)
+    const after = /\nCurrent\s+/i.exec(rest)
+    return after ? rest.slice(0, after.index) : rest
+  }
+  const sessionReset = sessionMatch ? claudeTextReset(nextSection(sessionMatch.index), now) : 0
+  const longReset = weeklyMatch ? claudeTextReset(nextSection(weeklyMatch.index), now) : 0
   return {
     session: sessionMatch ? Number(sessionMatch[1]) : One.unknown,
-    sessionReset: 0,
-    ...(weeklyMatch ? { long: Number(weeklyMatch[1]), longReset: 0 } : {}),
+    sessionReset,
+    ...(weeklyMatch ? { long: Number(weeklyMatch[1]), longReset } : {}),
     longDays: vendors.Claude.longDays,
   }
 }
@@ -394,19 +489,36 @@ function claudeReading(out: string): Reading | undefined {
 function agyReading(output: AgyUsageOutput): Reading | undefined {
   if (output.status !== "SUCCESS") return undefined
   const groups = output.command?.data?.groups ?? []
-  const group = groups.find((each) => (each.name ?? "").toLowerCase().includes("gemini")) ?? groups[0]
-  const buckets = group?.buckets ?? []
-  if (buckets.length === 0) return undefined
-  let reading: Reading = { session: One.unknown, sessionReset: 0, longDays: vendors.Antigravity.longDays }
-  for (const bucket of buckets) {
-    if (bucket.disabled || typeof bucket.remaining_fraction !== "number" || !Number.isFinite(bucket.remaining_fraction)) continue
-    const used = Math.round((1 - bucket.remaining_fraction) * 100)
-    const resets = dated(bucket.reset_time ?? "")
-    if (bucket.window === "5h") reading = { ...reading, session: used, sessionReset: resets }
-    else if (bucket.window === "weekly") reading = { ...reading, long: used, longReset: resets, longDays: 7 }
-    else if (bucket.window === "daily") reading = { ...reading, long: used, longReset: resets, longDays: 1 }
+  let session: number | undefined = undefined
+  let sessionReset = 0
+  let long: number | undefined = undefined
+  let longReset = 0
+  let longDays = vendors.Antigravity.longDays
+  for (const group of groups) {
+    for (const bucket of group.buckets ?? []) {
+      if (bucket.disabled || typeof bucket.remaining_fraction !== "number" || !Number.isFinite(bucket.remaining_fraction)) continue
+      const used = Math.round((1 - bucket.remaining_fraction) * 100)
+      const resets = dated(bucket.reset_time ?? "")
+      if (bucket.window === "5h") {
+        if (session === undefined || used > session || (used === session && resets > sessionReset)) {
+          session = used
+          sessionReset = resets
+        }
+      } else if (bucket.window === "weekly" || bucket.window === "daily") {
+        const days = bucket.window === "daily" ? 1 : 7
+        if (long === undefined || used > long || (used === long && resets > longReset)) {
+          long = used
+          longReset = resets
+          longDays = days
+        }
+      }
+    }
   }
-  return reading
+  if (session === undefined && long === undefined) return undefined
+  return {
+    ...(session !== undefined ? { session, sessionReset } : {}),
+    ...(long !== undefined ? { long, longReset, longDays } : {}),
+  }
 }
 
 effect function usage(entry: AccountEntry) {
@@ -414,7 +526,7 @@ effect function usage(entry: AccountEntry) {
     const host = try Host
     const ran = try cli(entry, claudeUsageArgs, { timeout: probeSeconds, cwd: entry.local ? host.support : homeOf(host.support, entry) })
     if (ran.code !== 0) return undefined
-    return claudeReading(ran.out)
+    return claudeReading(ran.out, try seconds())
   }
   if (entry.provider === "ChatGPT") {
     const [limits] = try asked(entry, ["app-server", ...codexConfigArgs(entry)], ["account/rateLimits/read"])
@@ -454,8 +566,9 @@ effect function who(entry: AccountEntry) {
     const ran = try cli(entry, ["auth", "status"], { timeout: probeSeconds })
     const status = Schema.decodeUnknownOption(ClaudeStatus)(parsed(ran.out))
     if (Option.isNone(status)) {
-      if (ran.code !== 0) throw new HostFailed({ what: "claude auth status", why: ran.err.trim() || `exit ${ran.code}` })
-      return gone
+      const text = `${ran.out}\n${ran.err}`.trim()
+      if (claudeLoggedOut.test(text)) return gone
+      throw new HostFailed({ what: "claude auth status", why: text || `exit ${ran.code}` })
     }
     if (!status.value.loggedIn) return gone
     const ends = status.value.loginExpiresAt
@@ -465,32 +578,37 @@ effect function who(entry: AccountEntry) {
     const ran = try cli(entry, ["login", "status", ...codexConfigArgs(entry)], { timeout: probeSeconds })
     if (ran.code !== 0) {
       const text = `${ran.out}\n${ran.err}`.trim()
-      if (text === "" || codexLoggedOut.test(text)) return gone
-      throw new HostFailed({ what: "codex login status", why: text })
+      if (codexLoggedOut.test(text)) return gone
+      throw new HostFailed({ what: "codex login status", why: text || `exit ${ran.code}` })
     }
     const [account] = asked(entry, ["app-server", ...codexConfigArgs(entry)], ["account/read"]) catch () => [undefined]
     const read = Option.getOrUndefined(Schema.decodeUnknownOption(CodexRead)(account))?.account
     return { alive: true, label: read?.email ?? "", plan: read?.planType ?? "", ends: 0 }
   }
   if (entry.provider === "Grok") {
-    const host = try Host
     if (entry.local) return gone
-    const held = Schema.decodeUnknownOption(Schema.Record(Schema.String, GrokSignIn))(parsed(try host.read(`${homeOf(host.support, entry)}/auth.json`)))
-    const emails = Option.isSome(held) ? Object.values(held.value).map((one) => one.email ?? "") : []
-    if (emails.length === 0) return gone
-    const [billing] = asked(entry, ["agent", "stdio"], ["x.ai/billing"]) catch () => [undefined]
-    const plan = Option.getOrUndefined(Schema.decodeUnknownOption(GrokBilling)(billing))?.subscriptionTier ?? ""
-    return { alive: true, label: emails.find((email) => email !== "") ?? "", plan, ends: 0 }
+    const [answer] = try askedRaw(entry, ["agent", "stdio"], ["x.ai/billing"])
+    const billing = Option.getOrUndefined(Schema.decodeUnknownOption(GrokBilling)(answer?.result))
+    if (billing !== undefined) {
+      return { alive: true, label: billing.email ?? "", plan: billing.subscriptionTier ?? "", ends: 0 }
+    }
+    const why = answer?.error ?? ""
+    if (grokLoggedOut.test(why)) return gone
+    throw new HostFailed({ what: "grok agent stdio", why: why || "no response from grok billing" })
   }
   const ran = try cli(entry, ["usage", "--json"], { timeout: probeSeconds })
   if (ran.code !== 0) {
     const text = `${ran.out}\n${ran.err}`.trim()
-    if (text === "" || agyLoggedOut.test(text)) return gone
-    throw new HostFailed({ what: "agy usage --json", why: text })
+    if (agyLoggedOut.test(text)) return gone
+    throw new HostFailed({ what: "agy usage --json", why: text || `exit ${ran.code}` })
   }
   const decoded = Schema.decodeUnknownOption(AgyUsageOutput)(parsed(ran.out))
-  if (Option.isNone(decoded) || decoded.value.status !== "SUCCESS") return gone
-  return { alive: true, label: entry.local ? "Google account (local)" : "Google account", plan: "", ends: 0 }
+  if (Option.isSome(decoded) && decoded.value.status === "SUCCESS") {
+    return { alive: true, label: entry.local ? "Google account (local)" : "Google account", plan: "", ends: 0 }
+  }
+  const text = `${Option.isSome(decoded) ? `${decoded.value.error ?? ""}\n${decoded.value.response ?? ""}` : ""}\n${ran.out}\n${ran.err}`.trim()
+  if (agyLoggedOut.test(text)) return gone
+  throw new HostFailed({ what: "agy usage --json", why: text || "unexpected agy usage output" })
 }
 
 const lapsesAt = (seen: Seen, now: number) => (seen.ends > 0 ? Math.min(seen.ends, now + keepAlive) : now + keepAlive)
@@ -517,7 +635,7 @@ effect function loggedIn(entry: AccountEntry, heard: (line: string) => void) {
 effect function arrived(entry: AccountEntry) {
   const probe = effect () => who(entry) catch effect (error) => {
     if (reasonOf(error) === "Missing") throw new NotInstalled({ program: vendors[entry.provider].program })
-    throw error
+    return gone
   }
   let seen = try probe()
   while (!seen.alive) {
@@ -608,11 +726,11 @@ export effect function takeLocal(provider: Provider) {
   const entry: AccountEntry = { id, provider, label: seen.label || `${provider} (local)`, plan: seen.plan, ends: seen.ends, local: true }
   let committed = false
   const added = try onExit(effect {
-    try send(id, { type: "signIn", provider, expires })
     try locked(`roster/${provider}`, effect {
       if ((try listed()).accounts.some((held) => held.provider === provider && held.local)) {
         throw new SignInFailed({ why: `the local ${provider} account is already added` })
       }
+      try send(id, { type: "signIn", provider, expires })
       try tell(provider, { type: "add", id }, (directory) => ({
         ...directory,
         accounts: [...directory.accounts, entry],
@@ -635,8 +753,8 @@ export effect function add(provider: Provider) {
   let committed = false
   const added = try onExit(effect {
     const { seen, expires } = try signedIn(blank)
-    try send(id, { type: "signIn", provider, expires })
     try locked(`roster/${provider}`, effect {
+      try send(id, { type: "signIn", provider, expires })
       const ordinal = (try listed()).accounts.filter((held) => held.provider === provider).length + 1
       try tell(provider, { type: "add", id }, (directory) => ({
         ...directory,
@@ -676,19 +794,38 @@ export effect function readUsage(id: string) {
 }
 
 export effect function refreshUsage() {
-  for (const entry of (try listed()).accounts) {
-    readUsage(entry.id) catch () => undefined
-  }
+  const memo = try here()
+  const entries = (try listed()).accounts
+  try forEach(entries, effect (entry) => effect {
+    try readUsage(entry.id)
+    const at = try seconds()
+    try sync(() => { memo.lastRead.set(entry.id, at) })
+  } catch () => undefined, { concurrency: 4, discard: true })
 }
 
 export effect function ranOut(id: string, window: Window | "", resets: number) {
   const entry = try entryOf(id)
   const now = try seconds()
   const state = try settled(entry)
+  if (One.spent(state)) {
+    if (resets > now) {
+      const full: Window = window !== "" ? window : state.session >= One.full && One.hasSession(entry.provider) ? "session" : "long"
+      if (full === "session" && One.hasSession(entry.provider) && state.sessionReset <= now) return try took(id, { sessionReset: resets })
+      if (full === "long" && state.longReset <= now) return try took(id, { longReset: resets })
+    }
+    return state
+  }
   const fresh = usage(entry) catch () => undefined
   const next = { ...state, longDays: vendors[entry.provider].longDays, ...fresh }
-  if (One.spent(next)) return try took(id, next)
   const full: Window = window !== "" ? window : One.hasSession(entry.provider) ? "session" : "long"
+  if (One.spent(next)) {
+    const merged: Reading = {
+      ...next,
+      ...(next.session >= One.full && next.sessionReset <= now && resets > now && (window === "" || window === "session") ? { sessionReset: resets } : {}),
+      ...(next.long >= One.full && next.longReset <= now && resets > now && (window === "" || window === "long") ? { longReset: resets } : {}),
+    }
+    return try took(id, merged)
+  }
   if (full === "session" && One.hasSession(entry.provider)) return try took(id, { ...next, session: One.full, sessionReset: resets > now ? resets : next.sessionReset })
   return try took(id, { ...next, long: One.full, longReset: resets > now ? resets : next.longReset })
 }
@@ -701,8 +838,8 @@ export effect function lapsed(id: string) {
 
 export effect function choose(id: string) {
   const entry = try entryOf(id)
-  const state = try settled(entry)
   try locked(`roster/${entry.provider}`, effect {
+    const state = try settledLocked(entry)
     const roster = try rosterOf(entry.provider)
     if (roster.active === id || !Many.canChoose(roster, id, !One.room(state))) return
     try tell(entry.provider, { type: "choose", id, spent: !One.room(state) })
@@ -738,8 +875,12 @@ effect function unassigned(id: string) {
 }
 
 export effect function remove(id: string) {
+  const memo = try here()
   const initial = try entryOf(id)
-  const { entry, state } = try locked(`roster/${initial.provider}`, effect {
+  const entry = try locked(`roster/${initial.provider}`, effect {
+    if ((memo.activeRuns.get(id) ?? 0) > 0) {
+      throw new AccountBusy({ id, why: "this account is running a task right now — wait for it to finish or stop the project first" })
+    }
     const found = try entryOf(id)
     const current = try stateOf(id)
     const roster = try rosterOf(found.provider)
@@ -752,13 +893,97 @@ export effect function remove(id: string) {
     else if (roster.held === 1) try tell(found.provider, { type: "removeActive", heir: "", heirSpent: false }, drop)
     else if (Many.readyOthers(roster) > 0) try tell(found.provider, { type: "removeActive", heir: try heirOf(found.provider, id), heirSpent: false }, drop)
     else try tell(found.provider, { type: "removeActive", heir: (try listed()).accounts.find((held) => held.provider === found.provider && held.id !== id)?.id ?? "", heirSpent: true }, drop)
-    return { entry: found, state: current }
+    if (One.canSignOut(current)) try ignore(send(id, { type: "signOut" }))
+    return found
   })
-  if (One.canSignOut(state)) try ignore(send(id, { type: "signOut" }))
   try unassigned(id)
   const vendor = vendors[entry.provider]
   if (!entry.local && vendor.logout.length > 0) try ignore(cli(entry, vendor.logout, { timeout: 60 }))
   try ignore(discard(entry))
+  try sync(() => {
+    memo.lastRead.delete(id)
+    memo.locks.delete(id)
+    memo.agentLocks.delete(id)
+    memo.activeRuns.delete(id)
+    memo.claimed.delete(id)
+  })
+}
+
+export effect function reconcileRosters() {
+  if ((try World).directory.unreadable) return
+  for (const provider of providers) {
+    try locked(`roster/${provider}`, effect {
+      const entries = (try listed()).accounts.filter((held) => held.provider === provider)
+      const listedIds = new Set(entries.map((held) => held.id))
+      const initialRoster = try rosterOf(provider)
+      for (const id of [...initialRoster.members]) {
+        if (listedIds.has(id)) continue
+        const current = try rosterOf(provider)
+        if (!current.members.includes(id)) continue
+        if (current.active !== id) {
+          const spent = Many.spentOthers(current) > 0 && (Many.readyOthers(current) === 0 || !One.room(try stateOf(id)))
+          if (Many.canRemoveOther(current, id, spent)) try ignore(sendRoster(provider, { type: "removeOther", id, spent }))
+        } else if (current.held === 1) {
+          if (Many.canRemoveActive(current, "", false)) try ignore(sendRoster(provider, { type: "removeActive", heir: "", heirSpent: false }))
+        } else {
+          const heirSpent = Many.readyOthers(current) === 0
+          const heir = heirSpent
+            ? (current.members.find((other) => other !== id) ?? "")
+            : ((try heirOf(provider, id)) || (current.members.find((other) => other !== id) ?? ""))
+          if (Many.canRemoveActive(current, heir, heirSpent)) try ignore(sendRoster(provider, { type: "removeActive", heir, heirSpent }))
+        }
+      }
+      for (const entry of entries) {
+        const current = try rosterOf(provider)
+        if (!current.members.includes(entry.id) && Many.canAdd(current, entry.id)) {
+          try ignore(sendRoster(provider, { type: "add", id: entry.id }))
+        }
+      }
+      const synced = try rosterOf(provider)
+      if (synced.held === 0) return
+      const rooms = new Map<string, boolean>()
+      for (const id of synced.members) rooms.set(id, One.room(try stateOf(id)))
+      for (let step = 0; step < synced.held * 2 + 4; step += 1) {
+        const current = try rosterOf(provider)
+        if (current.held === 0) break
+        const activeRoom = rooms.get(current.active) === true
+        const actualReadyOthers = current.members.filter((id) => id !== current.active && rooms.get(id) === true).length
+        const modelReadyOthers = Many.readyOthers(current)
+        if (modelReadyOthers > actualReadyOthers) {
+          const other = current.members.find((id) => id !== current.active && rooms.get(id) !== true) ?? current.members.find((id) => id !== current.active)
+          if (other !== undefined && Many.canRunOutOther(current, other)) {
+            try ignore(sendRoster(provider, { type: "runOutOther", id: other }))
+            continue
+          }
+          break
+        }
+        if (modelReadyOthers < actualReadyOthers) {
+          const other = current.members.find((id) => id !== current.active && rooms.get(id) === true) ?? current.members.find((id) => id !== current.active)
+          if (other !== undefined && Many.canComeBackOther(current, other)) {
+            try ignore(sendRoster(provider, { type: "comeBackOther", id: other }))
+            continue
+          }
+          break
+        }
+        if (!activeRoom && !current.activeSpent) {
+          const heir = Many.switches(current) ? try heirOf(provider, current.active) : ""
+          if (Many.canRunOutActive(current, heir)) {
+            try ignore(sendRoster(provider, { type: "runOutActive", heir }))
+            continue
+          }
+          break
+        }
+        if (activeRoom && current.activeSpent) {
+          if (Many.canComeBackActive(current)) {
+            try ignore(sendRoster(provider, { type: "comeBackActive" }))
+            continue
+          }
+          break
+        }
+        break
+      }
+    })
+  }
 }
 
 effect function kept(entry: AccountEntry) {
@@ -766,7 +991,6 @@ effect function kept(entry: AccountEntry) {
   const now = try seconds()
   const state = try settled(entry)
   if (state.login !== "SignedIn") return
-  if ((memo.activeRuns.get(entry.id) ?? 0) > 0) return
   if (One.renewDue(state, now)) {
     const seen = try who(entry)
     if (!seen.alive || (seen.ends > 0 && now >= seen.ends)) {
@@ -776,15 +1000,18 @@ effect function kept(entry: AccountEntry) {
     }
     if (One.canRenew(state, lapsesAt(seen, now))) try change(entry, { type: "renew", expires: lapsesAt(seen, now) })
   }
+  if ((memo.activeRuns.get(entry.id) ?? 0) > 0) return
   const last = memo.lastRead.get(entry.id)
   if (last === undefined || now - last >= readEverySeconds) {
+    readUsage(entry.id) catch effect (error) => {
+      try sync(() => { memo.lastRead.set(entry.id, now - readEverySeconds + readRetrySeconds) })
+      throw error
+    }
     try sync(() => { memo.lastRead.set(entry.id, now) })
-    try readUsage(entry.id)
   }
 }
 
 export effect function tick() {
-  for (const entry of (try listed()).accounts) {
-    kept(entry) catch effect (error) => { try note(log, `${entry.label}: ${error._tag}`, "Bad") }
-  }
+  const entries = (try listed()).accounts
+  try forEach(entries, effect (entry) => kept(entry) catch effect (error) => { try note(log, `${entry.label}: ${error._tag}`, "Bad") }, { concurrency: 4, discard: true })
 }

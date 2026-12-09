@@ -1,6 +1,6 @@
-import { tokenLogin, type SimGitHub } from "./github.ts";
+import { isOAuthToken, tokenLogin, type SimGitHub } from "./github.ts";
 import { answered, bearer, sentJson, type Part } from "./part.ts";
-import { simPull, simRepo, since, validPullTarget, type SimPull, type SimRepo, type SimRepos, type SimReview } from "./repos.ts";
+import { repoNamed, simPull, simRepo, since, validPullTarget, type SimPull, type SimRepo, type SimRepos, type SimReview } from "./repos.ts";
 
 export interface SimGap {
   readonly slug: string;
@@ -36,8 +36,8 @@ const said = (sent: unknown, field: string): string | undefined => {
 const diffOf = (pull: SimPull): string => pull.files.map((file) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-export const before = 1\n+export const after = 2`).join("\n");
 
 function paged<T>(items: readonly T[], url: URL): T[] {
-  const size = Number(url.searchParams.get("per_page") ?? "30");
-  const page = Number(url.searchParams.get("page") ?? "1");
+  const size = Math.min(100, Number(url.searchParams.get("per_page") ?? "30") || 30);
+  const page = Math.max(1, Number(url.searchParams.get("page") ?? "1") || 1);
   return items.slice((page - 1) * size, page * size);
 }
 
@@ -102,9 +102,15 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
       if (url.origin !== "https://api.github.com") return undefined;
       if (repos.limited) return answered({ message: "API rate limit exceeded for user." }, 403, { "x-ratelimit-remaining": "0" });
       const [, root, owner, name, ...rest] = url.pathname.split("/");
-      const repo = repos.repos.get(`${owner ?? ""}/${name ?? ""}`);
-      const login = tokenLogin(github, bearer(ask));
+      const repo = repoNamed(repos, `${owner ?? ""}/${name ?? ""}`);
+      const token = bearer(ask);
+      const login = tokenLogin(github, token);
       if (root !== "repos" || !repo || !login || (repo.isPrivate && !repo.may[login])) return undefined;
+      if (repo.oauthRestricted && isOAuthToken(token) && (ask.method !== "GET" || repo.isPrivate)) {
+        return answered({
+          message: `Although you appear to have the correct authorization credentials, the \`${owner ?? ""}\` organization has enabled OAuth App access restrictions, meaning that data access to third-parties is limited. For more information on these restrictions, including how to enable this app, visit https://docs.github.com/articles/restricting-access-to-your-organization-s-data/`,
+        }, 403);
+      }
       const now = since(repos, at);
       const path = rest.join("/");
       if (path === "issues" && ask.method === "GET") {
@@ -142,7 +148,7 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
       if (rest.length === 2 && ask.method === "GET" && ask.headers?.accept === "application/vnd.github.diff") return { status: 200, body: diffOf(pull), headers: {} };
       if (rest[2] === "reviews" && ask.method === "GET") {
         const extra: SimReview[] = (funded.reviews.get(ref) ?? []).filter((reviewer) => !pull.reviews.some((entry) => entry.login === reviewer)).map((reviewer) => ({ login: reviewer, type: "User", state: "COMMENTED" }));
-        return answered([...pull.reviews, ...extra].map((review) => ({ user: { login: review.login, type: review.type ?? "User" }, state: review.state })));
+        return answered(paged([...pull.reviews, ...extra].map((review) => ({ user: { login: review.login, type: review.type ?? "User" }, state: review.state })), url));
       }
       if (rest[2] === "reviews" && ask.method === "POST") {
         funded.reviews.set(ref, [...(funded.reviews.get(ref) ?? []), login]);

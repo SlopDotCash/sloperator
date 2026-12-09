@@ -541,7 +541,7 @@ export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Par
             const periodDays = vendors.grokPeriod === "monthly" ? 30 : known.longDays;
             const periodType = vendors.grokPeriod === "monthly" ? "USAGE_PERIOD_TYPE_MONTHLY" : "USAGE_PERIOD_TYPE_WEEKLY";
             const end = seat.long.resets || at + periodDays * day;
-            return { config: { creditUsagePercent: seat.long.used, currentPeriod: { type: periodType, start: new Date(end - periodDays * day).toISOString(), end: new Date(end).toISOString() } }, subscriptionTier: seat.plan };
+            return { email: seat.email, config: { creditUsagePercent: seat.long.used, currentPeriod: { type: periodType, start: new Date(end - periodDays * day).toISOString(), end: new Date(end).toISOString() } }, subscriptionTier: seat.plan };
           }
           return undefined;
         });

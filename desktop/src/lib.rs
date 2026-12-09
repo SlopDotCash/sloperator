@@ -1,9 +1,9 @@
-use std::collections::{HashMap, HashSet};
-use std::os::unix::fs::PermissionsExt;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -35,21 +35,33 @@ const MAIN_WINDOW: &str = "main";
 const TRAY: &str = "main";
 const PATH_MARK: &str = "__SLOPERATOR_PATH__";
 const ITEM_NOT_FOUND: i32 = -25300;
-const PATH_WAIT: Duration = Duration::from_secs(30);
+const PATH_WAIT_FAST: Duration = Duration::from_secs(5);
+const PATH_WAIT_INTERACTIVE: Duration = Duration::from_secs(8);
 const PATH_RETRY: Duration = Duration::from_secs(60);
 const ANSWER_WAIT: u64 = 30;
 const INSTALL_TIMEOUT: u64 = 300;
+const MIN_REQUEST_TIMEOUT_SECS: u64 = 1;
+const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 60;
+const MAX_REQUEST_TIMEOUT_SECS: u64 = 600;
 const GRACE: Duration = Duration::from_secs(2);
+const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(500);
+const PIPE_KILL_GRACE: Duration = Duration::from_millis(250);
+const EARLY_STOP_TTL: Duration = Duration::from_secs(30);
+const QUIT_FLUSH_GRACE: Duration = Duration::from_millis(250);
 const STOP_WAIT: Duration = Duration::from_secs(6);
 const TTY_PAUSE: Duration = Duration::from_millis(250);
 const TRAY_LINES: usize = 8;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_HEAD_OUTPUT_BYTES: usize = 1024 * 1024;
+const MARKER_RESERVE_BYTES: usize = 72;
+const HEAD_TAIL_MIN_LIMIT: usize = 256;
+const MAX_SHELL_PATH_BYTES: usize = 64 * 1024;
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 const MAX_REDIRECTS: usize = 10;
 
-const ALLOWED_PROGRAMS: &[&str] = &["claude", "codex", "grok", "agy", "gh", "git", "boat", "ssh"];
+const ALLOWED_PROGRAMS: &[&str] = &["claude", "codex", "grok", "agy", "gh", "git", "boat"];
 
 const ALLOWED_HOSTS: &[&str] = &[
     "api.github.com",
@@ -62,8 +74,7 @@ const ALLOWED_HOSTS: &[&str] = &[
     "raw.githubusercontent.com",
 ];
 
-const ALLOWED_HOST_SUFFIXES: &[&str] =
-    &[".actions.githubusercontent.com", ".blob.core.windows.net"];
+const ALLOWED_HOST_SUFFIXES: &[&str] = &[".actions.githubusercontent.com"];
 
 static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 static INSTALL_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -81,6 +92,8 @@ extern "C" {
 struct Found {
     path: Option<String>,
     tried: Option<Instant>,
+    inflight: Option<watch::Receiver<Option<Option<String>>>>,
+    generation: u64,
 }
 
 struct Running {
@@ -92,9 +105,12 @@ struct Running {
 
 #[derive(Default)]
 struct Host {
-    path: tokio::sync::Mutex<Found>,
+    path: Arc<tokio::sync::Mutex<Found>>,
     http: OnceCell<reqwest::Client>,
     running: Mutex<HashMap<String, Running>>,
+    early_stops: Mutex<HashMap<String, Instant>>,
+    attention_lines: Mutex<Vec<String>>,
+    quitting: AtomicBool,
 }
 
 struct RunGuard<'a> {
@@ -118,6 +134,13 @@ struct ProcessTree {
 }
 
 impl ProcessTree {
+    fn include_pgid(&mut self, pgid: i32) {
+        let our_pgid = unsafe { libc::getpgrp() };
+        if pgid > 0 && pgid != our_pgid && !self.pgids.contains(&pgid) {
+            self.pgids.push(pgid);
+        }
+    }
+
     fn extend(&mut self, other: ProcessTree) {
         for pid in other.pids {
             if !self.pids.contains(&pid) {
@@ -185,6 +208,8 @@ enum Heard {
 
 #[derive(Deserialize)]
 struct Ask {
+    #[serde(default)]
+    id: Option<String>,
     method: String,
     url: String,
     #[serde(default)]
@@ -195,6 +220,13 @@ struct Ask {
     #[serde(default)]
     binary: bool,
     timeout: Option<u64>,
+}
+
+#[derive(Clone, Serialize)]
+struct TrayNavigate {
+    id: String,
+    index: Option<usize>,
+    line: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -217,60 +249,152 @@ fn home() -> PathBuf {
         .unwrap_or_default()
 }
 
-fn login_shell_command(shell: &str) -> (String, Vec<String>) {
+fn login_shell_command_for(shell: &str, interactive: bool) -> (String, Vec<String>) {
     let name = Path::new(shell)
         .file_name()
         .and_then(|part| part.to_str())
         .unwrap_or("");
+    let posix_flag = if interactive { "-lic" } else { "-lc" };
     match name {
-        "fish" => (
-            shell.to_owned(),
-            vec![
-                "-l".to_owned(),
-                "-i".to_owned(),
-                "-c".to_owned(),
-                format!("printf '{PATH_MARK}%s{PATH_MARK}' (string join : -- $PATH)"),
-            ],
-        ),
+        "fish" => {
+            let mut args = vec!["-l".to_owned()];
+            if interactive {
+                args.push("-i".to_owned());
+            }
+            args.push("-c".to_owned());
+            args.push(format!(
+                "printf '{PATH_MARK}%s{PATH_MARK}' (string join : -- $PATH)"
+            ));
+            (shell.to_owned(), args)
+        }
         "zsh" | "bash" | "sh" | "dash" | "ksh" | "mksh" => (
             shell.to_owned(),
             vec![
-                "-lic".to_owned(),
+                posix_flag.to_owned(),
                 format!("printf '{PATH_MARK}%s{PATH_MARK}' \"$PATH\""),
             ],
         ),
         _ => (
             "/bin/zsh".to_owned(),
             vec![
-                "-lic".to_owned(),
+                posix_flag.to_owned(),
                 format!("printf '{PATH_MARK}%s{PATH_MARK}' \"$PATH\""),
             ],
         ),
     }
 }
 
-async fn ask_shell_path(program: &str, args: &[String]) -> Option<String> {
-    let asked = Command::new(program)
+fn login_shell_command(shell: &str) -> (String, Vec<String>) {
+    login_shell_command_for(shell, true)
+}
+
+struct GroupKillGuard {
+    pid: i32,
+}
+
+impl GroupKillGuard {
+    fn disarm(&mut self) {
+        self.pid = 0;
+    }
+}
+
+impl Drop for GroupKillGuard {
+    fn drop(&mut self) {
+        if self.pid > 0 {
+            let tree = collect_group_tree(self.pid);
+            signal_tree(&tree, libc::SIGKILL);
+        }
+    }
+}
+
+async fn ask_shell_path(program: &str, args: &[String], wait: Duration) -> Option<String> {
+    let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .process_group(0)
         .kill_on_drop(true)
-        .output();
-    let output = tokio::time::timeout(PATH_WAIT, asked).await.ok()?.ok()?;
-    let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+        .spawn()
+        .ok()?;
+    let pid = child
+        .id()
+        .and_then(|id| i32::try_from(id).ok())
+        .unwrap_or(0);
+    let mut guard = GroupKillGuard { pid };
+    let stdout = child.stdout.take()?;
+    let mut reader = Some(tokio::spawn(async move {
+        let mut bytes = Vec::new();
+        let _ = stdout
+            .take(MAX_SHELL_PATH_BYTES as u64)
+            .read_to_end(&mut bytes)
+            .await;
+        bytes
+    }));
+    let wait_fut = child.wait();
+    tokio::pin!(wait_fut);
+    let exited = tokio::time::timeout(wait, &mut wait_fut).await;
+    let bytes = match exited {
+        Ok(Ok(_)) => {
+            let read = match reader.as_mut() {
+                Some(handle) => tokio::time::timeout(PIPE_KILL_GRACE, handle).await,
+                None => return None,
+            };
+            match read {
+                Ok(Ok(bytes)) => {
+                    guard.disarm();
+                    bytes
+                }
+                Ok(Err(_)) => {
+                    let tree = collect_group_tree(pid);
+                    signal_tree(&tree, libc::SIGKILL);
+                    guard.disarm();
+                    return None;
+                }
+                Err(_) => {
+                    let tree = collect_group_tree(pid);
+                    signal_tree(&tree, libc::SIGKILL);
+                    if let Some(handle) = reader.take() {
+                        handle.abort();
+                        let _ = handle.await;
+                    }
+                    guard.disarm();
+                    return None;
+                }
+            }
+        }
+        Ok(Err(_)) | Err(_) => {
+            ended(pid, &mut wait_fut).await;
+            if let Some(handle) = reader.take() {
+                handle.abort();
+                let _ = handle.await;
+            }
+            guard.disarm();
+            return None;
+        }
+    };
+    let printed = String::from_utf8_lossy(&bytes).into_owned();
     let path = printed.split(PATH_MARK).nth(1)?;
     (!path.is_empty()).then(|| path.to_owned())
 }
 
 async fn login_shell_path() -> Option<String> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let (program, args) = login_shell_command(&shell);
-    if let Some(path) = ask_shell_path(&program, &args).await {
+    let (program, fast_args) = login_shell_command_for(&shell, false);
+    if let Some(path) = ask_shell_path(&program, &fast_args, PATH_WAIT_FAST).await {
+        return Some(path);
+    }
+    let (_, interactive_args) = login_shell_command(&shell);
+    if let Some(path) = ask_shell_path(&program, &interactive_args, PATH_WAIT_INTERACTIVE).await {
         return Some(path);
     }
     if program != "/bin/zsh" {
-        let (fallback, fallback_args) = login_shell_command("/bin/zsh");
-        return ask_shell_path(&fallback, &fallback_args).await;
+        let (fallback, fallback_fast) = login_shell_command_for("/bin/zsh", false);
+        if let Some(path) = ask_shell_path(&fallback, &fallback_fast, PATH_WAIT_FAST).await {
+            return Some(path);
+        }
+        let (_, fallback_interactive) = login_shell_command("/bin/zsh");
+        return ask_shell_path(&fallback, &fallback_interactive, PATH_WAIT_INTERACTIVE).await;
     }
     None
 }
@@ -278,6 +402,11 @@ async fn login_shell_path() -> Option<String> {
 fn widened(found: &str) -> String {
     let near = [
         ".local/bin",
+        ".volta/bin",
+        ".local/share/mise/shims",
+        "Library/pnpm",
+        ".fnm/current/bin",
+        ".nvm/current/bin",
         ".bun/bin",
         ".grok/bin",
         ".asdf/shims",
@@ -304,19 +433,41 @@ fn widened(found: &str) -> String {
 }
 
 async fn path_of(host: &Host) -> String {
-    let mut found = host.path.lock().await;
-    if let Some(path) = &found.path {
-        return path.clone();
-    }
-    let waiting = found
-        .tried
-        .is_some_and(|tried| tried.elapsed() < PATH_RETRY);
-    if !waiting {
-        found.tried = Some(Instant::now());
-        if let Some(asked) = login_shell_path().await {
-            let path = widened(&asked);
-            found.path = Some(path.clone());
-            return path;
+    let mut rx = {
+        let mut found = host.path.lock().await;
+        if let Some(path) = &found.path {
+            return path.clone();
+        }
+        if let Some(inflight) = &found.inflight {
+            inflight.clone()
+        } else if found
+            .tried
+            .is_some_and(|tried| tried.elapsed() < PATH_RETRY)
+        {
+            return widened(&std::env::var("PATH").unwrap_or_default());
+        } else {
+            let (tx, rx) = watch::channel(None);
+            let generation = found.generation;
+            found.inflight = Some(rx.clone());
+            let shared = Arc::clone(&host.path);
+            tokio::spawn(async move {
+                let asked = login_shell_path().await.map(|raw| widened(&raw));
+                {
+                    let mut state = shared.lock().await;
+                    if state.generation == generation {
+                        state.tried = Some(Instant::now());
+                        state.path = asked.clone();
+                        state.inflight = None;
+                    }
+                }
+                let _ = tx.send_replace(Some(asked));
+            });
+            rx
+        }
+    };
+    if let Ok(done) = rx.wait_for(|value| value.is_some()).await {
+        if let Some(Some(path)) = done.as_ref() {
+            return path.clone();
         }
     }
     widened(&std::env::var("PATH").unwrap_or_default())
@@ -324,8 +475,10 @@ async fn path_of(host: &Host) -> String {
 
 async fn invalidate_path(host: &Host) {
     let mut found = host.path.lock().await;
+    found.generation = found.generation.wrapping_add(1);
     found.path = None;
     found.tried = None;
+    found.inflight = None;
 }
 
 fn runs(file: &Path) -> bool {
@@ -475,9 +628,22 @@ fn valid_subdomain_prefix(prefix: &str) -> bool {
         })
 }
 
+fn is_allowed_azure_actions_host(lowered: &str) -> bool {
+    lowered
+        .strip_suffix(".blob.core.windows.net")
+        .is_some_and(|prefix| {
+            prefix
+                .strip_prefix("productionresultssa")
+                .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
 fn is_allowed_host(host: &str) -> bool {
     let lowered = host.to_ascii_lowercase();
     if ALLOWED_HOSTS.contains(&lowered.as_str()) {
+        return true;
+    }
+    if is_allowed_azure_actions_host(&lowered) {
         return true;
     }
     ALLOWED_HOST_SUFFIXES.iter().any(|suffix| {
@@ -485,6 +651,31 @@ fn is_allowed_host(host: &str) -> bool {
             .strip_suffix(suffix)
             .is_some_and(valid_subdomain_prefix)
     })
+}
+
+fn request_timeout_secs(timeout: Option<u64>) -> u64 {
+    timeout
+        .unwrap_or(DEFAULT_REQUEST_TIMEOUT_SECS)
+        .clamp(MIN_REQUEST_TIMEOUT_SECS, MAX_REQUEST_TIMEOUT_SECS)
+}
+
+fn is_blocked_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    upper == "PATH"
+        || upper.starts_with("DYLD_")
+        || upper.starts_with("LD_")
+        || upper == "IFS"
+        || upper == "ENV"
+        || upper == "BASH_ENV"
+}
+
+fn validate_command_env(env: &HashMap<String, String>) -> Result<(), Failure> {
+    for key in env.keys() {
+        if is_blocked_env_key(key) {
+            return Err(failed(format!("environment variable {key} is not allowed")));
+        }
+    }
+    Ok(())
 }
 
 fn validate_url(url: &reqwest::Url) -> Result<(), Failure> {
@@ -580,6 +771,12 @@ fn collect_tree(root: i32) -> ProcessTree {
     ProcessTree { pids: order, pgids }
 }
 
+fn collect_group_tree(pid: i32) -> ProcessTree {
+    let mut tree = collect_tree(pid);
+    tree.include_pgid(pid);
+    tree
+}
+
 fn signal_tree(tree: &ProcessTree, sig: libc::c_int) {
     for &pgid in &tree.pgids {
         if pgid > 0 {
@@ -602,6 +799,14 @@ fn pid_alive(pid: i32) -> bool {
         return false;
     }
     let rc = unsafe { libc::kill(pid, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+fn pgid_alive(pgid: i32) -> bool {
+    if pgid <= 0 {
+        return false;
+    }
+    let rc = unsafe { libc::killpg(pgid, 0) };
     rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
@@ -641,20 +846,194 @@ fn plain(raw: &[u8]) -> String {
     kept.trim().to_owned()
 }
 
-fn push_bounded(kept: &Mutex<Vec<u8>>, bytes: &[u8], limit: usize) {
-    if let Ok(mut all) = kept.lock() {
-        let remaining = limit.saturating_sub(all.len());
-        if remaining > 0 {
-            let take = bytes.len().min(remaining);
-            all.extend_from_slice(&bytes[..take]);
+fn trim_trailing_partial_utf8(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    if len == 0 {
+        return 0;
+    }
+    let check_from = len.saturating_sub(4);
+    let mut idx = len;
+    while idx > check_from {
+        idx -= 1;
+        let byte = bytes[idx];
+        if (byte & 0xC0) != 0x80 {
+            let expected = if byte < 0x80 {
+                1
+            } else if byte < 0xE0 {
+                2
+            } else if byte < 0xF0 {
+                3
+            } else {
+                4
+            };
+            return if len - idx < expected { idx } else { len };
         }
     }
+    len
+}
+
+fn skip_leading_utf8_continuations(bytes: &[u8]) -> usize {
+    let mut idx = 0;
+    while idx < bytes.len() && idx < 3 && (bytes[idx] & 0xC0) == 0x80 {
+        idx += 1;
+    }
+    idx
+}
+
+struct BoundedBuffer {
+    limit: usize,
+    head_limit: usize,
+    tail_limit: usize,
+    buf: Vec<u8>,
+    truncated: bool,
+    head: Vec<u8>,
+    tail: VecDeque<u8>,
+    dropped: usize,
+}
+
+impl BoundedBuffer {
+    fn new(limit: usize) -> Self {
+        let (head_limit, tail_limit) = if limit >= HEAD_TAIL_MIN_LIMIT {
+            let head = (limit / 8).min(MAX_HEAD_OUTPUT_BYTES);
+            let tail = limit
+                .saturating_sub(head)
+                .saturating_sub(MARKER_RESERVE_BYTES);
+            (head, tail)
+        } else {
+            (0, limit)
+        };
+        Self {
+            limit,
+            head_limit,
+            tail_limit,
+            buf: Vec::new(),
+            truncated: false,
+            head: Vec::new(),
+            tail: VecDeque::new(),
+            dropped: 0,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() || self.limit == 0 {
+            return;
+        }
+        if !self.truncated {
+            if self.buf.len().saturating_add(bytes.len()) <= self.limit {
+                self.buf.extend_from_slice(bytes);
+                return;
+            }
+            self.truncated = true;
+            let existing = std::mem::take(&mut self.buf);
+            if self.head_limit == 0 {
+                self.push_tail(&existing);
+                self.push_tail(bytes);
+            } else {
+                self.fill_head_then_tail(&existing);
+                self.fill_head_then_tail(bytes);
+            }
+            return;
+        }
+        self.push_tail(bytes);
+    }
+
+    fn fill_head_then_tail(&mut self, bytes: &[u8]) {
+        let remaining_head = self.head_limit.saturating_sub(self.head.len());
+        let to_head = bytes.len().min(remaining_head);
+        if to_head > 0 {
+            self.head.extend_from_slice(&bytes[..to_head]);
+        }
+        if to_head < bytes.len() {
+            self.push_tail(&bytes[to_head..]);
+        }
+    }
+
+    fn push_tail(&mut self, bytes: &[u8]) {
+        if self.tail_limit == 0 {
+            self.dropped = self.dropped.saturating_add(bytes.len());
+            return;
+        }
+        if bytes.len() >= self.tail_limit {
+            let skip = bytes.len() - self.tail_limit;
+            self.dropped = self
+                .dropped
+                .saturating_add(self.tail.len())
+                .saturating_add(skip);
+            self.tail.clear();
+            self.tail.extend(&bytes[skip..]);
+            return;
+        }
+        let overflow = self
+            .tail
+            .len()
+            .saturating_add(bytes.len())
+            .saturating_sub(self.tail_limit);
+        if overflow > 0 {
+            self.tail.drain(..overflow);
+            self.dropped = self.dropped.saturating_add(overflow);
+        }
+        self.tail.extend(bytes);
+    }
+
+    fn into_bytes(mut self) -> Vec<u8> {
+        if !self.truncated {
+            return self.buf;
+        }
+        if self.head_limit == 0 {
+            return Vec::from(self.tail);
+        }
+        let head_keep = if let Some(last_nl) = self.head.iter().rposition(|&b| b == b'\n') {
+            last_nl + 1
+        } else {
+            trim_trailing_partial_utf8(&self.head)
+        };
+        if head_keep < self.head.len() {
+            self.dropped = self.dropped.saturating_add(self.head.len() - head_keep);
+            self.head.truncate(head_keep);
+        }
+        let tail_vec: Vec<u8> = self.tail.into();
+        let tail_skip = match tail_vec.iter().position(|&b| b == b'\n') {
+            Some(pos) if pos + 1 < tail_vec.len() => pos + 1,
+            _ => skip_leading_utf8_continuations(&tail_vec),
+        };
+        if tail_skip > 0 {
+            self.dropped = self.dropped.saturating_add(tail_skip);
+        }
+        let tail_slice = &tail_vec[tail_skip..];
+        let prefix = if !self.head.is_empty() && !self.head.ends_with(b"\n") {
+            "\n"
+        } else {
+            ""
+        };
+        let marker = format!(
+            "{prefix}[... output truncated: {} bytes omitted ...]\n",
+            self.dropped
+        );
+        let mut out = Vec::with_capacity(self.head.len() + marker.len() + tail_slice.len());
+        out.extend_from_slice(&self.head);
+        out.extend_from_slice(marker.as_bytes());
+        out.extend_from_slice(tail_slice);
+        out
+    }
+}
+
+fn push_bounded(kept: &Mutex<BoundedBuffer>, bytes: &[u8]) {
+    if let Ok(mut all) = kept.lock() {
+        all.push(bytes);
+    }
+}
+
+fn take_bounded_string(kept: &Mutex<BoundedBuffer>) -> String {
+    let bytes = kept
+        .lock()
+        .map(|mut guard| std::mem::replace(&mut *guard, BoundedBuffer::new(0)).into_bytes())
+        .unwrap_or_default();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 async fn piped<R: AsyncRead + Unpin>(
     source: R,
-    kept: &Mutex<Vec<u8>>,
-    limit: usize,
+    kept: &Mutex<BoundedBuffer>,
     mut each: impl FnMut(&str),
 ) {
     let mut reader = BufReader::new(source);
@@ -674,21 +1053,20 @@ async fn piped<R: AsyncRead + Unpin>(
         line.extend_from_slice(&available[..take]);
         reader.consume(take);
         if emit {
-            push_bounded(kept, &line, limit);
+            push_bounded(kept, &line);
             each(String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r']));
             line.clear();
         }
     }
     if !line.is_empty() {
-        push_bounded(kept, &line, limit);
+        push_bounded(kept, &line);
         each(String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r']));
     }
 }
 
 async fn typed<R: AsyncRead + Unpin>(
     mut source: R,
-    kept: &Mutex<Vec<u8>>,
-    limit: usize,
+    kept: &Mutex<BoundedBuffer>,
     mut each: impl FnMut(&str),
 ) {
     let mut chunk = [0u8; 4096];
@@ -699,8 +1077,8 @@ async fn typed<R: AsyncRead + Unpin>(
         if text.is_empty() {
             return;
         }
-        push_bounded(kept, text.as_bytes(), limit);
-        push_bounded(kept, b"\n", limit);
+        push_bounded(kept, text.as_bytes());
+        push_bounded(kept, b"\n");
         each(&text);
     };
     loop {
@@ -724,6 +1102,66 @@ async fn typed<R: AsyncRead + Unpin>(
     said(&mut line);
 }
 
+async fn join_optional(slot: &mut Option<tokio::task::JoinHandle<()>>) {
+    if let Some(handle) = slot.as_mut() {
+        let _ = handle.await;
+        *slot = None;
+    }
+}
+
+struct PipeTasks {
+    out: Option<tokio::task::JoinHandle<()>>,
+    err: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl PipeTasks {
+    fn new(out: tokio::task::JoinHandle<()>, err: tokio::task::JoinHandle<()>) -> Self {
+        Self {
+            out: Some(out),
+            err: Some(err),
+        }
+    }
+
+    async fn join_all(&mut self) {
+        tokio::join!(join_optional(&mut self.out), join_optional(&mut self.err));
+    }
+
+    async fn drain_or_kill(&mut self, pid: i32, grace: Duration) {
+        if tokio::time::timeout(grace, self.join_all()).await.is_ok() {
+            return;
+        }
+        let mut tree = collect_group_tree(pid);
+        signal_tree(&tree, libc::SIGTERM);
+        if tokio::time::timeout(PIPE_KILL_GRACE, self.join_all())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        tree.extend(collect_group_tree(pid));
+        signal_tree(&tree, libc::SIGKILL);
+        if let Some(handle) = self.out.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
+        if let Some(handle) = self.err.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
+    }
+}
+
+impl Drop for PipeTasks {
+    fn drop(&mut self) {
+        if let Some(handle) = self.out.take() {
+            handle.abort();
+        }
+        if let Some(handle) = self.err.take() {
+            handle.abort();
+        }
+    }
+}
+
 fn answers(line: &str) -> Option<u64> {
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
     let told = value.as_object()?;
@@ -734,29 +1172,27 @@ fn answers(line: &str) -> Option<u64> {
 
 async fn ended<F: std::future::Future<Output = std::io::Result<ExitStatus>> + Unpin>(
     pid: i32,
-    pump: &mut F,
+    wait: &mut F,
 ) {
-    let mut tree = collect_tree(pid);
+    let mut tree = collect_group_tree(pid);
     signal_tree(&tree, libc::SIGTERM);
     let deadline = Instant::now() + GRACE;
-    let exited = tokio::time::timeout_at(deadline.into(), &mut *pump)
+    let exited = tokio::time::timeout_at(deadline.into(), &mut *wait)
         .await
         .is_ok();
-    if exited {
-        while Instant::now() < deadline
-            && tree
+    let has_survivors = |tree: &ProcessTree| {
+        pgid_alive(pid)
+            || tree
                 .pids
                 .iter()
                 .any(|&child| child != pid && pid_alive(child))
-        {
+    };
+    if exited {
+        while Instant::now() < deadline && has_survivors(&tree) {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
-    let still_alive = !exited
-        || tree
-            .pids
-            .iter()
-            .any(|&child| child != pid && pid_alive(child));
+    let still_alive = !exited || has_survivors(&tree);
     if still_alive {
         let seeds: Vec<i32> = std::iter::once(pid)
             .chain(tree.pids.iter().copied())
@@ -764,21 +1200,21 @@ async fn ended<F: std::future::Future<Output = std::io::Result<ExitStatus>> + Un
         for seed in seeds {
             tree.extend(collect_tree(seed));
         }
+        tree.include_pgid(pid);
         signal_tree(&tree, libc::SIGKILL);
         if !exited {
-            let _ = tokio::time::timeout(GRACE, pump).await;
+            let _ = tokio::time::timeout(GRACE, wait).await;
         } else {
             let kill_deadline = Instant::now() + Duration::from_millis(500);
-            while Instant::now() < kill_deadline
-                && tree
-                    .pids
-                    .iter()
-                    .any(|&child| child != pid && pid_alive(child))
-            {
+            while Instant::now() < kill_deadline && has_survivors(&tree) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
     }
+}
+
+fn prune_early_stops(early_stops: &mut HashMap<String, Instant>, now: Instant) {
+    early_stops.retain(|_, recorded| now.saturating_duration_since(*recorded) < EARLY_STOP_TTL);
 }
 
 fn register_command<'a>(
@@ -788,6 +1224,14 @@ fn register_command<'a>(
     let (stop_tx, stop_rx) = watch::channel(false);
     let (done_tx, done_rx) = watch::channel(false);
     let mut running = host.running.lock().map_err(failed)?;
+    let mut early_stops = host.early_stops.lock().map_err(failed)?;
+    prune_early_stops(&mut early_stops, Instant::now());
+    if early_stops.remove(id).is_some() {
+        return Err(Failure {
+            reason: "Stopped",
+            why: format!("command {id} was stopped"),
+        });
+    }
     if running.contains_key(id) {
         return Err(failed(format!("command {id} is already running")));
     }
@@ -810,13 +1254,39 @@ fn register_command<'a>(
     ))
 }
 
-async fn spawned(host: &Host, command: RunCommand, heard: &Channel<Heard>) -> Result<Ran, Failure> {
+async fn prepare_command_cwd(support_root: &Path, cwd: &str) -> Result<PathBuf, Failure> {
+    let root = support_root.to_path_buf();
+    let asked = cwd.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let canonical_root = std::fs::canonicalize(&root).map_err(failed)?;
+        if let Ok(inside) = inside_root(&root, &asked) {
+            create_private_dir_all_in(&canonical_root, &inside)?;
+            return Ok(inside);
+        }
+        let meta =
+            std::fs::metadata(&asked).map_err(|error| failed(format!("{asked}: {error}")))?;
+        if !meta.is_dir() {
+            return Err(failed(format!("{asked} is not a directory")));
+        }
+        Ok(PathBuf::from(asked))
+    })
+    .await
+    .map_err(failed)?
+}
+
+async fn spawned(
+    app: &AppHandle,
+    host: &Host,
+    command: RunCommand,
+    heard: &Channel<Heard>,
+) -> Result<Ran, Failure> {
     if !is_allowed_program(&command.program) {
         return Err(failed(format!(
             "{} is not an allowed program",
             command.program
         )));
     }
+    validate_command_env(&command.env)?;
     let (_guard, mut stop_rx) = register_command(host, &command.id)?;
     let path = tokio::select! {
         path = path_of(host) => path,
@@ -846,8 +1316,8 @@ async fn spawned(host: &Host, command: RunCommand, heard: &Channel<Heard>) -> Re
     };
     process
         .args(&command.args)
-        .env("PATH", &path)
         .envs(&command.env)
+        .env("PATH", &path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -857,10 +1327,9 @@ async fn spawned(host: &Host, command: RunCommand, heard: &Channel<Heard>) -> Re
         process.env("TERM", "xterm-256color");
     }
     if let Some(cwd) = &command.cwd {
-        tokio::fs::create_dir_all(cwd)
-            .await
-            .map_err(|error| failed(format!("{cwd}: {error}")))?;
-        process.current_dir(cwd);
+        let root = support_async(app.clone()).await?;
+        let dir = prepare_command_cwd(&root, cwd).await?;
+        process.current_dir(dir);
     }
     if *stop_rx.borrow() {
         return Err(Failure {
@@ -868,6 +1337,7 @@ async fn spawned(host: &Host, command: RunCommand, heard: &Channel<Heard>) -> Re
             why: format!("{} was stopped", command.program),
         });
     }
+    let (tell, mut told) = mpsc::unbounded_channel::<Say>();
     let mut child = process
         .spawn()
         .map_err(|error| failed(format!("{}: {error}", command.program)))?;
@@ -875,6 +1345,21 @@ async fn spawned(host: &Host, command: RunCommand, heard: &Channel<Heard>) -> Re
         .id()
         .and_then(|pid| i32::try_from(pid).ok())
         .unwrap_or(0);
+    if let Ok(mut running) = host.running.lock() {
+        if let Some(entry) = running.get_mut(&command.id) {
+            entry.pid = pid;
+            entry.tell = Some(tell.clone());
+        }
+    }
+    if *stop_rx.borrow() {
+        let wait = child.wait();
+        tokio::pin!(wait);
+        ended(pid, &mut wait).await;
+        return Err(Failure {
+            reason: "Stopped",
+            why: format!("{} was stopped", command.program),
+        });
+    }
     let mut stdin = child
         .stdin
         .take()
@@ -887,14 +1372,6 @@ async fn spawned(host: &Host, command: RunCommand, heard: &Channel<Heard>) -> Re
         .stderr
         .take()
         .ok_or_else(|| failed("stderr was not piped"))?;
-
-    let (tell, mut told) = mpsc::unbounded_channel::<Say>();
-    if let Ok(mut running) = host.running.lock() {
-        if let Some(entry) = running.get_mut(&command.id) {
-            entry.pid = pid;
-            entry.tell = Some(tell.clone());
-        }
-    }
 
     let input = command.input.unwrap_or_default();
     let open = command.tty || command.until.is_some();
@@ -912,49 +1389,59 @@ async fn spawned(host: &Host, command: RunCommand, heard: &Channel<Heard>) -> Re
         let _ = stdin.shutdown().await;
     });
 
-    let out = Mutex::new(Vec::new());
-    let err = Mutex::new(Vec::new());
-    let answered = Notify::new();
-    let waited: Mutex<HashSet<u64>> = Mutex::new(command.until.iter().flatten().copied().collect());
+    let out = Arc::new(Mutex::new(BoundedBuffer::new(MAX_OUTPUT_BYTES)));
+    let err = Arc::new(Mutex::new(BoundedBuffer::new(MAX_OUTPUT_BYTES)));
+    let answered = Arc::new(Notify::new());
+    let waited: Arc<Mutex<HashSet<u64>>> = Arc::new(Mutex::new(
+        command.until.iter().flatten().copied().collect(),
+    ));
     let waits = command.until.is_some();
-    let say = |text: &str| {
-        let _ = heard.send(Heard::Line {
-            text: text.to_owned(),
-        });
-    };
-    let printed = |line: &str| {
-        say(line);
-        if !waits {
-            return;
-        }
-        if let (Some(id), Ok(mut left)) = (answers(line), waited.lock()) {
-            left.remove(&id);
-            if left.is_empty() {
-                answered.notify_one();
+
+    let out_buf = Arc::clone(&out);
+    let out_heard = heard.clone();
+    let out_answered = Arc::clone(&answered);
+    let out_waited = Arc::clone(&waited);
+    let tty = command.tty;
+    let out_task = tokio::spawn(async move {
+        let printed = |line: &str| {
+            let _ = out_heard.send(Heard::Line {
+                text: line.to_owned(),
+            });
+            if !waits {
+                return;
             }
-        }
-    };
-    let complained = |line: &str| {
-        if command.mixed {
-            say(line);
-        }
-    };
-    let status = {
-        let pump = async {
-            if command.tty {
-                tokio::join!(
-                    typed(stdout, &out, MAX_OUTPUT_BYTES, printed),
-                    piped(stderr, &err, MAX_OUTPUT_BYTES, complained)
-                );
-            } else {
-                tokio::join!(
-                    piped(stdout, &out, MAX_OUTPUT_BYTES, printed),
-                    piped(stderr, &err, MAX_OUTPUT_BYTES, complained)
-                );
+            if let (Some(id), Ok(mut left)) = (answers(line), out_waited.lock()) {
+                left.remove(&id);
+                if left.is_empty() {
+                    out_answered.notify_one();
+                }
             }
-            child.wait().await
         };
-        tokio::pin!(pump);
+        if tty {
+            typed(stdout, &out_buf, printed).await;
+        } else {
+            piped(stdout, &out_buf, printed).await;
+        }
+    });
+
+    let err_buf = Arc::clone(&err);
+    let err_heard = heard.clone();
+    let mixed = command.mixed;
+    let err_task = tokio::spawn(async move {
+        piped(stderr, &err_buf, |line| {
+            if mixed {
+                let _ = err_heard.send(Heard::Line {
+                    text: line.to_owned(),
+                });
+            }
+        })
+        .await;
+    });
+
+    let mut pipes = PipeTasks::new(out_task, err_task);
+    let status = {
+        let wait = child.wait();
+        tokio::pin!(wait);
         let limit = command.timeout.or(waits.then_some(ANSWER_WAIT));
         let late = async {
             match limit {
@@ -963,34 +1450,40 @@ async fn spawned(host: &Host, command: RunCommand, heard: &Channel<Heard>) -> Re
             }
         };
         let end = tokio::select! {
-            status = &mut pump => End::Exited(status),
+            status = &mut wait => End::Exited(status),
             () = answered.notified() => End::Answered,
             _ = stop_rx.wait_for(|&stopped| stopped) => End::Stopped,
             () = late => End::TimedOut,
         };
         match end {
-            End::Exited(status) => status
-                .map(|status| status.code().unwrap_or(-1))
-                .map_err(failed),
+            End::Exited(status) => {
+                pipes.drain_or_kill(pid, PIPE_DRAIN_GRACE).await;
+                status
+                    .map(|status| status.code().unwrap_or(-1))
+                    .map_err(failed)
+            }
             End::Answered => {
                 let _ = tell.send(Say::Close);
-                if tokio::time::timeout(Duration::from_secs(1), &mut pump)
+                if tokio::time::timeout(Duration::from_secs(1), &mut wait)
                     .await
                     .is_err()
                 {
-                    ended(pid, &mut pump).await;
+                    ended(pid, &mut wait).await;
                 }
+                pipes.drain_or_kill(pid, PIPE_DRAIN_GRACE).await;
                 Ok(0)
             }
             End::Stopped => {
-                ended(pid, &mut pump).await;
+                ended(pid, &mut wait).await;
+                pipes.drain_or_kill(pid, Duration::from_millis(100)).await;
                 Err(Failure {
                     reason: "Stopped",
                     why: format!("{} was stopped", command.program),
                 })
             }
             End::TimedOut => {
-                ended(pid, &mut pump).await;
+                ended(pid, &mut wait).await;
+                pipes.drain_or_kill(pid, Duration::from_millis(100)).await;
                 Err(Failure {
                     reason: "TimedOut",
                     why: format!(
@@ -1003,22 +1496,26 @@ async fn spawned(host: &Host, command: RunCommand, heard: &Channel<Heard>) -> Re
         }
     };
     writer.abort();
-    let text = |kept: Mutex<Vec<u8>>| {
-        String::from_utf8_lossy(&kept.into_inner().unwrap_or_default()).into_owned()
-    };
     Ok(Ran {
         code: status?,
-        out: text(out),
-        err: text(err),
+        out: take_bounded_string(&out),
+        err: take_bounded_string(&err),
     })
 }
 
 async fn stop_command(host: &Host, id: &str) {
     let done = if let Ok(running) = host.running.lock() {
-        running.get(id).map(|found| {
+        if let Some(found) = running.get(id) {
             found.stop.send_replace(true);
-            found.done.clone()
-        })
+            Some(found.done.clone())
+        } else {
+            if let Ok(mut early_stops) = host.early_stops.lock() {
+                let now = Instant::now();
+                prune_early_stops(&mut early_stops, now);
+                early_stops.insert(id.to_owned(), now);
+            }
+            None
+        }
     } else {
         None
     };
@@ -1053,7 +1550,7 @@ fn collect_running_trees(host: &Host) -> ProcessTree {
     if let Ok(running) = host.running.lock() {
         for found in running.values() {
             if found.pid > 0 {
-                combined.extend(collect_tree(found.pid));
+                combined.extend(collect_group_tree(found.pid));
             }
         }
     }
@@ -1062,11 +1559,12 @@ fn collect_running_trees(host: &Host) -> ProcessTree {
 
 #[tauri::command]
 async fn host_run(
+    app: AppHandle,
     host: State<'_, Host>,
     command: RunCommand,
     heard: Channel<Heard>,
 ) -> Result<(), Failure> {
-    let last = match spawned(&host, command, &heard).await {
+    let last = match spawned(&app, &host, command, &heard).await {
         Ok(ran) => Heard::Done { ran },
         Err(failure) => Heard::Failed { failure },
     };
@@ -1123,6 +1621,20 @@ async fn run_install(
         .id()
         .and_then(|pid| i32::try_from(pid).ok())
         .unwrap_or(0);
+    if let Ok(mut running) = host.running.lock() {
+        if let Some(entry) = running.get_mut(id) {
+            entry.pid = pid;
+        }
+    }
+    if *stop_rx.borrow() {
+        let wait = child.wait();
+        tokio::pin!(wait);
+        ended(pid, &mut wait).await;
+        return Err(Failure {
+            reason: "Stopped",
+            why: format!("install {program} was stopped"),
+        });
+    }
     let stdout = child
         .stdout
         .take()
@@ -1131,47 +1643,64 @@ async fn run_install(
         .stderr
         .take()
         .ok_or_else(|| failed("stderr was not piped"))?;
-    if let Ok(mut running) = host.running.lock() {
-        if let Some(entry) = running.get_mut(id) {
-            entry.pid = pid;
-        }
-    }
-    let out = Mutex::new(Vec::new());
-    let err = Mutex::new(Vec::new());
-    let say = |text: &str| {
-        let _ = on_event.send(Heard::Line {
-            text: text.to_owned(),
-        });
-    };
+
+    let out = Arc::new(Mutex::new(BoundedBuffer::new(MAX_OUTPUT_BYTES)));
+    let err = Arc::new(Mutex::new(BoundedBuffer::new(MAX_OUTPUT_BYTES)));
+
+    let out_buf = Arc::clone(&out);
+    let out_event = on_event.clone();
+    let out_task = tokio::spawn(async move {
+        piped(stdout, &out_buf, |text| {
+            let _ = out_event.send(Heard::Line {
+                text: text.to_owned(),
+            });
+        })
+        .await;
+    });
+
+    let err_buf = Arc::clone(&err);
+    let err_event = on_event.clone();
+    let err_task = tokio::spawn(async move {
+        piped(stderr, &err_buf, |text| {
+            let _ = err_event.send(Heard::Line {
+                text: text.to_owned(),
+            });
+        })
+        .await;
+    });
+
+    let mut pipes = PipeTasks::new(out_task, err_task);
     let status = {
-        let pump = async {
-            tokio::join!(
-                piped(stdout, &out, MAX_OUTPUT_BYTES, say),
-                piped(stderr, &err, MAX_OUTPUT_BYTES, say)
-            );
-            child.wait().await
-        };
-        tokio::pin!(pump);
+        let wait = child.wait();
+        tokio::pin!(wait);
         let late = tokio::time::sleep(Duration::from_secs(INSTALL_TIMEOUT));
         let end = tokio::select! {
-            status = &mut pump => End::Exited(status),
+            status = &mut wait => End::Exited(status),
             _ = stop_rx.wait_for(|&stopped| stopped) => End::Stopped,
             () = late => End::TimedOut,
         };
         match end {
-            End::Exited(status) => status
-                .map(|status| status.code().unwrap_or(-1))
-                .map_err(failed),
-            End::Answered => Ok(0),
+            End::Exited(status) => {
+                pipes.drain_or_kill(pid, PIPE_DRAIN_GRACE).await;
+                status
+                    .map(|status| status.code().unwrap_or(-1))
+                    .map_err(failed)
+            }
+            End::Answered => {
+                pipes.drain_or_kill(pid, PIPE_DRAIN_GRACE).await;
+                Ok(0)
+            }
             End::Stopped => {
-                ended(pid, &mut pump).await;
+                ended(pid, &mut wait).await;
+                pipes.drain_or_kill(pid, Duration::from_millis(100)).await;
                 Err(Failure {
                     reason: "Stopped",
                     why: format!("install {program} was stopped"),
                 })
             }
             End::TimedOut => {
-                ended(pid, &mut pump).await;
+                ended(pid, &mut wait).await;
+                pipes.drain_or_kill(pid, Duration::from_millis(100)).await;
                 Err(Failure {
                     reason: "TimedOut",
                     why: format!("install {program} did not finish in {INSTALL_TIMEOUT} s"),
@@ -1179,13 +1708,10 @@ async fn run_install(
             }
         }
     };
-    let text = |kept: Mutex<Vec<u8>>| {
-        String::from_utf8_lossy(&kept.into_inner().unwrap_or_default()).into_owned()
-    };
     Ok(Ran {
         code: status?,
-        out: text(out),
-        err: text(err),
+        out: take_bounded_string(&out),
+        err: take_bounded_string(&err),
     })
 }
 
@@ -1239,10 +1765,53 @@ async fn host_found(host: State<'_, Host>, program: String) -> Result<String, Fa
         .unwrap_or_default())
 }
 
+fn create_private_dir_all_in(canonical_root: &Path, target: &Path) -> Result<(), Failure> {
+    let relative = target.strip_prefix(canonical_root).map_err(|_| {
+        failed(format!(
+            "{} is outside {}",
+            target.display(),
+            canonical_root.display()
+        ))
+    })?;
+    let mut current = canonical_root.to_path_buf();
+    for part in relative.components() {
+        current.push(part);
+        match std::fs::DirBuilder::new().mode(0o700).create(&current) {
+            Ok(()) => {
+                let _ = std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o700));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let meta = std::fs::symlink_metadata(&current).map_err(failed)?;
+                if meta.file_type().is_symlink() {
+                    return Err(failed(format!("{} traverses a symlink", target.display())));
+                }
+                if !meta.is_dir() {
+                    return Err(failed(format!("{} is not a directory", current.display())));
+                }
+            }
+            Err(error) => return Err(failed(error)),
+        }
+    }
+    Ok(())
+}
+
 fn support(app: &AppHandle) -> Result<PathBuf, Failure> {
-    let dir = app.path().data_dir().map_err(failed)?.join(SUPPORT_DIR);
-    std::fs::create_dir_all(&dir).map_err(failed)?;
+    let data_dir = app.path().data_dir().map_err(failed)?;
+    std::fs::create_dir_all(&data_dir).map_err(failed)?;
+    let dir = data_dir.join(SUPPORT_DIR);
+    match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(failed(error)),
+    }
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     std::fs::canonicalize(&dir).map_err(failed)
+}
+
+async fn support_async(app: AppHandle) -> Result<PathBuf, Failure> {
+    tokio::task::spawn_blocking(move || support(&app))
+        .await
+        .map_err(failed)?
 }
 
 fn inside_root(root: &Path, path: &str) -> Result<PathBuf, Failure> {
@@ -1291,21 +1860,23 @@ fn inside_root(root: &Path, path: &str) -> Result<PathBuf, Failure> {
     Ok(current)
 }
 
-fn inside(app: &AppHandle, path: &str) -> Result<PathBuf, Failure> {
-    inside_root(&support(app)?, path)
-}
-
 async fn write_file_in(root: &Path, path: &str, text: &str) -> Result<(), Failure> {
-    let canonical_root = std::fs::canonicalize(root).map_err(failed)?;
-    let file = inside_root(root, path)?;
-    if file == canonical_root {
-        return Err(failed("cannot overwrite the support directory"));
-    }
-    let folder = file
-        .parent()
-        .ok_or_else(|| failed("path has no parent directory"))?;
-    tokio::fs::create_dir_all(folder).await.map_err(failed)?;
-    let verified = inside_root(&canonical_root, &file.to_string_lossy())?;
+    let root_owned = root.to_path_buf();
+    let path_owned = path.to_owned();
+    let verified = tokio::task::spawn_blocking(move || {
+        let canonical_root = std::fs::canonicalize(&root_owned).map_err(failed)?;
+        let file = inside_root(&root_owned, &path_owned)?;
+        if file == canonical_root {
+            return Err(failed("cannot overwrite the support directory"));
+        }
+        let folder = file
+            .parent()
+            .ok_or_else(|| failed("path has no parent directory"))?;
+        create_private_dir_all_in(&canonical_root, folder)?;
+        inside_root(&canonical_root, &file.to_string_lossy())
+    })
+    .await
+    .map_err(failed)??;
     let folder = verified
         .parent()
         .ok_or_else(|| failed("path has no parent directory"))?;
@@ -1333,6 +1904,11 @@ async fn write_file_in(root: &Path, path: &str, text: &str) -> Result<(), Failur
         let _ = tokio::fs::remove_file(&draft).await;
         return Err(failed(error));
     }
+    if let Err(error) = opened.sync_data().await {
+        drop(opened);
+        let _ = tokio::fs::remove_file(&draft).await;
+        return Err(failed(error));
+    }
     drop(opened);
     if let Err(error) = tokio::fs::rename(&draft, &verified).await {
         let _ = tokio::fs::remove_file(&draft).await;
@@ -1347,7 +1923,11 @@ async fn read_bytes_in(
     max_bytes: u64,
     allow_missing: bool,
 ) -> Result<Option<Vec<u8>>, Failure> {
-    let file = inside_root(root, path)?;
+    let root_owned = root.to_path_buf();
+    let path_owned = path.to_owned();
+    let file = tokio::task::spawn_blocking(move || inside_root(&root_owned, &path_owned))
+        .await
+        .map_err(failed)??;
     let opened = match tokio::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
@@ -1381,12 +1961,14 @@ async fn read_bytes_in(
 
 #[tauri::command]
 async fn host_write(app: AppHandle, path: String, text: String) -> Result<(), Failure> {
-    write_file_in(&support(&app)?, &path, &text).await
+    let root = support_async(app).await?;
+    write_file_in(&root, &path, &text).await
 }
 
 #[tauri::command]
 async fn host_read(app: AppHandle, path: String) -> Result<String, Failure> {
-    match read_bytes_in(&support(&app)?, &path, MAX_READ_BYTES, true).await? {
+    let root = support_async(app).await?;
+    match read_bytes_in(&root, &path, MAX_READ_BYTES, true).await? {
         Some(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
         None => Ok(String::new()),
     }
@@ -1394,8 +1976,12 @@ async fn host_read(app: AppHandle, path: String) -> Result<String, Failure> {
 
 #[tauri::command]
 async fn host_remove(app: AppHandle, path: String) -> Result<(), Failure> {
-    let root = support(&app)?;
-    let file = inside_root(&root, &path)?;
+    let root = support_async(app).await?;
+    let root_for_check = root.clone();
+    let path_for_check = path.clone();
+    let file = tokio::task::spawn_blocking(move || inside_root(&root_for_check, &path_for_check))
+        .await
+        .map_err(failed)??;
     if file == root {
         return Err(failed("the support directory itself is kept"));
     }
@@ -1412,8 +1998,12 @@ async fn host_remove(app: AppHandle, path: String) -> Result<(), Failure> {
 
 #[tauri::command]
 async fn host_list(app: AppHandle, path: String) -> Result<Vec<String>, Failure> {
+    let root = support_async(app).await?;
+    let target = tokio::task::spawn_blocking(move || inside_root(&root, &path))
+        .await
+        .map_err(failed)??;
     let mut names = Vec::new();
-    let mut entries = match tokio::fs::read_dir(inside(&app, &path)?).await {
+    let mut entries = match tokio::fs::read_dir(target).await {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(names),
         Err(error) => return Err(failed(error)),
@@ -1453,8 +2043,7 @@ fn is_transient_http_body_error(error: &reqwest::Error) -> bool {
         && (error.is_body() || error.is_decode() || error.is_request())
 }
 
-#[tauri::command]
-async fn host_request(app: AppHandle, host: State<'_, Host>, ask: Ask) -> Result<Answer, Failure> {
+async fn perform_request(app: AppHandle, host: &Host, ask: Ask) -> Result<Answer, Failure> {
     let url = validate_request_url(&ask.url)?;
     let client = host
         .http
@@ -1463,7 +2052,8 @@ async fn host_request(app: AppHandle, host: State<'_, Host>, ask: Ask) -> Result
         .map_err(failed)?;
     let method = reqwest::Method::from_bytes(ask.method.as_bytes()).map_err(failed)?;
     let body_bytes: Option<Vec<u8>> = if let Some(file) = &ask.file {
-        let bytes = read_bytes_in(&support(&app)?, file, MAX_READ_BYTES, false)
+        let root = support_async(app).await?;
+        let bytes = read_bytes_in(&root, file, MAX_READ_BYTES, false)
             .await?
             .ok_or_else(|| failed(format!("{file} was not found")))?;
         Some(bytes)
@@ -1476,7 +2066,7 @@ async fn host_request(app: AppHandle, host: State<'_, Host>, ask: Ask) -> Result
         ask.body.map(String::into_bytes)
     };
     let retryable = should_retry_http_get(&method, body_bytes.is_some());
-    let timeout = Duration::from_secs(ask.timeout.unwrap_or(60));
+    let timeout = Duration::from_secs(request_timeout_secs(ask.timeout));
     let unreachable = |error: reqwest::Error| Failure {
         reason: request_error_reason(error.is_timeout(), error.is_connect()),
         why: error.to_string(),
@@ -1561,6 +2151,22 @@ async fn host_request(app: AppHandle, host: State<'_, Host>, ask: Ask) -> Result
     Err(last_error.unwrap_or_else(|| failed("request failed")))
 }
 
+#[tauri::command]
+async fn host_request(app: AppHandle, host: State<'_, Host>, ask: Ask) -> Result<Answer, Failure> {
+    if let Some(id) = ask.id.clone().filter(|value| !value.is_empty()) {
+        let (_guard, mut stop_rx) = register_command(&host, &id)?;
+        tokio::select! {
+            result = perform_request(app, &host, ask) => result,
+            _ = stop_rx.wait_for(|&stopped| stopped) => Err(Failure {
+                reason: "Stopped",
+                why: "request was stopped".to_owned(),
+            }),
+        }
+    } else {
+        perform_request(app, &host, ask).await
+    }
+}
+
 fn keychain_match_pairs(service: &str, name: &str) -> Vec<(CFString, CFType)> {
     vec![
         (
@@ -1623,46 +2229,59 @@ fn keep_keychain_secret(service: &str, name: &str, value: &[u8]) -> Result<(), F
     Err(failed(SecurityError::from_code(status)))
 }
 
-#[tauri::command(async)]
-fn host_keep(name: String, value: String) -> Result<(), Failure> {
-    if value.is_empty() {
-        return match security_framework::passwords::delete_generic_password(SERVICE, &name) {
-            Err(error) if error.code() != ITEM_NOT_FOUND => Err(failed(error)),
-            _ => Ok(()),
-        };
-    }
-    keep_keychain_secret(SERVICE, &name, value.as_bytes())
+#[tauri::command]
+async fn host_keep(name: String, value: String) -> Result<(), Failure> {
+    tokio::task::spawn_blocking(move || {
+        if value.is_empty() {
+            return match security_framework::passwords::delete_generic_password(SERVICE, &name) {
+                Err(error) if error.code() != ITEM_NOT_FOUND => Err(failed(error)),
+                _ => Ok(()),
+            };
+        }
+        keep_keychain_secret(SERVICE, &name, value.as_bytes())
+    })
+    .await
+    .map_err(failed)?
 }
 
-#[tauri::command(async)]
-fn host_recall(name: String) -> Result<String, Failure> {
-    match security_framework::passwords::get_generic_password(SERVICE, &name) {
-        Ok(value) => String::from_utf8(value).map_err(failed),
-        Err(error) if error.code() == ITEM_NOT_FOUND => Ok(String::new()),
-        Err(error) => Err(failed(error)),
-    }
+#[tauri::command]
+async fn host_recall(name: String) -> Result<String, Failure> {
+    tokio::task::spawn_blocking(move || {
+        match security_framework::passwords::get_generic_password(SERVICE, &name) {
+            Ok(value) => String::from_utf8(value).map_err(failed),
+            Err(error) if error.code() == ITEM_NOT_FOUND => Ok(String::new()),
+            Err(error) => Err(failed(error)),
+        }
+    })
+    .await
+    .map_err(failed)?
 }
 
-#[tauri::command(async)]
-fn host_open(url: String) -> Result<(), Failure> {
+#[tauri::command]
+async fn host_open(url: String) -> Result<(), Failure> {
     let parsed = tauri::Url::parse(&url).map_err(failed)?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(failed(format!("{} links are not opened", parsed.scheme())));
     }
-    let status = std::process::Command::new("/usr/bin/open")
-        .arg(parsed.as_str())
-        .status()
-        .map_err(failed)?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(failed(format!("open exited with {status}")))
-    }
+    let target = parsed.as_str().to_owned();
+    tokio::task::spawn_blocking(move || {
+        let status = std::process::Command::new("/usr/bin/open")
+            .arg(&target)
+            .status()
+            .map_err(failed)?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(failed(format!("open exited with {status}")))
+        }
+    })
+    .await
+    .map_err(failed)?
 }
 
-#[tauri::command(async)]
-fn host_support(app: AppHandle) -> Result<String, Failure> {
-    Ok(support(&app)?.to_string_lossy().into_owned())
+#[tauri::command]
+async fn host_support(app: AppHandle) -> Result<String, Failure> {
+    Ok(support_async(app).await?.to_string_lossy().into_owned())
 }
 
 #[tauri::command(async)]
@@ -1681,6 +2300,38 @@ fn show_main(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+fn dispatch_webview_event<T: Serialize>(app: &AppHandle, event_name: &str, payload: &T) {
+    let _ = app.emit(event_name, payload);
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        if let (Ok(name_json), Ok(detail_json)) = (
+            serde_json::to_string(event_name),
+            serde_json::to_string(payload),
+        ) {
+            let script = format!(
+                "window.dispatchEvent(new CustomEvent({name_json}, {{ detail: {detail_json} }}));"
+            );
+            let _ = window.eval(&script);
+        }
+    }
+}
+
+fn request_quit(app: &AppHandle) {
+    let host = app.state::<Host>();
+    if host.quitting.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    dispatch_webview_event(app, "sloperator:quit", &serde_json::json!({}));
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.eval("window.dispatchEvent(new Event('pagehide'));");
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(QUIT_FLUSH_GRACE).await;
+        reset_commands(&handle.state::<Host>()).await;
+        handle.exit(0);
+    });
 }
 
 fn tray_menu(app: &AppHandle, lines: &[String]) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
@@ -1702,7 +2353,14 @@ fn tray_menu(app: &AppHandle, lines: &[String]) -> tauri::Result<tauri::menu::Me
 }
 
 #[tauri::command]
-fn host_attention(app: AppHandle, lines: Vec<String>) -> Result<(), Failure> {
+fn host_attention(
+    app: AppHandle,
+    host: State<'_, Host>,
+    lines: Vec<String>,
+) -> Result<(), Failure> {
+    if let Ok(mut saved) = host.attention_lines.lock() {
+        *saved = lines.clone();
+    }
     let tray = app
         .tray_by_id(TRAY)
         .ok_or_else(|| failed("the menu bar item is gone"))?;
@@ -1725,7 +2383,27 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .menu(&tray_menu(app, &[])?)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "quit" => app.exit(0),
+            "quit" => request_quit(app),
+            id if id.starts_with("needs-") => {
+                show_main(app);
+                let index = id
+                    .strip_prefix("needs-")
+                    .and_then(|s| s.parse::<usize>().ok());
+                let line = index.and_then(|i| {
+                    app.state::<Host>()
+                        .attention_lines
+                        .lock()
+                        .ok()?
+                        .get(i)
+                        .cloned()
+                });
+                let payload = TrayNavigate {
+                    id: id.to_owned(),
+                    index,
+                    line,
+                };
+                dispatch_webview_event(app, "sloperator:tray-navigate", &payload);
+            }
             _ => show_main(app),
         })
         .build(app)?;
@@ -1878,7 +2556,7 @@ mod tests {
         assert_eq!(located("../git", &search_path), None);
         assert_eq!(located("./git", &search_path), None);
         assert_eq!(located("", &search_path), None);
-        assert!(is_allowed_program("ssh"));
+        assert!(!is_allowed_program("ssh"));
         assert!(!is_allowed_program("/usr/bin/git"));
     }
 
@@ -1896,6 +2574,7 @@ mod tests {
             "https://raw.githubusercontent.com/owner/repo/main/README.md",
             "https://pipelinesghubeus1.actions.githubusercontent.com/logs/123",
             "https://productionresultssa0.blob.core.windows.net/actions-results/1",
+            "https://productionresultssa199.blob.core.windows.net/actions-results/2",
             "https://API.GITHUB.COM/user",
         ] {
             assert!(
@@ -1920,6 +2599,9 @@ mod tests {
             "https://notactions.githubusercontent.com/",
             "https://blob.core.windows.net/",
             "https://evilblob.core.windows.net/",
+            "https://attacker.blob.core.windows.net/secret",
+            "https://productionresultssa0.evil.blob.core.windows.net/secret",
+            "https://productionresultssa-evil.blob.core.windows.net/secret",
             "https://user:pass@api.github.com/user",
             "https://api.github.com:8443/user",
             "file:///etc/passwd",
@@ -1942,6 +2624,9 @@ mod tests {
             .expect("write file");
         let meta = std::fs::metadata(&target).expect("stat file");
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let dir_meta =
+            std::fs::metadata(target.parent().expect("parent")).expect("stat parent dir");
+        assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
 
         let entries: Vec<_> = std::fs::read_dir(target.parent().expect("parent"))
             .expect("read dir")
@@ -2042,6 +2727,15 @@ mod tests {
         assert_eq!(zsh_bin, "/bin/zsh");
         assert_eq!(zsh_args[0], "-lic");
 
+        let (zsh_fast_bin, zsh_fast_args) = login_shell_command_for("/bin/zsh", false);
+        assert_eq!(zsh_fast_bin, "/bin/zsh");
+        assert_eq!(zsh_fast_args[0], "-lc");
+
+        let (fish_fast_bin, fish_fast_args) =
+            login_shell_command_for("/opt/homebrew/bin/fish", false);
+        assert_eq!(fish_fast_bin, "/opt/homebrew/bin/fish");
+        assert!(!fish_fast_args.iter().any(|arg| arg == "-i"));
+
         let (tcsh_bin, _) = login_shell_command("/bin/tcsh");
         assert_eq!(tcsh_bin, "/bin/zsh");
 
@@ -2050,6 +2744,11 @@ mod tests {
 
         let path = widened("/custom/bin");
         assert!(path.contains(".local/bin"));
+        assert!(path.contains(".volta/bin"));
+        assert!(path.contains(".local/share/mise/shims"));
+        assert!(path.contains("Library/pnpm"));
+        assert!(path.contains(".fnm/current/bin"));
+        assert!(path.contains(".nvm/current/bin"));
         assert!(path.contains(".asdf/shims"));
         assert!(path.contains(".grok/bin"));
         assert!(!path.contains(".ascii/bin"));
@@ -2262,24 +2961,272 @@ mod tests {
     #[tokio::test]
     async fn piped_and_typed_bound_buffered_output() {
         let data = vec![b'a'; 200];
-        let kept = Mutex::new(Vec::new());
+        let kept = Mutex::new(BoundedBuffer::new(32));
         let mut lines = 0usize;
-        piped(std::io::Cursor::new(data), &kept, 32, |_| {
+        piped(std::io::Cursor::new(data), &kept, |_| {
             lines += 1;
         })
         .await;
         assert_eq!(lines, 1);
-        assert_eq!(kept.into_inner().expect("kept").len(), 32);
+        assert_eq!(kept.into_inner().expect("kept").into_bytes().len(), 32);
 
         let tty_data = b"line one\nline two\nline three\n".to_vec();
-        let kept_tty = Mutex::new(Vec::new());
+        let kept_tty = Mutex::new(BoundedBuffer::new(12));
         let mut seen = Vec::new();
-        typed(std::io::Cursor::new(tty_data), &kept_tty, 12, |line| {
+        typed(std::io::Cursor::new(tty_data), &kept_tty, |line| {
             seen.push(line.to_owned());
         })
         .await;
         assert_eq!(seen, vec!["line one", "line two", "line three"]);
-        assert_eq!(kept_tty.into_inner().expect("kept").len(), 12);
+        assert_eq!(kept_tty.into_inner().expect("kept").into_bytes().len(), 12);
+    }
+
+    #[test]
+    fn bounded_buffer_preserves_head_marker_and_tail_on_clean_boundaries() {
+        let limit = 1024;
+        let mut buffer = BoundedBuffer::new(limit);
+        let init_line =
+            "{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-opus-4-6\"}\n";
+        buffer.push(init_line.as_bytes());
+        for i in 0..80 {
+            let line = format!(
+                "{{\"type\":\"assistant\",\"seq\":{i},\"text\":\"verbose stream line payload padding 🦀\"}}\n"
+            );
+            buffer.push(line.as_bytes());
+        }
+        let rate_line =
+            "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\"}}\n";
+        let result_line =
+            "{\"type\":\"result\",\"result\":\"{\\\"verdict\\\":\\\"approve\\\"}\"}\n";
+        buffer.push(rate_line.as_bytes());
+        buffer.push(result_line.as_bytes());
+
+        let bytes = buffer.into_bytes();
+        assert!(
+            bytes.len() <= limit,
+            "expected output len {} <= limit {limit}",
+            bytes.len()
+        );
+        let text = String::from_utf8(bytes).expect("valid utf-8 without broken multibyte chars");
+        assert!(text.starts_with(init_line), "head init line lost: {text}");
+        assert!(
+            text.contains("[... output truncated:") && text.contains("bytes omitted ...]"),
+            "missing truncation marker: {text}"
+        );
+        assert!(
+            text.contains(rate_line),
+            "trailing rate_limit_event lost: {text}"
+        );
+        assert!(
+            text.ends_with(result_line),
+            "trailing result verdict lost: {text}"
+        );
+        for line in text.lines() {
+            if !line.starts_with("[... output truncated:") {
+                assert!(
+                    serde_json::from_str::<serde_json::Value>(line).is_ok(),
+                    "line was split mid-JSON: {line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bounded_buffer_handles_single_line_multibyte_utf8_cleanly() {
+        let limit = 520;
+        let mut buffer = BoundedBuffer::new(limit);
+        let payload = "🦀".repeat(300);
+        buffer.push(payload.as_bytes());
+        let bytes = buffer.into_bytes();
+        assert!(bytes.len() <= limit);
+        let text = String::from_utf8(bytes).expect("valid utf-8");
+        assert!(text.starts_with("🦀"));
+        assert!(text.contains("[... output truncated:"));
+        assert!(text.ends_with("🦀"));
+    }
+
+    #[tokio::test]
+    async fn grandchild_holding_pipes_does_not_hang_child_exit() {
+        let dir = TempDir::new("grandchild-pipe");
+        let pid_file = dir.path.join("grandchild.pid");
+        let script = format!(
+            "sleep 30 & echo $! > '{}'; echo 'main-finished'; exit 0",
+            pid_file.display()
+        );
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn child");
+        let pid = i32::try_from(child.id().expect("child pid")).expect("i32 pid");
+        let stdout = child.stdout.take().expect("stdout");
+        let stderr = child.stderr.take().expect("stderr");
+
+        let out = Arc::new(Mutex::new(BoundedBuffer::new(MAX_OUTPUT_BYTES)));
+        let err = Arc::new(Mutex::new(BoundedBuffer::new(MAX_OUTPUT_BYTES)));
+        let out_buf = Arc::clone(&out);
+        let err_buf = Arc::clone(&err);
+        let out_task = tokio::spawn(async move {
+            piped(stdout, &out_buf, |_| {}).await;
+        });
+        let err_task = tokio::spawn(async move {
+            piped(stderr, &err_buf, |_| {}).await;
+        });
+        let mut pipes = PipeTasks::new(out_task, err_task);
+
+        let started = Instant::now();
+        let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .expect("child should exit promptly")
+            .expect("wait status");
+        assert_eq!(status.code(), Some(0));
+
+        pipes.drain_or_kill(pid, PIPE_DRAIN_GRACE).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "pipe drain took too long: {:?}",
+            started.elapsed()
+        );
+
+        let output = take_bounded_string(&out);
+        assert!(
+            output.contains("main-finished"),
+            "expected captured output before exit, got: {output:?}"
+        );
+
+        let grandchild_pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("read grandchild pid")
+            .trim()
+            .parse()
+            .expect("parse grandchild pid");
+        assert!(
+            !pid_alive(grandchild_pid),
+            "grandchild {grandchild_pid} should be terminated after pipe drain grace"
+        );
+    }
+
+    #[tokio::test]
+    async fn early_stop_tombstone_prevents_subsequent_registration_once() {
+        let host = Host::default();
+        stop_command(&host, "raced-job").await;
+
+        let err = match register_command(&host, "raced-job") {
+            Ok(_) => panic!("expected early-stopped command to fail registration"),
+            Err(err) => err,
+        };
+        assert_eq!(err.reason, "Stopped");
+        assert!(host.running.lock().expect("lock").is_empty());
+
+        let (guard, _rx) =
+            register_command(&host, "raced-job").expect("tombstone consumed on first check");
+        drop(guard);
+
+        {
+            let mut tombstones = host.early_stops.lock().expect("lock");
+            tombstones.insert(
+                "expired-job".to_owned(),
+                Instant::now() - EARLY_STOP_TTL - Duration::from_secs(1),
+            );
+        }
+        let (guard2, _rx2) =
+            register_command(&host, "expired-job").expect("expired tombstone ignored");
+        drop(guard2);
+    }
+
+    #[test]
+    fn command_env_guard_blocks_path_and_loader_overrides() {
+        let mut ok_env = HashMap::new();
+        ok_env.insert("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned());
+        ok_env.insert("BOAT_NO_UPDATE".to_owned(), "1".to_owned());
+        ok_env.insert("CLAUDE_CONFIG_DIR".to_owned(), "/tmp/claude".to_owned());
+        assert!(validate_command_env(&ok_env).is_ok());
+
+        for forbidden in [
+            "PATH",
+            "path",
+            "Path",
+            "DYLD_INSERT_LIBRARIES",
+            "dyld_library_path",
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "IFS",
+            "ENV",
+            "BASH_ENV",
+        ] {
+            let mut bad = HashMap::new();
+            bad.insert(forbidden.to_owned(), "/tmp/evil".to_owned());
+            assert!(
+                validate_command_env(&bad).is_err(),
+                "expected env guard to block {forbidden}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn prepare_command_cwd_restricts_creation_to_support() {
+        let base = TempDir::new("cwd-guard");
+        let support_root = base.path.join("support");
+        let existing_outside = base.path.join("existing-repo");
+        let missing_outside = base.path.join("missing-outside");
+        std::fs::create_dir_all(&support_root).expect("create support");
+        std::fs::create_dir_all(&existing_outside).expect("create outside");
+
+        let inside_new = support_root.join("accounts/claude-1");
+        let prepared_inside = prepare_command_cwd(&support_root, &inside_new.to_string_lossy())
+            .await
+            .expect("create dir inside support");
+        assert!(prepared_inside.is_dir());
+        let mode = std::fs::metadata(&prepared_inside)
+            .expect("stat inside dir")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
+
+        let prepared_outside =
+            prepare_command_cwd(&support_root, &existing_outside.to_string_lossy())
+                .await
+                .expect("existing outside dir allowed");
+        assert_eq!(prepared_outside, existing_outside);
+
+        assert!(
+            prepare_command_cwd(&support_root, &missing_outside.to_string_lossy())
+                .await
+                .is_err()
+        );
+        assert!(!missing_outside.exists());
+    }
+
+    #[test]
+    fn request_timeout_clamps_minimum_and_maximum() {
+        assert_eq!(request_timeout_secs(Some(0)), 1);
+        assert_eq!(request_timeout_secs(Some(1)), 1);
+        assert_eq!(request_timeout_secs(None), 60);
+        assert_eq!(request_timeout_secs(Some(120)), 120);
+        assert_eq!(request_timeout_secs(Some(9999)), 600);
+    }
+
+    #[tokio::test]
+    async fn ask_shell_path_kills_process_group_on_timeout() {
+        let dir = TempDir::new("shell-timeout");
+        let pid_file = dir.path.join("child.pid");
+        let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
+        let args = vec!["-c".to_owned(), script];
+        let result = ask_shell_path("/bin/sh", &args, Duration::from_millis(250)).await;
+        assert_eq!(result, None);
+
+        if let Ok(content) = std::fs::read_to_string(&pid_file) {
+            if let Ok(grandchild_pid) = content.trim().parse::<i32>() {
+                assert!(
+                    !pid_alive(grandchild_pid),
+                    "shell child {grandchild_pid} leaked after ask_shell_path timeout"
+                );
+            }
+        }
     }
 
     #[tokio::test]

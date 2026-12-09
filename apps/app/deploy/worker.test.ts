@@ -1,3 +1,4 @@
+// spec/app/github/index.md, "Story: Add a GitHub account"
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";

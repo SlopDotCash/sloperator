@@ -12,6 +12,7 @@ export interface SimCommit {
   at: number;
   fate: Fate;
   parents?: string[];
+  changedFiles?: string[];
 }
 
 export interface SimReview {
@@ -225,13 +226,51 @@ const upTo = (commits: readonly SimCommit[], sha: string, now: number): string[]
 
 const conclusionOf = (fate: Fate): string => (fate === "pass" ? "success" : fate === "startup_failure" ? "startup_failure" : "failure");
 
-function runsOf(repo: SimRepo, commit: SimCommit, id: number, now: number, held: boolean): Record<string, unknown>[] {
+interface RunEntry {
+  readonly scope: string;
+  readonly sha: string;
+  readonly primary: boolean;
+}
+
+interface RunRegistry {
+  next: number;
+  readonly byKey: Map<string, number>;
+  readonly byId: Map<number, RunEntry>;
+}
+
+const runRegistries = new WeakMap<SimRepo, RunRegistry>();
+
+function registryOf(repo: SimRepo): RunRegistry {
+  let reg = runRegistries.get(repo);
+  if (!reg) {
+    reg = { next: 9000, byKey: new Map(), byId: new Map() };
+    runRegistries.set(repo, reg);
+  }
+  return reg;
+}
+
+function runIdFor(repo: SimRepo, scope: string, sha: string, workflow: string, primary: boolean): number {
+  const reg = registryOf(repo);
+  const key = `${scope}\0${sha}\0${workflow}`;
+  const existing = reg.byKey.get(key);
+  if (existing !== undefined) return existing;
+  const id = reg.next;
+  reg.next += 1;
+  reg.byKey.set(key, id);
+  reg.byId.set(id, { scope, sha, primary });
+  return id;
+}
+
+function runsOf(repo: SimRepo, scope: string, commit: SimCommit, now: number, held: boolean): Record<string, unknown>[] {
   const done = now >= commit.at + repo.ciSeconds;
-  const run = (name: string, at: number, fate: Fate) => ({
-    id: at, name, head_sha: commit.sha, status: held || done ? "completed" : "in_progress",
-    conclusion: held ? "action_required" : done ? conclusionOf(fate) : null, html_url: `https://github.com/${repo.id}/actions/runs/${at}`,
-  });
-  return [run("test", id, commit.fate), ...repo.workflows.map((name, index) => run(name, id * 10 + index + 1, "pass"))].reverse();
+  const run = (name: string, workflowId: number, primary: boolean, fate: Fate) => {
+    const id = runIdFor(repo, scope, commit.sha, name, primary);
+    return {
+      id, workflow_id: workflowId, name, head_sha: commit.sha, status: held || done ? "completed" : "in_progress",
+      conclusion: held ? "action_required" : done ? conclusionOf(fate) : null, html_url: `https://github.com/${repo.id}/actions/runs/${id}`,
+    };
+  };
+  return [run("test", 1, true, commit.fate), ...repo.workflows.map((name, index) => run(name, index + 2, false, "pass"))].reverse();
 }
 
 function commitOf(repo: SimRepo, sha: string): SimCommit | undefined {
@@ -239,19 +278,17 @@ function commitOf(repo: SimRepo, sha: string): SimCommit | undefined {
 }
 
 function fateOfRun(repo: SimRepo, runId: number): Fate {
-  for (const pull of repo.pulls) {
-    for (let index = 0; index < pull.pushes.length; index += 1) {
-      const baseId = 7000 + pull.number * 10 + index;
-      if (runId === baseId) return pull.pushes[index]?.fate ?? "fail";
-      if (repo.workflows.some((_, wf) => runId === baseId * 10 + wf + 1)) return "pass";
-    }
+  const entry = registryOf(repo).byId.get(runId);
+  if (!entry) return "fail";
+  if (!entry.primary) return "pass";
+  if (entry.scope.startsWith("pr:")) {
+    const num = Number(entry.scope.slice(3));
+    const pull = repo.pulls.find((found) => found.number === num);
+    return pull?.pushes.find((commit) => commit.sha === entry.sha)?.fate ?? "fail";
   }
-  for (const commits of Object.values(repo.branches)) {
-    for (let index = 0; index < commits.length; index += 1) {
-      const baseId = 9000 + index;
-      if (runId === baseId) return commits[index]?.fate ?? "fail";
-      if (repo.workflows.some((_, wf) => runId === baseId * 10 + wf + 1)) return "pass";
-    }
+  if (entry.scope.startsWith("branch:")) {
+    const branch = entry.scope.slice(7);
+    return (repo.branches[branch] ?? []).find((commit) => commit.sha === entry.sha)?.fate ?? "fail";
   }
   return "fail";
 }
@@ -293,7 +330,7 @@ function open(state: SimRepos, repo: SimRepo, login: string, now: number, sent: 
   const pull = simPull(state, {
     number: Math.max(50, ...repo.pulls.map((found) => found.number)) + 1, title: "title" in sent && typeof sent.title === "string" ? sent.title : "Untitled",
     author: login, association: repo.may[login] && repo.may[login] !== "pull" ? "COLLABORATOR" : "CONTRIBUTOR", branch: branch ?? "", headRepo, base: sent.base,
-    arrives: now, pushes: [{ ...head, at: now }], files: ["src/fix.ts"],
+    arrives: now, pushes: [{ ...head, at: now }], files: head.changedFiles && head.changedFiles.length > 0 ? [...head.changedFiles] : ["src/fix.ts"],
   }, repo.id);
   repo.pulls.push(pull);
   return pull;
@@ -406,28 +443,39 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
     }
     if (rest[0] === "commits" && rest[2] === "status") return answered({ state: repo.status.state, total_count: repo.status.total_count, statuses: repo.status.statuses ?? [] });
     if (path === "actions/runs") {
+      if (repo.ciSeconds < 0) return answered({ total_count: 0, workflow_runs: [] });
       const sha = url.searchParams.get("head_sha");
-      if (sha !== null) {
-        const owning = repo.pulls.find((found) => found.pushes.some((pushed) => pushed.sha === sha));
-        const commit = commitOf(repo, sha);
-        if (!commit || repo.ciSeconds < 0) return answered({ total_count: 0, workflow_runs: [] });
-        let runId = 7000 + (owning?.number ?? 0) * 10 + (owning?.pushes.indexOf(commit) ?? 0);
-        if (!owning) {
-          for (const commits of Object.values(repo.branches)) {
-            const index = commits.indexOf(commit);
-            if (index >= 0) {
-              runId = 9000 + index;
-              break;
-            }
-          }
+      const branch = url.searchParams.get("branch");
+      if (branch !== null) {
+        const branchCommits = (repo.branches[branch] ?? []).filter((commit) => commit.at <= now && (sha === null || commit.sha === sha));
+        if (branchCommits.length > 0) {
+          const runs = branchCommits.map((commit) => runsOf(repo, `branch:${branch}`, commit, now, false)).reverse().flat();
+          return answered({ total_count: runs.length, workflow_runs: paged(runs, url) });
         }
-        const runs = runsOf(repo, commit, runId, now, owning?.held ?? false);
+        const owning = repo.pulls.find((found) => found.branch === branch && (sha === null || found.pushes.some((pushed) => pushed.sha === sha)));
+        if (!owning) return answered({ total_count: 0, workflow_runs: [] });
+        const pullCommits = owning.pushes.filter((commit) => commit.at <= now && (sha === null || commit.sha === sha));
+        const runs = pullCommits.map((commit) => runsOf(repo, `pr:${owning.number}`, commit, now, owning.held)).reverse().flat();
         return answered({ total_count: runs.length, workflow_runs: paged(runs, url) });
       }
-      const commits = (repo.branches[url.searchParams.get("branch") ?? ""] ?? []).filter((commit) => commit.at <= now);
-      if (repo.ciSeconds < 0) return answered({ total_count: 0, workflow_runs: [] });
-      const runs = commits.map((commit, index) => runsOf(repo, commit, 9000 + index, now, false)).reverse().flat();
-      return answered({ total_count: runs.length, workflow_runs: paged(runs, url) });
+      if (sha !== null) {
+        const owning = repo.pulls.find((found) => found.pushes.some((pushed) => pushed.sha === sha));
+        if (owning) {
+          const commit = owning.pushes.find((pushed) => pushed.sha === sha);
+          if (!commit) return answered({ total_count: 0, workflow_runs: [] });
+          const runs = runsOf(repo, `pr:${owning.number}`, commit, now, owning.held);
+          return answered({ total_count: runs.length, workflow_runs: paged(runs, url) });
+        }
+        for (const [branchName, commits] of Object.entries(repo.branches)) {
+          const commit = commits.find((entry) => entry.sha === sha);
+          if (commit) {
+            const runs = runsOf(repo, `branch:${branchName}`, commit, now, false);
+            return answered({ total_count: runs.length, workflow_runs: paged(runs, url) });
+          }
+        }
+        return answered({ total_count: 0, workflow_runs: [] });
+      }
+      return answered({ total_count: 0, workflow_runs: [] });
     }
     if (rest[0] === "actions" && rest[1] === "runs" && rest[3] === "jobs") {
       const run = Number(rest[2]);
@@ -763,7 +811,10 @@ export function git(github: SimGitHub, state: SimRepos): Part {
           if (!(mayPush(target) || (pull?.held.canModify && mayPush(pull.home)))) return fatal(`unable to access 'https://github.com/${to}.git/': The requested URL returned error: 403`);
           const there = latest(pull ? pull.held.pushes : target?.branches[branch] ?? [], now);
           if (there && !forced && !source.lineage.includes(there.sha)) return ran("", 1, ` ! [rejected]        ${src} -> ${branch} (non-fast-forward)\nerror: failed to push some refs to 'https://github.com/${to}.git'`);
-          const pushed: SimCommit = { sha: source.head, at: now, fate: pull && !pull.held.fixable ? (there?.fate ?? "fail") : "pass", parents: [...source.lineage] };
+          const pushed: SimCommit = {
+            sha: source.head, at: now, fate: pull && !pull.held.fixable ? (there?.fate ?? "fail") : "pass", parents: [...source.lineage],
+            ...(copy.changedFiles && copy.changedFiles.length > 0 ? { changedFiles: [...copy.changedFiles] } : {}),
+          };
           if (pull) pull.held.pushes = [...pull.held.pushes, pushed].sort((first, second) => first.at - second.at);
           if (target) (target.branches[branch] ??= []).push(pushed);
           return ran();

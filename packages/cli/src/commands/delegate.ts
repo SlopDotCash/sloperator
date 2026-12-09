@@ -34,8 +34,22 @@ function parseJsonOrUndefined(text: string): unknown {
   try {
     return JSON.parse(trimmed) as unknown;
   } catch {
+    const lines = trimmed.split(/\r?\n/);
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const candidate = lines.slice(index).join("\n").trim();
+      if (!candidate.startsWith("{") && !candidate.startsWith("[")) continue;
+      try {
+        return JSON.parse(candidate) as unknown;
+      } catch {
+        continue;
+      }
+    }
     return undefined;
   }
+}
+
+function stripErrorPrefix(message: string): string {
+  return message.replace(/^error:\s*/i, "");
 }
 
 export async function runDelegatedTool(
@@ -65,8 +79,11 @@ export async function runDelegatedTool(
       typeof parsed === "object" && parsed !== null && "error" in parsed && typeof parsed.error === "string"
         ? parsed.error
         : undefined;
-    const message = parsedError ?? (errText || `${toolName} ${positionals[0] ?? ""} exited with code ${String(exitCode)}`.trim());
-    return { ok: false, message, exitCode, ...(parsed !== undefined ? { data: parsed } : {}) };
+    const rawMessage = parsedError ?? (errText || `${toolName} ${positionals[0] ?? ""} exited with code ${String(exitCode)}`.trim());
+    return { ok: false, message: stripErrorPrefix(rawMessage), exitCode, ...(parsed !== undefined ? { data: parsed } : {}) };
+  }
+  if (!ctx.json && errText.length > 0) {
+    ctx.io.writeErr(`${errText}\n`);
   }
   return {
     ok: true,

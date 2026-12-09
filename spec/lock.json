@@ -568,18 +568,23 @@
       ],
       "Story: Review, fix, finish and merge / A fix is pushed to the pull request and reviewed again, at most ten times": [
         "a9007581b2e5",
-        "a195fe8cc09e",
+        "f01912a94322",
         "cab7fc542d40"
       ],
       "Story: Review, fix, finish and merge / A fix that changes the guarded files makes the pull request guarded": [
-        "95941d091509",
+        "38a76d8fadac",
         "c479f45aaafd",
-        "1d5304a39c75"
+        "de3d15e58671"
       ],
       "Story: Review, fix, finish and merge / A fix that cannot be pushed goes to the person": [
         "a19aa7142ed7",
         "91e0e70df636",
         "cab7fc542d40"
+      ],
+      "Story: Review, fix, finish and merge / A fix Sloperator cannot run or push waits for the author without spending an attempt": [
+        "6f28c5422250",
+        "68f4da206847",
+        "6d4a6d3e3148"
       ],
       "Story: Review, fix, finish and merge / An outsider's fix whose box cannot be had waits for the person": [
         "99c20849ac7e",
@@ -610,6 +615,11 @@
         "2793b9deec77",
         "5b3b4394991e",
         "cab7fc542d40"
+      ],
+      "Story: Review, fix, finish and merge / A merge paused by expected status checks returns to waiting for CI": [
+        "5b7a663cf916",
+        "a2595303ac83",
+        "6d4a6d3e3148"
       ],
       "Story: Review, fix, finish and merge / A merge conflict on an approved pull request is resolved as a fix": [
         "bae68153a763",

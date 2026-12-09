@@ -58,6 +58,10 @@ export default Alchemy.Stack(
       productionDomains: process.env.APP_DOMAIN ? [process.env.APP_DOMAIN] : [],
     });
 
+    if (stageTarget.kind === "production" && (!process.env.GITHUB_OAUTH_CLIENT_ID || !process.env.GITHUB_OAUTH_CLIENT_SECRET)) {
+      throw new Error("Production deploy requires GITHUB_OAUTH_CLIENT_ID and GITHUB_OAUTH_CLIENT_SECRET.");
+    }
+
     const usePrebuilt = !ctx.dev && process.env.VIBESTACK_PREBUILT === "1" && fs.existsSync(path.join(distDir, "index.html"));
     const githubAuthEnv = {
       GITHUB_AUTH_FLOW: Workers.DurableObject("GitHubAuthFlow"),

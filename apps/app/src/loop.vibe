@@ -2,10 +2,10 @@
 import { Machine as AccountMachine } from "../gen/app__accounts.effect.vibe"
 import { Machine as RosterMachine } from "../gen/app__accounts__roster.effect.vibe"
 import { Machine as BoatMachine } from "../gen/app__boat.effect.vibe"
-import { Machine as QueueMachine } from "../gen/app__contributor.effect.vibe"
+import { Machine as QueueMachine, canBeat as canQueueBeat } from "../gen/app__contributor.effect.vibe"
 import { shown as queueShown } from "../gen/app__contributor.ts"
 import { Machine as GitHubMachine } from "../gen/app__github.effect.vibe"
-import { Machine as ProjectMachine } from "../gen/app__maintainer.effect.vibe"
+import { Machine as ProjectMachine, canBeat as canProjectBeat } from "../gen/app__maintainer.effect.vibe"
 import { type Hold, shown } from "../gen/app__maintainer.ts"
 import { Machine as CiMachine } from "../gen/app__maintainer__ci.effect.vibe"
 import { Machine as PrMachine } from "../gen/app__maintainer__pr.effect.vibe"
@@ -16,7 +16,7 @@ import { waitsForSignIn } from "../gen/app__traces.ts"
 import * as Accounts from "./accounts.vibe"
 import * as Boat from "./boat.vibe"
 import * as Contributor from "./contributor.vibe"
-import { World, edit, listed, note, stamp, told, within } from "./engine.vibe"
+import { World, edit, listed, note, seconds, stamp, told, within } from "./engine.vibe"
 import { GitHubRefused, describeGitHubRefusal } from "./github.vibe"
 import { Host } from "./host.vibe"
 import * as Maintainer from "./maintainer.vibe"
@@ -26,6 +26,10 @@ import { type Need, type Provider, nothingPairedAnywhere } from "./world.ts"
 
 export const paceSeconds = 5
 const accountsEvery = 12
+const pruneEvery = 12
+const maxFinishedPulls = 25
+const maxTerminalTraces = 50
+const sleepJumpSeconds = 60
 const tickLimit = Duration.minutes(5)
 const providers: readonly Provider[] = ["Claude", "ChatGPT", "Grok", "Antigravity"]
 
@@ -113,7 +117,9 @@ export effect function needsNow(): Need[]!!World {
     }
     for (const branch of project.branches) {
       const watch = try within(try sync(() => world.ci(entry.id, branch)), effect { return try (try CiMachine).get() })
+      const refusal = entry.branchRefusals?.[branch] ?? ""
       if (watch.health === "GaveUp") needs.push({ key: `ci/${entry.id}/${branch}`, area: "Maintainer", text: `${entry.id} ${branch}: the CI fix was given up` })
+      else if (refusal !== "") needs.push({ key: `ci-refused/${entry.id}/${branch}`, area: "Maintainer", text: `${entry.id} ${branch}: ${refusal}` })
     }
   }
   const queue = try within(world.queue, effect { return try (try QueueMachine).get() })
@@ -142,9 +148,79 @@ export effect function announced(tray: Tray) {
   for (const need of needs) if (!before.some((known) => known.key === need.key)) try told("Sloperator", need.text)
 }
 
+effect function beatActive(now: number) {
+  const world = try World
+  for (const entry of (try listed()).projects) {
+    try ignore(within(try sync(() => world.project(entry.id)), effect {
+      const machine = try ProjectMachine
+      const state = try machine.get()
+      if (state.phase !== "Stopped" && state.phase !== "Held" && canProjectBeat(state, now)) {
+        try ignore(machine.send({ type: "beat", at: now }))
+      }
+    }))
+  }
+  try ignore(within(world.queue, effect {
+    const machine = try QueueMachine
+    const queue = try machine.get()
+    if (queue.on && queue.hold === "NotHeld" && canQueueBeat(queue, now)) {
+      try ignore(machine.send({ type: "beat", at: now }))
+    }
+  }))
+}
+
+export effect function pruneHistory() {
+  const world = try World
+  const host = try Host
+  for (const entry of (try listed()).projects) {
+    if (entry.pulls.length <= maxFinishedPulls) continue
+    const proposedNumbers = new Set(Object.values(entry.proposedPulls ?? {}).map((pull) => pull.number))
+    const terminal: number[] = []
+    for (const pull of entry.pulls) {
+      if (proposedNumbers.has(pull.number)) continue
+      const state = try within(try sync(() => world.pull(entry.id, pull.number)), effect { return try (try PrMachine).get() })
+      if (state.stage === "Merged" || state.stage === "Closed") terminal.push(pull.number)
+    }
+    if (terminal.length <= maxFinishedPulls) continue
+    terminal.sort((one, other) => one - other)
+    const evict = new Set(terminal.slice(0, terminal.length - maxFinishedPulls))
+    try edit((directory) => ({
+      ...directory,
+      projects: directory.projects.map((project) => (project.id === entry.id ? { ...project, pulls: project.pulls.filter((pull) => !evict.has(pull.number)) } : project)),
+    }))
+    for (const number of evict) try promise(() => world.forget(`pull/${entry.id}/${number}`))
+  }
+  const traces = (try listed()).traces
+  if (traces.length > maxTerminalTraces) {
+    const terminal: { readonly id: string; readonly at: number; readonly path: string }[] = []
+    for (const entry of traces) {
+      const state = try within(try sync(() => world.trace(entry.id)), effect { return try (try TraceMachine).get() })
+      const finished = state.stage === "Stored"
+        || state.stage === "Refused"
+        || state.discarded
+        || (entry.kind === "Maintainer" && !waitsForSignIn(state) && !state.sending && state.stage !== "Recording")
+        || (state.stage === "Kept" && !state.share)
+      if (finished) terminal.push({ id: entry.id, at: entry.at, path: entry.path })
+    }
+    if (terminal.length > maxTerminalTraces) {
+      terminal.sort((one, other) => one.at - other.at)
+      const evict = terminal.slice(0, terminal.length - maxTerminalTraces)
+      const evictIds = new Set(evict.map((item) => item.id))
+      try edit((directory) => ({ ...directory, traces: directory.traces.filter((entry) => !evictIds.has(entry.id)) }))
+      for (const item of evict) {
+        if (item.path !== "") host.remove(item.path) catch () => undefined
+        try promise(() => world.forget(`trace/${item.id}`))
+      }
+    }
+  }
+}
+
 export effect function recovered() {
   const world = try World
-  try edit((directory) => ({ ...directory, pairing: nothingPairedAnywhere }))
+  try edit((directory) => ({
+    ...directory,
+    pairing: nothingPairedAnywhere,
+    projects: directory.projects.map((project) => (project.doing === "" ? project : { ...project, doing: "" })),
+  }))
   try ignore(within(world.github, effect {
     const machine = try GitHubMachine
     if ((try machine.get()).signingIn) try machine.send({ type: "abandonSignIn" })
@@ -157,9 +233,14 @@ export effect function recovered() {
     const machine = try BoatMachine
     if ((try machine.get()).link === "SigningIn") try machine.send({ type: "abandonSignIn" })
   }))
+  try ignore(Accounts.reconcileRosters())
   try ignore(Boat.releaseAllBusy())
   try ignore(Maintainer.recoverWorktrees())
   try ignore(Contributor.recoverSubmitted())
+  try ignore(Traces.recoverOrphaned())
+  const now = try seconds()
+  try ignore(beatActive(now))
+  try ignore(pruneHistory())
   const accounts = (try listed()).accounts
   if (world.directory.unreadable || accounts.length === 0) return
   const host = try Host
@@ -175,9 +256,12 @@ export effect function recovered() {
 
 export effect function pass(flying: Set<string>, turn: number, tray: Tray) {
   const world = try World
-  try stamp()
+  const previousAt = (try listed()).at
+  const now = try stamp()
+  if (previousAt > 0 && now - previousAt >= sleepJumpSeconds) try ignore(beatActive(now))
   try sync(() => world.directory.flush())
   if (turn % accountsEvery === 0) fork once(flying, "Accounts", limited(Accounts.tick()))
+  if (turn > 0 && turn % pruneEvery === 0) fork once(flying, "Prune", limited(pruneHistory()))
   fork once(flying, "Containers", limited(Boat.tick()))
   fork once(flying, "slop.cash", limited(Slop.tick()))
   fork once(flying, "Traces", limited(Traces.tick()))

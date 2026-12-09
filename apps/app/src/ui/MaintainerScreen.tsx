@@ -1,7 +1,7 @@
 // spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/index.md, "Story: See that it is running"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose"
 import { Button, Checkbox, Dialog, DialogContent, DialogTitle, EmptyState, Input, Label, Select, Spinner, Textarea, cn } from "@repo/ui";
-import { Effect, Stream } from "effect";
-import { ChevronDown, ChevronRight, Eye, EyeOff, GitPullRequest, SlidersHorizontal, Terminal } from "lucide-react";
+import { Effect, Exit, Stream } from "effect";
+import { ChevronDown, ChevronRight, Eye, EyeOff, GitPullRequest, SlidersHorizontal, Terminal, X } from "lucide-react";
 import { type KeyboardEvent, useCallback, useId, useRef, useState, useSyncExternalStore } from "react";
 import { useMachine as useRoster } from "../../gen/app__accounts__roster.react.ts";
 import { useMachine as useLink } from "../../gen/app__boat.react.ts";
@@ -15,7 +15,7 @@ import { useMachine as useWatch } from "../../gen/app__maintainer__ci.react.ts";
 import { type Health, maxAttempts as maxCiAttempts } from "../../gen/app__maintainer__ci.ts";
 import { Machine as PrMachine } from "../../gen/app__maintainer__pr.effect.vibe";
 import { useMachine as usePull } from "../../gen/app__maintainer__pr.react.ts";
-import { type Ci, type Pr, type Stage, type Why, maxAttempts, mayTouchGuarded } from "../../gen/app__maintainer__pr.ts";
+import { type Ci, type CloseReason, type Pr, type Stage, type Why, maxAttempts, mayTouchGuarded } from "../../gen/app__maintainer__pr.ts";
 import * as Accounts from "../accounts.vibe";
 import { confines } from "../agent.vibe";
 import * as Boat from "../boat.vibe";
@@ -24,7 +24,7 @@ import * as Maintainer from "../maintainer.vibe";
 import type { Repository } from "../repo.vibe";
 import type { BranchCi, BranchStatus, ProjectEntry, ProposedPull, Provider, PullEntry } from "../world.ts";
 import { Dot, Failed, Out, Row, Screen, type Tone } from "./bits.tsx";
-import { type Acting, dollars, lasting, projectTold, providerNames, useAct, useDirectory, useLocalGitHub, useSloperator } from "./here.ts";
+import { type Acting, badgeTone, createIncrementalStore, dollars, lasting, projectTold, providerNames, useAct, useDirectory, useLocalGitHub, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
 
 type Standing = { tone: Tone; label: string };
@@ -55,6 +55,14 @@ const checks: Record<Ci, Standing> = {
   Failing: { tone: "Bad", label: "CI failing" },
 };
 const whys: Record<Why, string> = { NoReason: "", OutOfAttempts: "Out of tries", Refused: "Refused", Guarded: "Changes guarded files", NeedsABox: "Outside code needs a box", MergeRefused: "GitHub refused the merge", NoVerdict: "No verdict", CannotPush: "Fix not pushed" };
+const closeReasons: Record<CloseReason, string> = {
+  NotClosedByReview: "",
+  Duplicate: "Closed as duplicate",
+  Superseded: "Closed as superseded",
+  Useless: "Closed as useless",
+  Adversarial: "Closed as adversarial",
+  OffScope: "Closed as off-scope",
+};
 const healths: Record<Health, Standing> = {
   Green: { tone: "Ok", label: "green" },
   Red: { tone: "Bad", label: "red" },
@@ -69,14 +77,6 @@ const branchStatuses: Record<BranchCi, Standing> = {
   NoChecks: { tone: "Idle", label: "no checks" },
   Passing: { tone: "Ok", label: "green" },
   Failing: { tone: "Bad", label: "failing" },
-};
-const badgeTone: Record<Tone, string> = {
-  Ok: "border-ok/35 bg-ok/10 text-ok",
-  Warn: "border-warn/35 bg-warn/10 text-warn",
-  Bad: "border-destructive/35 bg-destructive/10 text-destructive",
-  Live: "border-info/35 bg-info/10 text-info",
-  Info: "border-info/35 bg-info/10 text-info",
-  Idle: "border-border-strong bg-surface-raised text-muted-foreground",
 };
 const models: Record<Provider, readonly string[]> = {
   Claude: ["opus", "sonnet", "haiku", "fable", "opus[1m]", "sonnet[1m]"],
@@ -100,6 +100,11 @@ const handlingModeShort: Record<HandlingMode, string> = {
   FixAndMerge: "fix & merge",
   LeaveReview: "leave review",
 };
+const maxInlineDots = 12;
+
+function isWorkingStage(stage: Stage | undefined): boolean {
+  return stage === "Reviewing" || stage === "Fixing" || stage === "Merging";
+}
 
 function handedWhy(state: Pr, project: Project, boxed: boolean): string {
   if (state.why !== "NeedsABox") return whys[state.why];
@@ -119,78 +124,89 @@ function stageRank(stage: Stage | undefined): number {
 
 function usePullStages(id: string, pulls: readonly PullEntry[]): ReadonlyMap<number, Stage> {
   const { world } = useSloperator();
+  const [store] = useState(() => createIncrementalStore<number, Stage>());
+  useSyncExternalStore(store.subscribeLifecycle, store.lifecycleSnapshot, store.lifecycleSnapshot);
   const numbersKey = pulls.map((pull) => pull.number).join(",");
-  const emptyRef = useRef<ReadonlyMap<number, Stage>>(new Map());
-  const mapRef = useRef<ReadonlyMap<number, Stage>>(emptyRef.current);
-  const subscribe = useCallback((notify: () => void) => {
+  const subscribe = useCallback((notify: () => void) => store.subscribe(notify, () => {
     const numbers = numbersKey === "" ? [] : numbersKey.split(",").map(Number);
-    if (numbers.length === 0) {
-      mapRef.current = emptyRef.current;
-      return () => undefined;
-    }
-    const current = new Map<number, Stage>();
-    const fibers = numbers.map((number) =>
-      world.pull(id, number).runFork(
+    store.sync(
+      id,
+      numbers.map((number) => ({ id: String(number), key: number })),
+      (number) => {
+        const runtime = world.pull(id, number);
+        if (runtime.cachedContext === undefined) return undefined;
+        const now = runtime.runSyncExit(Effect.flatMap(PrMachine, (machine) => machine.get()));
+        return Exit.isSuccess(now) ? now.value.stage : undefined;
+      },
+      (number, onValue) => world.pull(id, number).runFork(
         Effect.gen(function* () {
           const machine = yield* PrMachine;
-          yield* Stream.runForEach(machine.changes, (state) =>
-            Effect.sync(() => {
-              if (current.get(number) === state.stage) return;
-              current.set(number, state.stage);
-              mapRef.current = new Map(current);
-              notify();
-            }),
-          );
+          yield* Stream.runForEach(machine.changes, (state) => Effect.sync(() => { onValue(state.stage); }));
         }),
       ),
     );
-    return () => {
-      for (const fiber of fibers) fiber.interruptUnsafe();
-    };
-  }, [world, id, numbersKey]);
-  const getSnapshot = useCallback(() => (numbersKey === "" ? emptyRef.current : mapRef.current), [numbersKey]);
+  }), [store, world, id, numbersKey]);
+  const getSnapshot = useCallback(() => store.snapshot(id), [store, id]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-function PullDot({ id, number }: { id: string; number: number }) {
-  const { world } = useSloperator();
-  const { state } = usePull(world.pull(id, number));
-  if (!state || state.stage === "Merged" || state.stage === "Closed" || state.stage === "Unseen") return null;
-  return <Dot tone={stages[state.stage].tone} label={`#${number} ${stages[state.stage].label}`} />;
-}
-
-function ProjectRow({ entry, at, open }: { entry: ProjectEntry; at: number; open: (id: string) => void }) {
-  const { world } = useSloperator();
-  const { state } = useProject(world.project(entry.id));
-  const pullStages = usePullStages(entry.id, entry.pulls);
-  if (!state) return null;
+function ProjectRowStatus({ entry, state, open }: { entry: ProjectEntry; state: Project; open: (id: string) => void }) {
+  const at = useDirectory((directory) => directory.at);
   const { tone, label } = shownAs[shown(state, at)];
-  let openCount = 0;
-  let approvedCount = 0;
-  let waitingCount = 0;
-  for (const stage of pullStages.values()) {
-    if (stage === "Unseen" || stage === "Merged" || stage === "Closed") continue;
-    openCount += 1;
-    if (stage === "Approved" || stage === "Merging") approvedCount += 1;
-    if (stage === "NeedsPerson") waitingCount += 1;
-  }
-  const counts = [
-    openCount > 0 ? `${openCount} open` : "",
-    approvedCount > 0 ? `${approvedCount} approved` : "",
-    waitingCount > 0 ? `${waitingCount} needs you` : "",
-  ].filter((part) => part !== "").join(" · ");
+  const told = projectTold(state, at, entry.doing);
   return (
-    <Row className="px-4 py-3.5 transition-colors duration-fast ease-standard hover:bg-surface-raised/40">
+    <>
       <Dot tone={tone} label={label} />
       <button type="button" onClick={() => open(entry.id)} className="flex min-w-0 flex-1 flex-col gap-1 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <span className="flex items-center gap-2">
           <span className="truncate font-mono text-sm font-semibold text-foreground">{entry.id}</span>
           <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
         </span>
-        <span className="truncate text-xs text-muted-foreground">{projectTold(state, at, entry.doing)}</span>
+        <span title={told} className="truncate text-xs text-muted-foreground">{told}</span>
       </button>
+    </>
+  );
+}
+
+function ProjectRow({ entry, open }: { entry: ProjectEntry; open: (id: string) => void }) {
+  const { world } = useSloperator();
+  const { state } = useProject(world.project(entry.id));
+  const pullStages = usePullStages(entry.id, entry.pulls);
+  if (!state) return null;
+  let openCount = 0;
+  let workingCount = 0;
+  let approvedCount = 0;
+  let waitingCount = 0;
+  const openPullDots: Array<{ number: number; stage: Stage }> = [];
+  for (const pull of entry.pulls) {
+    const stage = pullStages.get(pull.number);
+    if (stage === undefined || stage === "Unseen" || stage === "Merged" || stage === "Closed") continue;
+    openCount += 1;
+    if (isWorkingStage(stage)) workingCount += 1;
+    if (stage === "Approved" || stage === "Merging") approvedCount += 1;
+    if (stage === "NeedsPerson") waitingCount += 1;
+    openPullDots.push({ number: pull.number, stage });
+  }
+  const counts = [
+    openCount > 0 ? `${openCount} open` : "",
+    workingCount > 0 ? `${workingCount} working` : "",
+    approvedCount > 0 ? `${approvedCount} approved` : "",
+    waitingCount > 0 ? `${waitingCount} needs you` : "",
+  ].filter((part) => part !== "").join(" · ");
+  const visibleDots = openPullDots.slice(0, maxInlineDots);
+  const hiddenDotCount = openPullDots.length - visibleDots.length;
+  return (
+    <Row className="px-4 py-3.5 transition-colors duration-fast ease-standard hover:bg-surface-raised/40">
+      <ProjectRowStatus entry={entry} state={state} open={open} />
       {counts !== "" && <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{counts}</span>}
-      <span aria-label="Open pull requests" className="flex max-w-32 shrink-0 flex-wrap justify-end gap-1">{entry.pulls.map((pull) => <PullDot key={pull.number} id={entry.id} number={pull.number} />)}</span>
+      <span aria-label="Open pull requests" className="flex max-w-36 shrink-0 flex-wrap items-center justify-end gap-1">
+        {visibleDots.map(({ number, stage }) => (
+          <Dot key={number} tone={stages[stage].tone} label={`#${number} ${stages[stage].label}`} />
+        ))}
+        {hiddenDotCount > 0 && (
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">+{hiddenDotCount}</span>
+        )}
+      </span>
     </Row>
   );
 }
@@ -229,6 +245,7 @@ function PullRow({
 }) {
   const { world } = useSloperator();
   const { state, can } = usePull(world.pull(id, pull.number));
+  const [expanded, setExpanded] = useState(false);
   if (!state || state.stage === "Unseen") return null;
   const done = state.stage === "Merged" || state.stage === "Closed";
   const { tone, label } = stages[state.stage];
@@ -242,66 +259,150 @@ function PullRow({
     ? (pull.refusal || (state.why === "MergeRefused" ? pull.said : ""))
     : "";
   const oauthRefusal = /OAuth|oauth_application_policy/i.test(refusalWhy);
-  const reviewNote = (state.stage === "NeedsPerson" || state.stage === "WaitingForAuthor") && refusalWhy === "" ? pull.said : "";
-  const meta = [pull.author, state.outside ? "outside" : "", guardedTag, handedWhy(state, project, boxed), reviewNote].filter((part) => part !== "").join(" · ");
+  const closedNote = state.stage === "Closed" ? closeReasons[state.closedBy] : "";
+  const showReviewNote = state.stage === "NeedsPerson" || state.stage === "WaitingForAuthor" || state.stage === "Fixing" || state.stage === "Closed";
+  const reviewNote = showReviewNote && refusalWhy === "" ? pull.said : "";
+  const guardedBlocked = state.stage === "NeedsPerson" && state.why === "Guarded" && !mayTouchGuarded(state.guarded, state.outside, project.guardedPolicy);
+  const autoRetryScheduled = state.stage === "NeedsPerson" && state.why === "OutOfAttempts" && state.attempts < maxAttempts;
+  const hasDetails = pull.said !== "" || pull.refusal !== "" || pull.guardedFiles.length > 0 || state.changesRequested || closedNote !== "" || state.why !== "NoReason";
+  const meta = [pull.author, state.outside ? "outside" : "", guardedTag, closedNote, handedWhy(state, project, boxed), reviewNote].filter((part) => part !== "").join(" · ");
+  const attemptsText = `${state.attempts} of ${maxAttempts} fix attempts used`;
   return (
-    <Row className={cn("shrink-0 px-4 py-3.5 transition-colors duration-fast ease-standard hover:bg-surface-raised/40", done && "opacity-60")}>
-      <Dot tone={chipTone} label={label} />
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <div className="flex items-center gap-2">
-          <Out href={pull.url} className="truncate text-sm font-medium text-foreground no-underline hover:text-primary hover:underline">
-            <span className="mr-1.5 font-mono text-xs text-muted-foreground tabular-nums">#{pull.number}</span>
-            {pull.title}
-          </Out>
-          <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[chipTone])}>{label}</span>
-        </div>
-        {meta !== "" && <span title={meta} className="truncate text-xs text-muted-foreground">{meta}</span>}
-        {refusalWhy !== "" && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-destructive/30 bg-destructive/5 px-2 py-1">
-            <p title={refusalWhy} className="min-w-0 flex-1 font-mono text-xs wrap-break-word text-destructive">
-              <RefusalText text={refusalWhy} />
-            </p>
-            {oauthRefusal && canUseGh && (
-              <Button variant="outline" size="sm" disabled={acting.busy} onClick={onUseGh}>Use gh CLI</Button>
+    <li className={cn("flex shrink-0 flex-col border-b border-border px-4 py-3.5 transition-colors duration-fast ease-standard last:border-b-0 hover:bg-surface-raised/40", done && "opacity-65")}>
+      <div className="flex items-center gap-3">
+        {hasDetails ? (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={expanded ? `Collapse details for #${pull.number}` : `Expand details for #${pull.number}`}
+            onClick={() => setExpanded((open) => !open)}
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-fast ease-standard outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {expanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+          </button>
+        ) : (
+          <span className="size-5 shrink-0" aria-hidden="true" />
+        )}
+        <Dot tone={chipTone} label={label} />
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <Out href={pull.url} className="truncate text-sm font-medium text-foreground no-underline hover:text-primary hover:underline">
+              <span className="mr-1.5 font-mono text-xs text-muted-foreground tabular-nums">#{pull.number}</span>
+              {pull.title}
+            </Out>
+            <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[chipTone])}>{label}</span>
+            {state.stage === "Approved" && state.changesRequested && (
+              <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone.Warn)}>Changes requested</span>
+            )}
+            {autoRetryScheduled && (
+              <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-semibold", badgeTone.Info)}>Auto-retry queued</span>
             )}
           </div>
+          {meta !== "" && <span title={meta} className="truncate text-xs text-muted-foreground">{meta}</span>}
+          {guardedBlocked && (
+            <span className="text-xs text-warn">Blocked by Guarded files policy — review on GitHub or update Guarded files in Settings.</span>
+          )}
+          {refusalWhy !== "" && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-destructive/30 bg-destructive/5 px-2 py-1">
+              <p title={refusalWhy} className="min-w-0 flex-1 font-mono text-xs wrap-break-word text-destructive">
+                <RefusalText text={refusalWhy} />
+              </p>
+              {oauthRefusal && canUseGh && (
+                <Button variant="outline" size="sm" disabled={acting.busy} onClick={onUseGh}>Use gh CLI</Button>
+              )}
+            </div>
+          )}
+        </div>
+        {can({ type: "retry" }) && !guardedBlocked && (
+          <Button
+            variant={state.stage === "WaitingForAuthor" ? "ghost" : "outline"}
+            size="sm"
+            disabled={acting.busy}
+            onClick={() => void acting.act(Maintainer.retry(id, pull.number))}
+          >
+            {state.stage === "WaitingForAuthor" ? "Re-review" : "Retry"}
+          </Button>
         )}
-      </div>
-      {can({ type: "retry" }) && (
-        <Button
-          variant={state.stage === "WaitingForAuthor" ? "ghost" : "outline"}
-          size="sm"
-          disabled={acting.busy}
-          onClick={() => void acting.act(Maintainer.retry(id, pull.number))}
-        >
-          {state.stage === "WaitingForAuthor" ? "Re-review" : "Send back"}
-        </Button>
-      )}
-      {state.attempts > 0 && (
-        <span
-          role="meter"
-          aria-label="Fix attempts"
-          aria-valuemin={0}
-          aria-valuemax={maxAttempts}
-          aria-valuenow={state.attempts}
-          title={`${state.attempts} of ${maxAttempts} fix attempts used`}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-border bg-surface-well px-1.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums"
-        >
-          <span>{state.attempts}/{maxAttempts}</span>
-          <span className="h-1 w-8 overflow-hidden rounded-full bg-surface-raised">
-            <span
-              className={cn("block h-full rounded-full", state.attempts >= maxAttempts ? "bg-destructive" : "bg-primary")}
-              style={{ width: `${Math.min(100, Math.round((state.attempts / maxAttempts) * 100))}%` }}
-            />
+        {state.attempts > 0 && (
+          <span
+            role="meter"
+            aria-label="Fix attempts"
+            aria-valuemin={0}
+            aria-valuemax={maxAttempts}
+            aria-valuenow={state.attempts}
+            aria-valuetext={attemptsText}
+            title={attemptsText}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-border bg-surface-well px-1.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums"
+          >
+            <span>{state.attempts}/{maxAttempts}</span>
+            <span className="h-1 w-8 overflow-hidden rounded-full bg-surface-raised">
+              <span
+                className={cn("block h-full rounded-full", state.attempts >= maxAttempts ? "bg-destructive" : "bg-primary")}
+                style={{ width: `${Math.min(100, Math.round((state.attempts / maxAttempts) * 100))}%` }}
+              />
+            </span>
           </span>
-        </span>
+        )}
+        {!done && <Dot tone={checks[state.ci].tone} label={checks[state.ci].label} />}
+      </div>
+      {expanded && hasDetails && (
+        <div className="mt-2.5 ml-8 flex flex-col gap-2 rounded-md border border-border bg-surface-well p-3 text-xs">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-muted-foreground">
+            <span>CI: <strong className="font-semibold text-foreground">{checks[state.ci].label}</strong></span>
+            {pull.branch !== "" && <span>Branch: <strong className="font-semibold text-foreground">{pull.branch}</strong></span>}
+            {state.changesRequested && <span className="font-semibold text-warn">Human changes requested</span>}
+            {closedNote !== "" && <span className="font-semibold text-foreground">{closedNote}</span>}
+            {state.why !== "NoReason" && <span>Reason: <strong className="font-semibold text-foreground">{handedWhy(state, project, boxed)}</strong></span>}
+          </div>
+          {pull.guardedFiles.length > 0 && (
+            <div className="flex flex-col gap-1">
+              <span className="font-semibold tracking-wider text-muted-foreground uppercase">Guarded files ({pull.guardedFiles.length})</span>
+              <p className="font-mono wrap-break-word text-foreground">{pull.guardedFiles.join(", ")}</p>
+            </div>
+          )}
+          {pull.said !== "" && (
+            <div className="flex flex-col gap-1">
+              <span className="font-semibold tracking-wider text-muted-foreground uppercase">Latest note</span>
+              <p className="font-mono wrap-break-word whitespace-pre-wrap text-foreground">{pull.said}</p>
+            </div>
+          )}
+          {pull.refusal !== "" && (
+            <div className="flex flex-col gap-1">
+              <span className="font-semibold tracking-wider text-destructive uppercase">Refusal</span>
+              <p className="font-mono wrap-break-word whitespace-pre-wrap text-destructive"><RefusalText text={pull.refusal} /></p>
+            </div>
+          )}
+        </div>
       )}
-      {!done && state.stage !== "NeedsPerson" && state.stage !== "WaitingForAuthor" && <Dot tone={checks[state.ci].tone} label={checks[state.ci].label} />}
-    </Row>
+    </li>
   );
 }
 
-function Branch({ id, branch, sha, status, proposedPull, proposedStage, acting }: { id: string; branch: string; sha: string; status?: BranchStatus; proposedPull?: ProposedPull; proposedStage?: Stage; acting: Acting }) {
+function Branch({
+  id,
+  branch,
+  sha,
+  status,
+  proposedPull,
+  proposedStage,
+  branchRefusal,
+  watchingActive,
+  canUseGh,
+  onUseGh,
+  acting,
+}: {
+  id: string;
+  branch: string;
+  sha: string;
+  status?: BranchStatus;
+  proposedPull?: ProposedPull;
+  proposedStage?: Stage;
+  branchRefusal?: string;
+  watchingActive: boolean;
+  canUseGh: boolean;
+  onUseGh: () => void;
+  acting: Acting;
+}) {
   const { world } = useSloperator();
   const { state, can } = useWatch(world.ci(id, branch));
   const activeHealth = state && state.watching && state.health !== "Green" ? healths[state.health] : undefined;
@@ -310,28 +411,53 @@ function Branch({ id, branch, sha, status, proposedPull, proposedStage, acting }
   const isNotFound = !activeHealth && status?.ci === "NotFound";
   const shortSha = (status?.sha || sha).slice(0, 7);
   const runUrl = status?.url ?? "";
-  const canRetryProposed = state?.health === "Proposed" && (proposedStage === "NeedsPerson" || proposedStage === "Closed" || proposedPull === undefined);
+  const hasRefusal = branchRefusal !== undefined && branchRefusal !== "";
+  const oauthRefusal = hasRefusal && /OAuth|oauth_application_policy/i.test(branchRefusal);
+  const canRetryProposed = state?.health === "Proposed" && proposedPull !== undefined && (proposedStage === "NeedsPerson" || proposedStage === "Closed");
+  const showRetry = watchingActive && (state?.health === "GaveUp" || canRetryProposed) && can({ type: "retry" });
+  const proposedStageMeta = proposedStage !== undefined && proposedStage !== "Unseen" ? stages[proposedStage] : undefined;
   return (
     <li
       title={isNotFound ? "Branch not found on GitHub — check spelling/case" : undefined}
-      className="flex items-center gap-2 rounded-sm border border-border-strong bg-surface-well py-1 pr-1 pl-2.5 text-xs"
+      className="flex flex-col gap-1.5 rounded-sm border border-border-strong bg-surface-well py-1 pr-1 pl-2.5 text-xs"
     >
-      <Dot tone={tone} label={`${branch} is ${label}`} />
-      <span className="font-mono font-medium text-foreground">{branch}</span>
-      <span className={cn("inline-flex items-center rounded-sm border px-1.5 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
-      {state?.health === "Proposed" && proposedPull && (
-        <Out href={proposedPull.url} className="font-mono text-xs text-primary hover:underline">#{proposedPull.number}</Out>
+      <div className="flex flex-wrap items-center gap-2">
+        <Dot tone={hasRefusal ? "Bad" : tone} label={`${branch} is ${hasRefusal ? "blocked by refusal" : label}`} />
+        <span className="font-mono font-medium text-foreground">{branch}</span>
+        <span className={cn("inline-flex items-center rounded-sm border px-1.5 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
+        {state?.health === "Proposed" && proposedPull && (
+          <span className="inline-flex items-center gap-1.5">
+            <Out href={proposedPull.url} className="font-mono text-xs text-primary hover:underline">#{proposedPull.number}</Out>
+            {proposedStageMeta && (
+              <span className={cn("inline-flex items-center rounded-sm border px-1.5 py-0.5 text-xs font-bold", badgeTone[proposedStageMeta.tone])}>
+                {proposedStageMeta.label}
+              </span>
+            )}
+          </span>
+        )}
+        {shortSha !== "" && (
+          runUrl !== ""
+            ? <Out href={runUrl} className="font-mono text-muted-foreground tabular-nums hover:text-primary hover:underline">{shortSha}</Out>
+            : <span className="font-mono text-muted-foreground tabular-nums">{shortSha}</span>
+        )}
+        {state && state.attempts > 0 && (
+          <span title={`${state.attempts} of ${maxCiAttempts} fix attempts used`} className="font-mono text-muted-foreground tabular-nums">{state.attempts}/{maxCiAttempts}</span>
+        )}
+        {showRetry && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Maintainer.retryCi(id, branch))}>Retry</Button>}
+        <Button variant="ghost" size="sm" disabled={acting.busy} aria-label={`Stop watching ${branch}`} onClick={() => void acting.act(Maintainer.unwatchBranch(id, branch))}>
+          <X size={14} aria-hidden="true" />
+        </Button>
+      </div>
+      {hasRefusal && (
+        <div className="mr-1.5 mb-0.5 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-destructive/30 bg-destructive/5 px-2 py-1">
+          <p title={branchRefusal} className="min-w-0 flex-1 font-mono text-xs wrap-break-word text-destructive">
+            <RefusalText text={branchRefusal} />
+          </p>
+          {oauthRefusal && canUseGh && (
+            <Button variant="outline" size="sm" disabled={acting.busy} onClick={onUseGh}>Use gh CLI</Button>
+          )}
+        </div>
       )}
-      {shortSha !== "" && (
-        runUrl !== ""
-          ? <Out href={runUrl} className="font-mono text-muted-foreground tabular-nums hover:text-primary hover:underline">{shortSha}</Out>
-          : <span className="font-mono text-muted-foreground tabular-nums">{shortSha}</span>
-      )}
-      {state && state.attempts > 0 && (
-        <span title={`${state.attempts} of ${maxCiAttempts} fix attempts used`} className="font-mono text-muted-foreground tabular-nums">{state.attempts}/{maxCiAttempts}</span>
-      )}
-      {(state?.health === "GaveUp" || canRetryProposed) && can({ type: "retry" }) && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Maintainer.retryCi(id, branch))}>Retry</Button>}
-      <Button variant="ghost" size="sm" disabled={acting.busy} aria-label={`Stop watching ${branch}`} onClick={() => void acting.act(Maintainer.unwatchBranch(id, branch))}>×</Button>
     </li>
   );
 }
@@ -355,6 +481,8 @@ function Agent({ id, project, acting }: { id: string; project: Project; acting: 
   const [custom, setCustom] = useState(() => project.model !== "" && !models[project.provider].includes(project.model));
   const signedProviders = Accounts.providers.filter((each) => each === project.provider || accounts.some((entry) => entry.provider === each));
   const offeredProviders = signedProviders.length > 0 ? signedProviders : Accounts.providers;
+  const providerAccounts = accounts.filter((entry) => entry.provider === provider);
+  const removedAccount = account !== "" && !providerAccounts.some((entry) => entry.id === account);
   const changed = provider !== project.provider || account !== project.account || model.trim() !== project.model;
   const fieldId = useId();
   const selectValue = custom ? customModelValue : (presets.includes(model) ? model : "");
@@ -381,7 +509,8 @@ function Agent({ id, project, acting }: { id: string; project: Project; acting: 
         <Label htmlFor={`${fieldId}-account`} className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Account</Label>
         <Select id={`${fieldId}-account`} className="w-48" value={account} onChange={(event) => setAccount(event.target.value)}>
           <option value="">Whichever is active</option>
-          {accounts.filter((entry) => entry.provider === provider).map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+          {removedAccount && <option value={account} disabled>Removed account: choose another</option>}
+          {providerAccounts.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
         </Select>
       </div>
       <div className="flex flex-col gap-1.5">
@@ -428,15 +557,19 @@ function Instructions({ id, project, acting }: { id: string; project: Project; a
   );
 }
 
-function BoxPlacement({ id, boxed, inBox }: { id: string; boxed: boolean; inBox: boolean }) {
+function ActiveBoxPlacement({ id }: { id: string }) {
   const { world } = useSloperator();
   const matching = useDirectory((directory) => directory.boxes.filter((entry) => Boat.belongsToProject(entry.id, id)));
   const boxEntry = matching.find((entry) => entry.id === id) ?? matching[0];
   const box = useBox(world.box(boxEntry?.id ?? id)).state;
-  if (!boxed) return <span>{inBox ? "on this Mac: boat.dev is signed out" : "on this Mac"}</span>;
   if (matching.length > 1) return <span>{matching.length} boat.dev boxes</span>;
   if (!box || box.phase === "NoBox") return <span>in a boat.dev box</span>;
   return <span>{[boxEntry?.name || "boat.dev box", `${box.size} ${memoryOf(box.size)} GB`, box.phase.toLowerCase(), lasting(box.upFor), dollars(costCents(box))].join(" · ")}</span>;
+}
+
+function BoxPlacement({ id, boxed, inBox }: { id: string; boxed: boolean; inBox: boolean }) {
+  if (!boxed) return <span>{inBox ? "on this Mac: boat.dev is signed out" : "on this Mac"}</span>;
+  return <ActiveBoxPlacement id={id} />;
 }
 
 function SpendingAccount({ provider, accountId }: { provider: Provider; accountId: string }) {
@@ -447,6 +580,30 @@ function SpendingAccount({ provider, accountId }: { provider: Provider; accountI
   return <span>{label ? `${providerNames[provider]} · ${label}` : `${providerNames[provider]} · no account`}</span>;
 }
 
+function DetailHeaderStatus({ state, doing, activeCount }: { state: Project; doing: string; activeCount: number }) {
+  const at = useDirectory((directory) => directory.at);
+  const shownState = shown(state, at);
+  const { tone, label } = shownAs[shownState];
+  const told = projectTold(state, at, doing);
+  return (
+    <>
+      <Dot tone={tone} label={label} />
+      <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
+      {(activeCount > 0 || shownState === "ShownWorking") && (
+        <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 font-mono text-xs font-semibold tabular-nums", badgeTone.Live)}>
+          {activeCount}/{state.parallel} active
+        </span>
+      )}
+      <span title={told} className="min-w-0 flex-1 wrap-break-word text-foreground">{told}</span>
+    </>
+  );
+}
+
+function LogsTabLiveDot({ state }: { state: Project }) {
+  const at = useDirectory((directory) => directory.at);
+  return shown(state, at) === "ShownWorking" ? <Dot tone="Live" label="Working" /> : null;
+}
+
 type DetailTab = "pulls" | "logs";
 
 function ProjectSettings({
@@ -455,6 +612,8 @@ function ProjectSettings({
   can,
   boatOffered,
   pullStages,
+  canUseGh,
+  onUseGh,
   acting,
 }: {
   entry: ProjectEntry;
@@ -462,6 +621,8 @@ function ProjectSettings({
   can: ReturnType<typeof useProject>["can"];
   boatOffered: boolean;
   pullStages: ReadonlyMap<number, Stage>;
+  canUseGh: boolean;
+  onUseGh: () => void;
   acting: Acting;
 }) {
   const [branch, setBranch] = useState("");
@@ -471,6 +632,7 @@ function ProjectSettings({
   const handlingModeId = useId();
   const { id } = entry;
   const settingsOpen = settingsToggled ?? (state.phase === "Stopped" || state.model === "");
+  const watchingActive = state.phase !== "Stopped" && state.fixCi;
   const settingsSummary = [
     providerNames[state.provider],
     state.model || "no model",
@@ -505,7 +667,7 @@ function ProjectSettings({
         {!settingsOpen && <span className="truncate font-mono text-xs text-muted-foreground tabular-nums">{settingsSummary}</span>}
       </button>
       {settingsOpen && (
-        <div className="flex max-h-64 flex-col gap-5 overflow-y-auto border-t border-border p-5">
+        <div className="flex max-h-[48vh] flex-col gap-5 overflow-y-auto border-t border-border p-5">
           <Agent key={`${state.provider}/${state.account}/${state.model}`} id={id} project={state} acting={acting} />
           <Instructions key={state.prompt} id={id} project={state} acting={acting} />
           <div className="grid grid-cols-1 gap-x-6 gap-y-2.5 border-t border-border pt-4 sm:grid-cols-2">
@@ -569,11 +731,26 @@ function ProjectSettings({
       {(state.fixCi || state.branches.length > 0) && (
         <div className="flex flex-col gap-2 border-t border-border px-4 py-3">
           <span className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Watched branches ({state.branches.length})</span>
-          <ul aria-label="Watched branches" className="flex flex-wrap items-center gap-2">
+          <ul aria-label="Watched branches" className="flex flex-wrap items-start gap-2">
             {state.branches.map((name) => {
               const proposedPull = entry.proposedPulls?.[name];
               const proposedStage = proposedPull ? pullStages.get(proposedPull.number) : undefined;
-              return <Branch key={name} id={id} branch={name} sha={entry.branchShas[name] ?? ""} status={entry.branchStatus[name]} proposedPull={proposedPull} proposedStage={proposedStage} acting={acting} />;
+              return (
+                <Branch
+                  key={name}
+                  id={id}
+                  branch={name}
+                  sha={entry.branchShas[name] ?? ""}
+                  status={entry.branchStatus[name]}
+                  proposedPull={proposedPull}
+                  proposedStage={proposedStage}
+                  branchRefusal={entry.branchRefusals?.[name]}
+                  watchingActive={watchingActive}
+                  canUseGh={canUseGh}
+                  onUseGh={onUseGh}
+                  acting={acting}
+                />
+              );
             })}
             <li>
               <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); void watch(); }}>
@@ -597,7 +774,6 @@ function ProjectSettings({
 function ProjectActivity({
   entry,
   state,
-  shownState,
   boxed,
   pullStages,
   acting,
@@ -606,7 +782,6 @@ function ProjectActivity({
 }: {
   entry: ProjectEntry;
   state: Project;
-  shownState: Shown;
   boxed: boolean;
   pullStages: ReadonlyMap<number, Stage>;
   acting: Acting;
@@ -693,7 +868,7 @@ function ProjectActivity({
             <Terminal size={15} aria-hidden="true" />
             <span>Logs</span>
             <span className="rounded-sm bg-surface-raised px-1.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">{logCount}</span>
-            {shownState === "ShownWorking" && <Dot tone="Live" label="Working" />}
+            <LogsTabLiveDot state={state} />
           </button>
         </div>
         {tab === "pulls" && finishedCount > 0 && (
@@ -749,14 +924,14 @@ function ProjectActivity({
           aria-labelledby={`${tabsId}-tab-logs`}
           className="flex min-h-0 flex-1 flex-col overflow-hidden"
         >
-          <LogView name={id} label={`Log of ${id}`} fill className="bg-surface-well" />
+          <LogView name={id} label={`Log of ${id}`} fill />
         </div>
       )}
     </div>
   );
 }
 
-function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: () => void }) {
+function Detail({ entry, close }: { entry: ProjectEntry; close: () => void }) {
   const { world } = useSloperator();
   const { state, can } = useProject(world.project(entry.id));
   const boat = useLink(world.boat);
@@ -768,9 +943,11 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
   const [confirmUnfollow, setConfirmUnfollow] = useState(false);
   if (!state || !boat.state) return null;
   const { id } = entry;
-  const shownState = shown(state, at);
-  const { tone, label } = shownAs[shownState];
   const boxed = placeFor(boat.state, state.inBox) === "InABox";
+  let activeCount = 0;
+  for (const stage of pullStages.values()) {
+    if (isWorkingStage(stage)) activeCount += 1;
+  }
   const canUseGh = githubEntry?.via === "OAuth" && localGh.handles.includes(entry.handle) && github.can({ type: "startSignIn" });
   const switchToGh = () => {
     void acting.act(GitHub.takeFromThisMac(entry.handle)).then((done) => {
@@ -801,9 +978,7 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
     >
       <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 text-sm">
         <Button variant="ghost" size="sm" onClick={close}>← All</Button>
-        <Dot tone={tone} label={label} />
-        <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
-        <span className="min-w-0 flex-1 truncate text-foreground">{projectTold(state, at, entry.doing)}</span>
+        <DetailHeaderStatus state={state} doing={entry.doing} activeCount={activeCount} />
         <span className="flex shrink-0 flex-wrap items-center gap-2 font-mono text-xs text-muted-foreground tabular-nums">
           <span>as {entry.handle}</span>
           <span>·</span>
@@ -813,8 +988,8 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
         </span>
       </div>
       <Failed tag={acting.failed} why={acting.why} />
-      <ProjectSettings entry={entry} state={state} can={can} boatOffered={boat.state.offered} pullStages={pullStages} acting={acting} />
-      <ProjectActivity entry={entry} state={state} shownState={shownState} boxed={boxed} pullStages={pullStages} acting={acting} canUseGh={canUseGh} onUseGh={switchToGh} />
+      <ProjectSettings entry={entry} state={state} can={can} boatOffered={boat.state.offered} pullStages={pullStages} canUseGh={canUseGh} onUseGh={switchToGh} acting={acting} />
+      <ProjectActivity entry={entry} state={state} boxed={boxed} pullStages={pullStages} acting={acting} canUseGh={canUseGh} onUseGh={switchToGh} />
       <Dialog open={confirmUnfollow} onOpenChange={setConfirmUnfollow}>
         <DialogContent>
           <DialogTitle>Unfollow {id}?</DialogTitle>
@@ -832,26 +1007,35 @@ function Detail({ entry, at, close }: { entry: ProjectEntry; at: number; close: 
 export function MaintainerScreen({ picked: controlledPicked, onPick }: { picked?: string; onPick?: (id: string) => void }) {
   const { world } = useSloperator();
   const projects = useDirectory((directory) => directory.projects);
-  const at = useDirectory((directory) => directory.at);
   const github = useGitHub(world.github).state;
-  const { act, busy, failed, why, clear } = useAct();
+  const { act, busy, failed, why, cancel, clear } = useAct();
   const [localPicked, setLocalPicked] = useState("");
   const [offered, setOffered] = useState<readonly Repository[] | undefined>(undefined);
   const [filter, setFilter] = useState("");
+  const followGenRef = useRef(0);
   const picked = controlledPicked ?? localPicked;
   const setPicked = onPick ?? setLocalPicked;
   const entry = projects.find((each) => each.id === picked);
-  if (entry) return <Detail key={entry.id} entry={entry} at={at} close={() => setPicked("")} />;
+  if (entry) return <Detail key={entry.id} entry={entry} close={() => setPicked("")} />;
 
   const open = async (next: boolean) => {
+    const turn = ++followGenRef.current;
     clear();
     setFilter("");
-    setOffered(next ? [] : undefined);
-    if (next) setOffered((await act(Maintainer.candidates())) ?? []);
+    if (!next) {
+      cancel();
+      setOffered(undefined);
+      return;
+    }
+    setOffered([]);
+    const found = await act(Maintainer.candidates());
+    if (turn !== followGenRef.current) return;
+    setOffered(found ?? []);
   };
   const follow = async (repo: Repository) => {
     const followed = await act(Maintainer.follow(repo));
     if (followed === undefined) return;
+    followGenRef.current += 1;
     setOffered(undefined);
     setPicked(followed);
   };
@@ -870,7 +1054,7 @@ export function MaintainerScreen({ picked: controlledPicked, onPick }: { picked?
           <Button onClick={() => void open(true)}>Follow a repository</Button>
         </EmptyState>
       ) : (
-        <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">{projects.map((each) => <ProjectRow key={each.id} entry={each} at={at} open={setPicked} />)}</ul>
+        <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">{projects.map((each) => <ProjectRow key={each.id} entry={each} open={setPicked} />)}</ul>
       )}
       <Dialog open={offered !== undefined} onOpenChange={(next) => void open(next)}>
         <DialogContent>

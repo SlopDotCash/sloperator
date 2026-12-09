@@ -15,6 +15,7 @@ interface EmulateFlags {
   readonly path: string | undefined;
   readonly "allow-extra-keys": boolean;
   readonly "ignore-key": readonly string[];
+  readonly timeout: string | undefined;
 }
 
 export async function runEmulate(
@@ -34,6 +35,7 @@ export async function runEmulate(
       ["--capture", flags.capture],
       ["--emulator-url", flags["emulator-url"]],
       ["--path", flags.path],
+      ["--timeout", flags.timeout],
     ],
     multiStrings: [
       ["--header", flags.header],

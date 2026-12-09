@@ -60,14 +60,19 @@ export function simulatedHost(sim: Sim, latency: number = 0) {
         if (ended) try Deferred.succeed(typed, ended)
       })
       const ends = waiting.ends
-      const exits = ends ? effect { try sleep(Duration.millis(ends.after)); return ends.ran } : Effect.never
+      const exits = ends ? effect { try sleep(Duration.millis(ends.after)); try sync(() => { waiting.finished?.() }); return ends.ran } : Effect.never
+      const answered = effect {
+        const result = try Deferred.await(typed)
+        try sync(() => { waiting.finished?.() })
+        return result
+      }
       const limit = command.timeout ?? (command.until !== undefined ? 30 : undefined)
       const late = limit === undefined ? Effect.never : effect {
         try sleep(Duration.seconds(limit))
         try sync(() => { sim.host.stopped.push(command.program); waiting.stopped?.() })
         throw new HostFailed({ what: command.program, why: `${command.program} did not finish in ${limit} s`, reason: "TimedOut" })
       }
-      const running = onInterrupt(raceAllFirst([exits, Deferred.await(typed), late]), () => sync(() => { sim.host.stopped.push(command.program); waiting.stopped?.() }))
+      const running = onInterrupt(raceAllFirst([exits, answered, late]), () => sync(() => { sim.host.stopped.push(command.program); waiting.stopped?.() }))
       return try ensuring(running, sync(() => { talks.delete(id) }))
     },
     install: effect (program, heard) => {

@@ -23,8 +23,6 @@
     "react-dom": "^19"
   },
   "dependencies": {
-    "@fontsource-variable/bricolage-grotesque": "catalog:",
-    "@fontsource/jetbrains-mono": "catalog:",
     "@radix-ui/react-checkbox": "catalog:",
     "@radix-ui/react-dialog": "catalog:",
     "@radix-ui/react-label": "catalog:",
@@ -36,6 +34,8 @@
     "tailwind-merge": "catalog:"
   },
   "devDependencies": {
+    "@fontsource-variable/bricolage-grotesque": "catalog:",
+    "@fontsource/jetbrains-mono": "catalog:",
     "@repo/design-system": "workspace:*",
     "@storybook/addon-a11y": "catalog:",
     "@storybook/addon-vitest": "catalog:",

@@ -118,7 +118,7 @@ describe("project CLI", () => {
           {
             name: "deploy",
             summary: "Plan, deploy, verify, or destroy Cloudflare infrastructure via Alchemy",
-            usage: "pnpm cli deploy [--stage <name>] [--dry-run] [--verify] [--destroy] [--url <url>] [--json]",
+            usage: "pnpm cli deploy [--stage <name>] [--dry-run] [--verify] [--verify-only] [--destroy] [--url <url>] [--json]",
             flags: {
               stage: {
                 kind: "string",
@@ -131,7 +131,11 @@ describe("project CLI", () => {
               },
               verify: {
                 kind: "boolean",
-                description: "Verify live HTTP endpoints after deploy (or verify --url directly)",
+                description: "Verify live HTTP endpoints after deploy",
+              },
+              "verify-only": {
+                kind: "boolean",
+                description: "Verify --url directly without deploying",
               },
               destroy: {
                 kind: "boolean",
@@ -139,7 +143,7 @@ describe("project CLI", () => {
               },
               url: {
                 kind: "string",
-                description: "Explicit base URL to verify when running --verify",
+                description: "Explicit base URL to verify when running --verify or --verify-only",
               },
             },
           },
@@ -161,6 +165,7 @@ describe("project CLI", () => {
               path: { kind: "string", description: "Request path override on the emulator for verify" },
               "allow-extra-keys": { kind: "boolean", description: "Allow extra keys in emulator responses during verify" },
               "ignore-key": { kind: "string", multiple: true, description: "Response key to ignore during shape diffing" },
+              timeout: { kind: "string", description: "Request timeout in milliseconds for capture or verify" },
             },
           },
           {
@@ -257,7 +262,7 @@ describe("project CLI", () => {
     ]);
 
     const missing = createRecorder();
-    expect(await runCli({ argv: ["status", "--package", "@repo/missing", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: missing.io })).toBe(1);
+    expect(await runCli({ argv: ["status", "--package", "@repo/missing", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: missing.io })).toBe(2);
     const missingParsed = parseJson(missing.out()) as { readonly ok: boolean; readonly command: string; readonly error: string };
     expect(missingParsed.ok).toBe(false);
     expect(missingParsed.command).toBe("status");
@@ -565,7 +570,7 @@ describe("project CLI", () => {
       const { port } = server.address() as AddressInfo;
       const verified = createRecorder();
       expect(await runCli({
-        argv: ["deploy", "--verify", "--url", `http://127.0.0.1:${String(port)}`, "--stage", "staging", "--json"],
+        argv: ["deploy", "--verify-only", "--url", `http://127.0.0.1:${String(port)}`, "--stage", "staging", "--json"],
         commands,
         rootDir: templateRoot,
         cwd: templateRoot,

@@ -1,8 +1,8 @@
 // spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose"
 import { defaultNeedGb } from "../gen/app__boat.effect.vibe"
 import type { Ci } from "../gen/app__maintainer__pr.effect.vibe"
-import { parsed } from "./engine.vibe"
-import { GitHubRefused, describeGitHubRefusal, github, isForbiddenWrite, isOrgOAuthRestricted, isRateLimitRefusal, switchToCliIfAvailable, tokenOf } from "./github.vibe"
+import { parsed, seconds } from "./engine.vibe"
+import { GitHubRefused, describeGitHubRefusal, github, isForbiddenWrite, isOrgOAuthRestricted, isRateLimitRefusal, lapse, rateLimitRetryAfter, refreshCliToken, switchToCliIfAvailable, tokenOf } from "./github.vibe"
 import { Host, HostFailed, reasonOf } from "./host.vibe"
 import type { Command } from "./host.vibe"
 import * as Base64 from "effect/encoding/Base64"
@@ -20,13 +20,16 @@ schema Base { ref: string }
 schema Merging { allow_merge_commit?: boolean | null; allow_squash_merge?: boolean | null; allow_rebase_merge?: boolean | null }
 schema PullFound { number: number; title: string; body?: string | null; html_url: string; draft?: boolean; user: Login | null; author_association: string; head: Head; base: Base }
 schema PullNow { state: string; merged: boolean; head: Head; maintainer_can_modify?: boolean; mergeable?: boolean | null; mergeable_state?: string | null }
-schema PullReview { user: Login | null; state: string }
+schema PullReview { user: Login | null; state: string; body?: string | null; submitted_at?: string | null }
+schema PullComment { user: Login | null; body?: string | null; path?: string; line?: number | null; created_at?: string }
 schema CommitHead { sha: string }
 schema FileFound { filename: string; previous_filename?: string }
-schema CheckRun { status: string; conclusion: string | null }
+schema CheckOutput { title?: string | null; summary?: string | null; text?: string | null }
+schema CheckRun { name?: string; status: string; conclusion: string | null; html_url?: string | null; output?: CheckOutput | null }
 schema CheckRuns { check_runs: CheckRun[] }
-schema Combined { state: string; total_count: number }
-schema RunFound { id: number; head_sha: string; status: string; conclusion: string | null; html_url: string }
+schema StatusItem { context?: string; state?: string; description?: string | null; target_url?: string | null }
+schema Combined { state: string; total_count: number; statuses?: StatusItem[] }
+schema RunFound { id: number; name?: string; workflow_id?: number; run_attempt?: number; created_at?: string; head_sha: string; status: string; conclusion: string | null; html_url: string }
 schema Runs { workflow_runs: RunFound[] }
 schema JobFound { id: number; name: string; conclusion: string | null }
 schema Jobs { jobs: JobFound[] }
@@ -66,6 +69,7 @@ export interface PullState {
   readonly pushable: boolean
   readonly mergeable: boolean | null
   readonly mergeableState: string
+  readonly mergeableUnknown: boolean
   readonly conflict: boolean
 }
 
@@ -73,6 +77,7 @@ export interface Merge {
   readonly merged: boolean
   readonly why: string
   readonly conflict: boolean
+  readonly pendingChecks: boolean
 }
 
 export interface BranchRun {
@@ -114,12 +119,12 @@ export interface Opening {
 export type MergeMethod = "merge" | "squash" | "rebase"
 
 const insiders = ["OWNER", "MEMBER", "COLLABORATOR"]
-const failed = ["failure", "timed_out", "cancelled", "startup_failure", "stale"]
 const broke = ["failure", "timed_out", "startup_failure"]
 const repoPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 const guardedFilenames = ["agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md", "contributing.md", ".mcp.json", ".cursorrules", "vibestack.json"]
 const guardedDirectories = [".github", ".claude", ".codex", ".cursor", ".gemini", ".grok", ".agents"]
 const instructionFiles = ["README.md", "CONTRIBUTING.md", "AGENTS.md"]
+const excludedLockfiles = ["pnpm-lock.yaml", "package-lock.json", "yarn.lock", "Cargo.lock", "bun.lock", "bun.lockb"]
 const logTail = 200
 const perPage = 100
 const fileListPages = 30
@@ -128,10 +133,17 @@ const repoListPages = 50
 const longestTitle = 256
 const longestBody = 65536
 const reviewDiffLimit = 120_000
+const feedbackLimit = 6000
+const checkSummaryLimit = 8000
+const mergeMethodTtl = 300
 const gitSeconds = 1800
 const fetchSeconds = 300
 const diffSeconds = 120
 const repoLocks = new WeakMap<object, Map<string, Semaphore.Semaphore>>()
+const mergeMethodCache = new WeakMap<object, Map<string, { readonly at: number; readonly method: MergeMethod }>>()
+const pendingCheckPattern = /required status check.*expected|status check.*pending|waiting for status/i
+const unmergedStatusPattern = /^(?:DD|AU|UD|UA|DU|AA|UU) /m
+const sloperatorCommentPattern = /^Sloperator (?:reviewed|pushed|closed|approved|could not)\b/i
 
 function isValidRepo(repo: string): boolean {
   return repoPattern.test(repo) && !repo.split("/").some((part) => part === "." || part === "..")
@@ -224,8 +236,9 @@ export effect function pullState(handle: string, repo: string, number: number) {
   const pushable = sameName(headRepo, repo) || (headRepo !== "" && (found.maintainer_can_modify ?? false))
   const mergeable = found.mergeable ?? null
   const mergeableState = (found.mergeable_state ?? "").toLowerCase()
+  const mergeableUnknown = found.mergeable === null || mergeableState === "unknown"
   const conflict = mergeableState === "dirty" || mergeableState === "behind" || (mergeable === false && mergeableState !== "blocked" && mergeableState !== "draft")
-  return { open: found.state === "open", merged: found.merged, sha: found.head.sha, pushable, mergeable, mergeableState, conflict } satisfies PullState
+  return { open: found.state === "open", merged: found.merged, sha: found.head.sha, pushable, mergeable, mergeableState, mergeableUnknown, conflict } satisfies PullState
 }
 
 export effect function guardedFiles(handle: string, repo: string, number: number) {
@@ -245,23 +258,49 @@ export effect function guardedChange(handle: string, repo: string, number: numbe
   return (try guardedFiles(handle, repo, number)).length > 0
 }
 
-export effect function checksAt(handle: string, repo: string, sha: string) {
+function isNewerRun(candidate: RunFound, current: RunFound): boolean {
+  const candidateAt = candidate.created_at ? Date.parse(candidate.created_at) : 0
+  const currentAt = current.created_at ? Date.parse(current.created_at) : 0
+  if (Number.isFinite(candidateAt) && Number.isFinite(currentAt) && candidateAt !== currentAt) return candidateAt > currentAt
+  const candidateAttempt = candidate.run_attempt ?? 0
+  const currentAttempt = current.run_attempt ?? 0
+  if (candidateAttempt !== currentAttempt) return candidateAttempt > currentAttempt
+  return candidate.id > current.id
+}
+
+function latestWorkflowRuns(runs: readonly RunFound[]): readonly RunFound[] {
+  const byWorkflow = new Map<string, RunFound>()
+  for (const run of runs) {
+    const key = run.workflow_id !== undefined ? `wf:${run.workflow_id}` : run.name ? `name:${run.name}` : `id:${run.id}`
+    const existing = byWorkflow.get(key)
+    if (!existing || isNewerRun(run, existing)) byWorkflow.set(key, run)
+  }
+  return [...byWorkflow.values()]
+}
+
+effect function checksDetail(handle: string, repo: string, sha: string) {
   try validRepo(repo)
-  const checks = try paged((page) => effect {
-    return (try shaped(CheckRuns, try github(handle, "GET", paging(`/repos/${repo}/commits/${sha}/check-runs`, page)), "checks")).check_runs
-  }, listPages)
-  const combined = try shaped(Combined, try github(handle, "GET", `/repos/${repo}/commits/${sha}/status`), "statuses")
-  const workflows = try paged((page) => effect {
-    return (try shaped(Runs, try github(handle, "GET", paging(`/repos/${repo}/actions/runs?head_sha=${sha}`, page)), "runs")).workflow_runs
-  }, listPages)
+  const [checks, combined, workflows] = try Effect.all([
+    paged((page) => effect {
+      return (try shaped(CheckRuns, try github(handle, "GET", paging(`/repos/${repo}/commits/${sha}/check-runs?filter=latest`, page)), "checks")).check_runs
+    }, listPages),
+    shaped(Combined, try github(handle, "GET", `/repos/${repo}/commits/${sha}/status`), "statuses"),
+    paged((page) => effect {
+      return (try shaped(Runs, try github(handle, "GET", paging(`/repos/${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}`, page)), "runs")).workflow_runs
+    }, listPages),
+  ], { concurrency: 3 })
   const runs = checks.items
-  const flowRuns = workflows.items
+  const flowRuns = latestWorkflowRuns(workflows.items)
   const statuses = combined.total_count > 0 ? combined.state : "none"
-  const ci: Ci = runs.some((run) => failed.includes(run.conclusion ?? "")) || flowRuns.some((run) => failed.includes(run.conclusion ?? "")) || statuses === "failure" || statuses === "error" ? "Failing"
+  const ci: Ci = runs.some((run) => broke.includes(run.conclusion ?? "")) || flowRuns.some((run) => broke.includes(run.conclusion ?? "")) || statuses === "failure" || statuses === "error" ? "Failing"
     : !checks.complete || !workflows.complete || runs.some((run) => run.status !== "completed" || run.conclusion === "action_required") || statuses === "pending" || flowRuns.some((run) => run.status !== "completed" || run.conclusion === "action_required") ? "Pending"
     : runs.length === 0 && statuses === "none" && flowRuns.length === 0 ? "NoChecks"
     : "Passing"
-  return ci
+  return { ci, runs, flowRuns, combined }
+}
+
+export effect function checksAt(handle: string, repo: string, sha: string) {
+  return (try checksDetail(handle, repo, sha)).ci
 }
 
 const isHuman = (user: Login | null) => user !== null && user.type !== "Bot" && !user.login.endsWith("[bot]")
@@ -283,6 +322,84 @@ export effect function changesRequested(handle: string, repo: string, number: nu
   return [...latest.values()].includes("CHANGES_REQUESTED")
 }
 
+export effect function pullFeedback(handle: string, repo: string, number: number) {
+  try validRepo(repo)
+  const host = try Host
+  const reviewsEff = effect {
+    return paged((page) => effect {
+      return try shaped(Schema.Array(PullReview), try github(handle, "GET", paging(`/repos/${repo}/pulls/${number}/reviews`, page)), "reviews")
+    }, listPages) |> Effect.map(%, (found) => found.items) catch effect (error) => {
+      if (error instanceof GitHubRefused && (error.status === 404 || error.status === 410)) return [] as readonly PullReview[]
+      throw error
+    }
+  }
+  const inlineEff = host.simulated
+    ? Effect.succeed([] as readonly PullComment[])
+    : effect {
+      return paged((page) => effect {
+        return try shaped(Schema.Array(PullComment), try github(handle, "GET", paging(`/repos/${repo}/pulls/${number}/comments`, page)), "review comments")
+      }, listPages) |> Effect.map(%, (found) => found.items) catch effect (error) => {
+        if (error instanceof GitHubRefused && (error.status === 404 || error.status === 410)) return [] as readonly PullComment[]
+        throw error
+      }
+    }
+  const issueEff = host.simulated
+    ? Effect.succeed([] as readonly PullComment[])
+    : effect {
+      return paged((page) => effect {
+        return try shaped(Schema.Array(PullComment), try github(handle, "GET", paging(`/repos/${repo}/issues/${number}/comments`, page)), "issue comments")
+      }, listPages) |> Effect.map(%, (found) => found.items) catch effect (error) => {
+        if (error instanceof GitHubRefused && (error.status === 404 || error.status === 410)) return [] as readonly PullComment[]
+        throw error
+      }
+    }
+  const [reviews, inlineComments, issueComments] = try Effect.all([reviewsEff, inlineEff, issueEff], { concurrency: 3 })
+  const latestState = new Map<string, string>()
+  for (const item of reviews) {
+    const user = item.user
+    if (!user || !isHuman(user)) continue
+    if (item.state === "APPROVED" || item.state === "CHANGES_REQUESTED" || item.state === "DISMISSED") latestState.set(user.login, item.state)
+  }
+  const lines: string[] = []
+  for (const item of reviews) {
+    const user = item.user
+    if (!user || !isHuman(user)) continue
+    const body = (item.body ?? "").trim()
+    if (sloperatorCommentPattern.test(body)) continue
+    const activeRequest = item.state === "CHANGES_REQUESTED" && latestState.get(user.login) === "CHANGES_REQUESTED"
+    if (activeRequest) lines.push(`- [CHANGES_REQUESTED by @${user.login}] ${body !== "" ? body : "(requested changes without comment body)"}`)
+    else if (body !== "") lines.push(`- [Review (${item.state}) by @${user.login}] ${body}`)
+  }
+  for (const item of inlineComments.slice(-10)) {
+    const user = item.user
+    const body = (item.body ?? "").trim()
+    if (!user || !isHuman(user) || body === "" || sloperatorCommentPattern.test(body)) continue
+    const where = item.path ? `${item.path}${item.line ? `:${item.line}` : ""}` : "diff"
+    lines.push(`- [Inline comment by @${user.login} on ${where}] ${body}`)
+  }
+  for (const item of issueComments.slice(-10)) {
+    const user = item.user
+    const body = (item.body ?? "").trim()
+    if (!user || !isHuman(user) || body === "" || sloperatorCommentPattern.test(body)) continue
+    lines.push(`- [Comment by @${user.login}] ${body}`)
+  }
+  const joined = lines.slice(-15).join("\n")
+  return joined.length > feedbackLimit ? `${joined.slice(0, feedbackLimit)}\n[comments truncated]` : joined
+}
+
+export effect function approveActionRequiredRuns(handle: string, repo: string, sha: string) {
+  try validRepo(repo)
+  if ((try Host).simulated) return 0
+  const runs = (try shaped(Runs, try github(handle, "GET", paging(`/repos/${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}`, 1)), "runs")).workflow_runs
+  const pending = latestWorkflowRuns(runs).filter((run) => run.conclusion === "action_required" || run.status === "action_required")
+  let approved = 0
+  for (const run of pending) {
+    const ok = github(handle, "POST", `/repos/${repo}/actions/runs/${run.id}/approve`, {}) |> Effect.as(%, true) catch () => false
+    if (ok) approved += 1
+  }
+  return approved
+}
+
 export effect function comment(handle: string, repo: string, number: number, body: string) {
   try github(handle, "POST", `/repos/${repo}/issues/${number}/comments`, { body })
 }
@@ -296,26 +413,44 @@ export effect function closePull(handle: string, repo: string, number: number) {
   try github(handle, "PATCH", `/repos/${repo}/pulls/${number}`, { state: "closed" })
 }
 
-export effect function mergePinned(handle: string, repo: string, number: number, sha: string) {
+effect function cachedMergeMethod(handle: string, repo: string) {
+  const host = try Host
+  const now = try seconds()
+  const key = `${handle}:${repo.toLowerCase()}`
+  const map = try sync(() => {
+    let existing = mergeMethodCache.get(host)
+    if (!existing) {
+      existing = new Map()
+      mergeMethodCache.set(host, existing)
+    }
+    return existing
+  })
+  const hit = map.get(key)
+  if (hit && now - hit.at < mergeMethodTtl) return hit.method
   const settings = Option.getOrElse(Schema.decodeUnknownOption(Merging)(try github(handle, "GET", `/repos/${repo}`)), (): Merging => ({}))
-  return github(handle, "PUT", `/repos/${repo}/pulls/${number}/merge`, { sha, merge_method: mergeMethodOf(settings) }) |> Effect.map(%, (): Merge => ({ merged: true, why: "", conflict: false })) catch effect (error) => match (error) {
+  const method = mergeMethodOf(settings)
+  try sync(() => { map.set(key, { at: now, method }) })
+  return method
+}
+
+export effect function mergePinned(handle: string, repo: string, number: number, sha: string) {
+  const method = try cachedMergeMethod(handle, repo)
+  return github(handle, "PUT", `/repos/${repo}/pulls/${number}/merge`, { sha, merge_method: method }) |> Effect.map(%, (): Merge => ({ merged: true, why: "", conflict: false, pendingChecks: false })) catch effect (error) => match (error) {
     when GitHubRefused: do {
       const permanent403 = error.status === 403 && !isRateLimitRefusal(error.status, error.body)
       if (!permanent403 && error.status !== 405 && error.status !== 409 && error.status !== 422) throw error
       const why = describeGitHubRefusal(error.status, error.body)
-      const conflict = (error.status === 405 || error.status === 409) && mergeConflictPattern.test(why)
-      const answer: Merge = { merged: false, why, conflict }
+      if (error.status === 405 && /merges? are not allowed on this repository/i.test(why)) {
+        const host = try Host
+        try sync(() => { mergeMethodCache.get(host)?.delete(`${handle}:${repo.toLowerCase()}`) })
+      }
+      const pendingChecks = error.status === 405 && pendingCheckPattern.test(why)
+      const conflict = !pendingChecks && (error.status === 405 || error.status === 409) && mergeConflictPattern.test(why)
+      const answer: Merge = { merged: false, why, conflict, pendingChecks }
       answer
     };
     default: throw error;
   }
-}
-
-function combineCi(first: Ci, second: Ci): Ci {
-  if (first === "Failing" || second === "Failing") return "Failing"
-  if (first === "Pending" || second === "Pending") return "Pending"
-  if (first === "Passing" || second === "Passing") return "Passing"
-  return "NoChecks"
 }
 
 export effect function branchHead(handle: string, repo: string, branch: string) {
@@ -338,48 +473,99 @@ export effect function branchRun(handle: string, repo: string, branch: string) {
       throw error
     }
   if (notFound) return { ci: "NoChecks", sha: "", run: 0, url: "", notFound: true } satisfies BranchRun
-  const runs = (try shaped(Runs, try github(handle, "GET", paging(`/repos/${repo}/actions/runs?branch=${encodeURIComponent(branch)}${headShaValue !== "" ? `&head_sha=${encodeURIComponent(headShaValue)}` : ""}`, 1)), "runs")).workflow_runs
-  const targetSha = headShaValue !== "" ? headShaValue : (runs[0]?.head_sha ?? "")
-  const head = targetSha === "" ? [] : runs.filter((run) => run.head_sha === targetSha)
-  const latest = head[0]
-  const broken = head.find((run) => broke.includes(run.conclusion ?? ""))
-  const workflowCi: Ci = !latest ? "NoChecks" : broken ? "Failing" : head.some((run) => run.status !== "completed" || run.conclusion === "action_required") ? "Pending" : "Passing"
-  const checkCi: Ci = targetSha === "" ? "NoChecks" : (checksAt(handle, repo, targetSha) catch () => "NoChecks" as Ci)
-  const ci = combineCi(workflowCi, checkCi)
-  const shown = broken ?? latest
-  return { ci, sha: targetSha, run: shown?.id ?? 0, url: shown?.html_url ?? "", notFound: false } satisfies BranchRun
+  if (headShaValue === "") return { ci: "NoChecks", sha: "", run: 0, url: "", notFound: false } satisfies BranchRun
+  const detail = try checksDetail(handle, repo, headShaValue)
+  const brokenFlow = detail.flowRuns.find((run) => broke.includes(run.conclusion ?? ""))
+  const latestFlow = detail.flowRuns[0]
+  if (detail.ci === "Failing") {
+    if (brokenFlow) return { ci: "Failing", sha: headShaValue, run: brokenFlow.id, url: brokenFlow.html_url, notFound: false } satisfies BranchRun
+    const brokenCheck = detail.runs.find((run) => broke.includes(run.conclusion ?? ""))
+    const brokenStatus = (detail.combined.statuses ?? []).find((item) => item.state === "failure" || item.state === "error")
+    return { ci: "Failing", sha: headShaValue, run: 0, url: brokenCheck?.html_url ?? brokenStatus?.target_url ?? "", notFound: false } satisfies BranchRun
+  }
+  return { ci: detail.ci, sha: headShaValue, run: latestFlow?.id ?? 0, url: latestFlow?.html_url ?? "", notFound: false } satisfies BranchRun
+}
+
+export effect function failedChecksSummary(handle: string, repo: string, sha: string) {
+  try validRepo(repo)
+  const [checks, combined] = try Effect.all([
+    effect {
+      return paged((page) => effect {
+        return (try shaped(CheckRuns, try github(handle, "GET", paging(`/repos/${repo}/commits/${sha}/check-runs?filter=latest`, page)), "checks")).check_runs
+      }, listPages) |> Effect.map(%, (found) => found.items) catch (): readonly CheckRun[] => []
+    },
+    effect {
+      return shaped(Combined, try github(handle, "GET", `/repos/${repo}/commits/${sha}/status`), "statuses") catch (): Combined => ({ state: "none", total_count: 0 })
+    },
+  ], { concurrency: 2 })
+  const parts: string[] = []
+  for (const run of checks) {
+    if (!broke.includes(run.conclusion ?? "")) continue
+    const title = run.output?.title?.trim() ?? ""
+    const summary = run.output?.summary?.trim() ?? ""
+    const text = run.output?.text?.trim() ?? ""
+    const detail = [title, summary, text].filter((chunk) => chunk !== "").join("\n")
+    parts.push(`Check "${run.name ?? "check"}" ended in ${run.conclusion ?? "failure"}.${detail !== "" ? `\n${detail}` : ""}`)
+  }
+  for (const status of combined.statuses ?? []) {
+    if (status.state !== "failure" && status.state !== "error") continue
+    const desc = status.description?.trim() ?? ""
+    parts.push(`Status "${status.context ?? "status"}" (${status.state})${desc !== "" ? `: ${desc}` : ""}`)
+  }
+  const joined = parts.join("\n\n")
+  return joined.length > checkSummaryLimit ? `${joined.slice(0, checkSummaryLimit)}\n[check summary truncated]` : joined
 }
 
 export effect function failedRunForSha(handle: string, repo: string, sha: string) {
   try validRepo(repo)
   const runs = (try shaped(Runs, try github(handle, "GET", paging(`/repos/${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}`, 1)), "runs")).workflow_runs
-  const broken = runs.find((run) => broke.includes(run.conclusion ?? "")) ?? runs.find((run) => failed.includes(run.conclusion ?? ""))
-  if (!broken) return ""
-  return try failedLog(handle, repo, broken.id)
+  const broken = latestWorkflowRuns(runs).find((run) => broke.includes(run.conclusion ?? ""))
+  if (broken && broken.id > 0) {
+    const actionsLog = try failedLog(handle, repo, broken.id)
+    if (actionsLog !== "") return actionsLog
+  }
+  return try failedChecksSummary(handle, repo, sha)
 }
 
+const isTransientStatus = (status: number) => status === 502 || status === 503 || status === 504
+
 const transientHttp = (error: unknown) =>
-  error instanceof HostFailed && reasonOf(error) !== "Offline" && reasonOf(error) !== "Stopped"
+  (error instanceof HostFailed && reasonOf(error) !== "Offline" && reasonOf(error) !== "Stopped")
+  || (error instanceof GitHubRefused && isTransientStatus(error.status))
 
 effect function rawOnce(token: string, path: string, accept: string) {
   const host = try Host
   const request = effect {
-    return try host.request({
+    const answer = try host.request({
       method: "GET",
       url: `https://api.github.com${path}`,
       headers: { authorization: `Bearer ${token}`, accept, "x-github-api-version": "2022-11-28", "user-agent": "sloperator" },
       timeout: 60,
     })
+    if (isTransientStatus(answer.status)) throw new GitHubRefused({ status: answer.status, body: answer.body })
+    return answer
   }
-  const answer = try retry(request, { schedule: Schedule.spaced("1 second"), times: 1, while: transientHttp })
+  const answer = try retry(request, { schedule: Schedule.exponential("1 second"), times: 2, while: transientHttp })
   if (answer.status === 200) return answer.body
   if (answer.status === 404 || answer.status === 406 || answer.status === 410) return ""
-  throw new GitHubRefused({ status: answer.status, body: answer.body })
+  const retryAfter = isRateLimitRefusal(answer.status, answer.body) ? rateLimitRetryAfter(answer.headers, try seconds()) : undefined
+  throw new GitHubRefused({ status: answer.status, body: answer.body, ...(retryAfter !== undefined ? { retryAfter } : {}) })
 }
 
 effect function raw(handle: string, path: string, accept: string = "application/vnd.github.raw+json") {
   const usedToken = try tokenOf(handle)
   return rawOnce(usedToken, path, accept) catch effect (error) => {
+    if (error instanceof GitHubRefused && error.status === 401) {
+      const refreshed = try refreshCliToken(handle, usedToken)
+      if (refreshed !== "") {
+        return rawOnce(refreshed, path, accept) catch effect (retryError) => {
+          if (retryError instanceof GitHubRefused && retryError.status === 401) try ignore(lapse(handle))
+          throw retryError
+        }
+      }
+      try ignore(lapse(handle))
+      throw error
+    }
     if (error instanceof GitHubRefused && isOrgOAuthRestricted(error.status, error.body)) {
       const match = /^\/repos\/([^/?#]+\/[^/?#]+)/.exec(path)
       const upgraded = try switchToCliIfAvailable(handle, match?.[1] ?? "")
@@ -392,17 +578,30 @@ effect function raw(handle: string, path: string, accept: string = "application/
   }
 }
 
+function stripLockfilesFromDiff(diff: string): string {
+  const sections = diff.split(/(?=^diff --git )/m)
+  const kept = sections.filter((section) => {
+    const header = section.split("\n", 1)[0] ?? ""
+    return !excludedLockfiles.some((lock) => header.includes(`/${lock} `) || header.endsWith(`/${lock}`) || header.includes(`a/${lock} `) || header.endsWith(`b/${lock}`))
+  })
+  return kept.join("")
+}
+
 export effect function diffOf(handle: string, repo: string, number: number, limit: number = reviewDiffLimit) {
   try validRepo(repo)
-  const body = try raw(handle, `/repos/${repo}/pulls/${number}`, "application/vnd.github.diff")
+  const body = stripLockfilesFromDiff(try raw(handle, `/repos/${repo}/pulls/${number}`, "application/vnd.github.diff"))
   return body.length > limit ? `${body.slice(0, limit)}\n[diff truncated at ${limit} characters]` : body
 }
 
 export effect function failedLog(handle: string, repo: string, run: number) {
-  const jobs = (try paged((page) => effect {
+  if (run <= 0) return ""
+  const jobs = paged((page) => effect {
     return (try shaped(Jobs, try github(handle, "GET", paging(`/repos/${repo}/actions/runs/${run}/jobs?filter=latest`, page)), "jobs")).jobs
-  }, listPages)).items
-  const job = jobs.find((found) => broke.includes(found.conclusion ?? "")) ?? jobs.find((found) => failed.includes(found.conclusion ?? ""))
+  }, listPages) |> Effect.map(%, (found) => found.items) catch effect (error) => {
+    if (error instanceof GitHubRefused && (error.status === 404 || error.status === 410)) return [] as readonly JobFound[]
+    throw error
+  }
+  const job = jobs.find((found) => broke.includes(found.conclusion ?? ""))
   if (!job) return ""
   const log = try raw(handle, `/repos/${repo}/actions/jobs/${job.id}/logs`)
   const ended = `Job "${job.name}" ended in ${job.conclusion ?? "failure"}.`
@@ -414,17 +613,36 @@ export effect function fileAt(handle: string, repo: string, branch: string, path
   return try raw(handle, `/repos/${repo}/contents/${path}?ref=${encodeURIComponent(branch)}`)
 }
 
-export effect function instructions(handle: string, repo: string, branch: string) {
-  const read: string[] = []
-  for (const path of instructionFiles) {
-    const text = try fileAt(handle, repo, branch, path)
-    if (text !== "") read.push(`## ${path} (from ${branch})\n\n${text}`)
-  }
-  return read.join("\n\n")
+effect function localFileAt(handle: string, dir: string, branch: string, path: string) {
+  const ran = try spawned(handle, dir, ["show", `origin/${branch}:${path}`], diffSeconds)
+  return ran.code === 0 ? ran.out : ""
 }
 
-export effect function needGb(handle: string, repo: string, branch: string) {
-  const asked = Schema.decodeUnknownOption(Vibestack)(parsed(try fileAt(handle, repo, branch, "vibestack.json")))
+export effect function instructions(handle: string, repo: string, branch: string, localDir: string = "") {
+  const host = try Host
+  if (localDir !== "" && !host.simulated) {
+    const hasBranch = (try spawned(handle, localDir, ["rev-parse", "--verify", "-q", `origin/${branch}`], diffSeconds)).code === 0
+    if (hasBranch) {
+      const texts = try Effect.forEach(instructionFiles, (path) => effect { return localFileAt(handle, localDir, branch, path) catch () => "" }, { concurrency: 3 })
+      return instructionFiles.flatMap((path, index) => {
+        const text = texts[index] ?? ""
+        return text !== "" ? [`## ${path} (from ${branch})\n\n${text}`] : []
+      }).join("\n\n")
+    }
+  }
+  const texts = try Effect.forEach(instructionFiles, (path) => fileAt(handle, repo, branch, path), { concurrency: 3 })
+  return instructionFiles.flatMap((path, index) => {
+    const text = texts[index] ?? ""
+    return text !== "" ? [`## ${path} (from ${branch})\n\n${text}`] : []
+  }).join("\n\n")
+}
+
+export effect function needGb(handle: string, repo: string, branch: string, localDir: string = "") {
+  const host = try Host
+  const rawConfig = localDir !== "" && !host.simulated && (try spawned(handle, localDir, ["rev-parse", "--verify", "-q", `origin/${branch}`], diffSeconds)).code === 0
+    ? (localFileAt(handle, localDir, branch, "vibestack.json") catch () => "")
+    : try fileAt(handle, repo, branch, "vibestack.json")
+  const asked = Schema.decodeUnknownOption(Vibestack)(parsed(rawConfig))
   const remote = Option.isSome(asked) ? asked.value.remote : undefined
   const needs = [remote?.memoryGb ?? 0, ...Object.values(remote?.commands ?? {}).map((command) => command.memoryGb ?? 0)].filter((gb) => gb > 0)
   return needs.length === 0 ? defaultNeedGb : Math.ceil(Math.max(...needs))
@@ -458,7 +676,23 @@ export effect function openPull(handle: string, repo: string, proposal: Proposal
 
 const remote = (repo: string) => `https://github.com/${repo}.git`
 const lastLine = (text: string) => text.trim().split("\n").at(-1) ?? ""
-const safeSlot = (slot: string) => slot.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "slot"
+
+function shortHash(text: string): string {
+  let hash = 2166136261
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0")
+}
+
+const safeSlot = (slot: string) => {
+  const slug = slot.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "slot"
+  if (!slot.startsWith("ci-") && slug === slot && slot.length <= 60) return slug
+  return `${slug}-${shortHash(slot)}`
+}
+
+const staleGitLocks = ["index.lock", "HEAD.lock", "FETCH_HEAD.lock", "packed-refs.lock", "shallow.lock"]
 const filterUnsupported = (error: unknown) =>
   error instanceof GitFailed && /filter|partial clone|not supported|invalid option|unknown option/i.test(error.why)
 const transientGit = (error: unknown) =>
@@ -568,11 +802,25 @@ effect function ensureBaseUnlocked(handle: string, purpose: string, repo: string
 }
 
 export effect function fetchPullRefs(handle: string, purpose: string, repo: string, number: number, baseBranch: string, defaultBranch: string) {
+  const host = try Host
   return try repoLock(`${purpose}/${repo}`, effect {
     const base = try ensureBaseUnlocked(handle, purpose, repo)
-    try gitFetch(handle, base, ["origin", `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`])
-    if (defaultBranch !== baseBranch) try ignore(gitFetch(handle, base, ["origin", `+refs/heads/${defaultBranch}:refs/remotes/origin/${defaultBranch}`]))
-    try gitFetch(handle, base, ["origin", `+refs/pull/${number}/head:refs/remotes/origin/pr/${number}`])
+    if (host.simulated) {
+      try gitFetch(handle, base, ["origin", `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`])
+      if (defaultBranch !== baseBranch) try ignore(gitFetch(handle, base, ["origin", `+refs/heads/${defaultBranch}:refs/remotes/origin/${defaultBranch}`]))
+      try gitFetch(handle, base, ["origin", `+refs/pull/${number}/head:refs/remotes/origin/pr/${number}`])
+    } else {
+      const specs = [
+        `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`,
+        `+refs/pull/${number}/head:refs/remotes/origin/pr/${number}`,
+      ]
+      if (defaultBranch !== baseBranch) specs.push(`+refs/heads/${defaultBranch}:refs/remotes/origin/${defaultBranch}`)
+      gitFetch(handle, base, ["origin", ...specs]) catch effect () => {
+        try gitFetch(handle, base, ["origin", `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`])
+        if (defaultBranch !== baseBranch) try ignore(gitFetch(handle, base, ["origin", `+refs/heads/${defaultBranch}:refs/remotes/origin/${defaultBranch}`]))
+        try gitFetch(handle, base, ["origin", `+refs/pull/${number}/head:refs/remotes/origin/pr/${number}`])
+      }
+    }
     const pullSha = git(handle, base, ["rev-parse", `refs/remotes/origin/pr/${number}`], diffSeconds) catch effect () => {
       return try git(handle, base, ["rev-parse", "FETCH_HEAD"], diffSeconds)
     }
@@ -609,7 +857,7 @@ export effect function openWorktree(handle: string, purpose: string, repo: strin
   })
 }
 
-export effect function closeWorktree(handle: string, purpose: string, repo: string, slot: string) {
+export effect function closeWorktree(handle: string, purpose: string, repo: string, slot: string, branchToDelete: string = "") {
   return try repoLock(`${purpose}/${repo}`, effect {
     const host = try Host
     const base = try baseDir(purpose, repo)
@@ -617,6 +865,9 @@ export effect function closeWorktree(handle: string, purpose: string, repo: stri
     try ignore(git(handle, base, ["worktree", "remove", "--force", dir], diffSeconds))
     try ignore(host.remove(dir))
     try ignore(git(handle, base, ["worktree", "prune"], diffSeconds))
+    if (!host.simulated && branchToDelete.startsWith("sloperator/fix-ci-")) {
+      try ignore(git(handle, base, ["branch", "-D", branchToDelete], diffSeconds))
+    }
   })
 }
 
@@ -632,23 +883,49 @@ export effect function pruneWorktrees(handle: string, purpose: string, repo: str
       try ignore(git(handle, base, ["worktree", "remove", "--force", dir], diffSeconds))
       try ignore(host.remove(dir))
     }
+    if (!host.simulated) {
+      for (const lock of staleGitLocks) {
+        try ignore(host.remove(`${base}/.git/${lock}`))
+      }
+    }
     const there = (try spawned(handle, base, ["rev-parse", "--is-inside-work-tree"], diffSeconds)).code === 0
-    if (there) try ignore(git(handle, base, ["worktree", "prune"], diffSeconds))
+    if (there) {
+      try ignore(git(handle, base, ["worktree", "prune"], diffSeconds))
+      if (!host.simulated) {
+        const branches = git(handle, base, ["branch", "--list", "sloperator/fix-ci-*", "--format=%(refname:short)"], diffSeconds) catch () => ""
+        for (const branch of branches.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("sloperator/fix-ci-"))) {
+          try ignore(git(handle, base, ["branch", "-D", branch], diffSeconds))
+        }
+      }
+    }
   })
 }
 
-export effect function pullCommits(handle: string, base: string, baseBranch: string, sha: string) {
-  return git(handle, base, ["log", "--format=%h %an %s", "--max-count=50", `origin/${baseBranch}..${sha}`], diffSeconds) catch () => ""
+export effect function pullCommits(handle: string, dir: string, baseBranch: string, sha: string) {
+  return git(handle, dir, ["log", "--format=%h %an %s", "--max-count=50", `origin/${baseBranch}..${sha}`], diffSeconds) catch () => ""
 }
 
-export effect function pullDiffStat(handle: string, base: string, baseBranch: string, sha: string) {
-  return git(handle, base, ["diff", "--stat", `origin/${baseBranch}...${sha}`], diffSeconds) catch () => ""
+export effect function pullDiffStat(handle: string, dir: string, baseBranch: string, sha: string) {
+  return git(handle, dir, ["diff", "--stat", `origin/${baseBranch}...${sha}`], diffSeconds) catch () => ""
 }
 
-export effect function pullDiff(handle: string, base: string, repo: string, number: number, baseBranch: string, sha: string) {
-  const fromGit = gitRaw(handle, base, ["diff", `origin/${baseBranch}...${sha}`], diffSeconds) catch () => ""
+export effect function pullDiff(handle: string, dir: string, repo: string, number: number, baseBranch: string, sha: string) {
+  const host = try Host
+  const args = host.simulated
+    ? ["diff", `origin/${baseBranch}...${sha}`]
+    : ["diff", `origin/${baseBranch}...${sha}`, "--", ".", ...excludedLockfiles.map((lock) => `:(exclude)${lock}`), ...excludedLockfiles.map((lock) => `:(exclude)**/${lock}`)]
+  const fromGit = gitRaw(handle, dir, args, diffSeconds) catch () => ""
   const text = fromGit.trim() !== "" ? fromGit : (diffOf(handle, repo, number) catch () => "")
   return text.length > reviewDiffLimit ? `${text.slice(0, reviewDiffLimit)}\n[diff truncated at ${reviewDiffLimit} characters]` : text
+}
+
+export effect function localGuardedFiles(handle: string, dir: string, baseBranch: string, sha: string) {
+  const out = git(handle, dir, ["diff", "--name-only", `origin/${baseBranch}...${sha}`], diffSeconds) catch () => ""
+  const matched: string[] = []
+  for (const file of out.split("\n").map((line) => line.trim()).filter((line) => line !== "")) {
+    if (guards(file) && !matched.includes(file)) matched.push(file)
+  }
+  return matched
 }
 
 export effect function fetched(handle: string, purpose: string, repo: string) {
@@ -708,8 +985,34 @@ export effect function changedFilesBetween(handle: string, dir: string, fromSha:
 }
 
 export effect function commitAll(handle: string, dir: string, message: string) {
+  const host = try Host
+  const beforeStatus = try gitRaw(handle, dir, ["status", "--porcelain"], diffSeconds)
+  if (unmergedStatusPattern.test(beforeStatus)) {
+    try ignore(spawned(handle, dir, ["merge", "--abort"], diffSeconds))
+    throw new GitFailed({ what: "git commit", why: "unresolved merge conflicts remain" })
+  }
+  if (!host.simulated) {
+    const unmerged = git(handle, dir, ["ls-files", "-u"], diffSeconds) catch () => ""
+    if (unmerged !== "") {
+      try ignore(spawned(handle, dir, ["merge", "--abort"], diffSeconds))
+      throw new GitFailed({ what: "git commit", why: "unresolved merge conflicts remain" })
+    }
+    const diffCheck = try spawned(handle, dir, ["diff", "--check"], diffSeconds)
+    if (diffCheck.code !== 0 && /leftover conflict marker/i.test(`${diffCheck.out}\n${diffCheck.err}`)) {
+      try ignore(spawned(handle, dir, ["merge", "--abort"], diffSeconds))
+      throw new GitFailed({ what: "git commit", why: "merge conflict markers remain in working tree" })
+    }
+  }
   try git(handle, dir, ["add", "-A"])
   if ((try git(handle, dir, ["status", "--porcelain"])) === "") return ""
+  if (!host.simulated) {
+    const stagedCheck = try spawned(handle, dir, ["diff", "--cached", "--check"], diffSeconds)
+    if (stagedCheck.code !== 0 && /leftover conflict marker/i.test(`${stagedCheck.out}\n${stagedCheck.err}`)) {
+      try ignore(spawned(handle, dir, ["reset"], diffSeconds))
+      try ignore(spawned(handle, dir, ["merge", "--abort"], diffSeconds))
+      throw new GitFailed({ what: "git commit", why: "merge conflict markers remain in staged changes" })
+    }
+  }
   try git(handle, dir, ["commit", "-m", message])
   return try git(handle, dir, ["rev-parse", "HEAD"])
 }

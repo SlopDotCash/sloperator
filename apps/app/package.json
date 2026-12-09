@@ -26,7 +26,6 @@
     "@alchemy.run/cloudflare": "catalog:",
     "@alchemy.run/test": "catalog:",
     "@antithesishq/bombadil": "catalog:",
-    "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@tailwindcss/vite": "catalog:",
     "@types/node": "catalog:",

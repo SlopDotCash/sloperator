@@ -329,10 +329,10 @@ effect function taken(id: string, needGb: number) {
     try note(id, `Box ${name} was lost: starting another`, "Bad")
   }
   const ready = usable ? name : try started(id, effectiveNeed)
-  try box(id, { type: "begin", needGb: effectiveNeed })
-  try sync(() => { memo.liveBusy.add(id) })
   const extended = try boat(["extend", ready, "--ttl", timeToLive])
   if (extended.code !== 0) try note(id, `Box ${ready} could not be kept alive: ${whyNot(extended)}`, "Bad")
+  try box(id, { type: "begin", needGb: effectiveNeed })
+  try sync(() => { memo.liveBusy.add(id) })
   return ready
 }
 
@@ -367,8 +367,28 @@ export effect function acquireBox(projectId: string, needGb: number, limit: numb
     }
     throw new NoBox({ why: `all ${cap} boxes for ${projectId} are busy` })
   })
-  const name = try ensuring(ensureBox(slotId, needGb), sync(() => { memo.claimed.delete(slotId) }))
+  const name = try ensuring(
+    onInterrupt(ensureBox(slotId, needGb), () => ignore(releaseBox(slotId))),
+    sync(() => { memo.claimed.delete(slotId) }),
+  )
   return { boxId: slotId, name }
+}
+
+export effect function withBox<A, E, R>(
+  projectId: string,
+  needGb: number,
+  limit: number,
+  dir: string,
+  use: (placedBox: { readonly boxId: string; readonly name: string; readonly there: string }) => A!E!R,
+) {
+  return try Effect.acquireUseRelease(
+    acquireBox(projectId, needGb, limit),
+    (acquired) => effect {
+      const put = try putInBox(acquired.boxId, dir)
+      return try use({ boxId: acquired.boxId, ...put })
+    },
+    (acquired) => ignore(releaseBox(acquired.boxId)),
+  )
 }
 
 export effect function releaseBox(id: string): void!HostFailed!(World | Host) {
@@ -485,7 +505,13 @@ export effect function tick() {
     if (refreshed) try sync(() => { memo.refreshedAt = now })
   }
   const signedIn = (try linkNow()).link === "SignedIn"
-  for (const entry of (try listed()).boxes) {
-    (signedIn ? watched(entry.id, entry.name) : unseen(entry.id, entry.name)) catch effect (error) => { try note(entry.id, `Box ${entry.name}: ${"why" in error ? error.why : "it changed meanwhile"}`, "Bad") }
-  }
+  try Effect.forEach(
+    (try listed()).boxes,
+    (entry) => effect {
+      (signedIn ? watched(entry.id, entry.name) : unseen(entry.id, entry.name)) catch effect (error) => {
+        try note(entry.id, `Box ${entry.name}: ${"why" in error ? error.why : "it changed meanwhile"}`, "Bad")
+      }
+    },
+    { concurrency: 4 },
+  )
 }

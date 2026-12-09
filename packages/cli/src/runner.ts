@@ -441,6 +441,10 @@ export async function runCli(options: RunCliOptions): Promise<number> {
   const command = byName.get(first);
   if (!command) {
     const tailFlags = detectCommandGlobalFlags({}, tail);
+    if (leading.help) {
+      emitHelp(options.io, leading.json || tailFlags.json, options.commands);
+      return 0;
+    }
     emitFailure(
       options.io,
       leading.json || tailFlags.json,

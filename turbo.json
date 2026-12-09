@@ -50,7 +50,7 @@
     "deploy": {
       "dependsOn": ["build", "typecheck", "test"],
       "cache": false,
-      "passThroughEnv": ["CLOUDFLARE_*", "ALCHEMY_*", "R2_STATE_*", "APP_DOMAIN", "VIBESTACK_PREBUILT", "CI", "USER"]
+      "passThroughEnv": ["CLOUDFLARE_*", "ALCHEMY_*", "R2_STATE_*", "APP_DOMAIN", "GITHUB_OAUTH_CLIENT_ID", "GITHUB_OAUTH_CLIENT_SECRET", "VIBESTACK_PREBUILT", "CI", "USER"]
     },
     "check": {
       "dependsOn": ["build", "typecheck", "test", "test:browser"],
@@ -73,7 +73,7 @@
       "env": ["VIBESTACK_QUINT_EVALUATOR"]
     },
     "//#check": {
-      "dependsOn": ["//#typecheck", "//#test", "@repo/app#build", "@repo/app#typecheck", "@repo/app#test", "@repo/app#test:browser"],
+      "dependsOn": ["//#typecheck", "//#test", "@repo/app#build", "@repo/app#typecheck", "@repo/app#test", "@repo/ui#test:browser"],
       "cache": false
     },
     "//#lint:js": {

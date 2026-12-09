@@ -4,7 +4,7 @@ import { statusCommand } from "./status.ts";
 const deployCommand = defineLazyCommand({
   name: "deploy",
   summary: "Plan, deploy, verify, or destroy Cloudflare infrastructure via Alchemy",
-  usage: "pnpm cli deploy [--stage <name>] [--dry-run] [--verify] [--destroy] [--url <url>] [--json]",
+  usage: "pnpm cli deploy [--stage <name>] [--dry-run] [--verify] [--verify-only] [--destroy] [--url <url>] [--json]",
   flags: {
     stage: {
       kind: "string",
@@ -17,7 +17,11 @@ const deployCommand = defineLazyCommand({
     },
     verify: {
       kind: "boolean",
-      description: "Verify live HTTP endpoints after deploy (or verify --url directly)",
+      description: "Verify live HTTP endpoints after deploy",
+    },
+    "verify-only": {
+      kind: "boolean",
+      description: "Verify --url directly without deploying",
     },
     destroy: {
       kind: "boolean",
@@ -25,7 +29,7 @@ const deployCommand = defineLazyCommand({
     },
     url: {
       kind: "string",
-      description: "Explicit base URL to verify when running --verify",
+      description: "Explicit base URL to verify when running --verify or --verify-only",
     },
   },
   load: async () => (await import("./deploy.ts")).runDeploy,
@@ -89,6 +93,10 @@ const emulateCommand = defineLazyCommand({
       kind: "string",
       multiple: true,
       description: "Response key to ignore during shape diffing",
+    },
+    timeout: {
+      kind: "string",
+      description: "Request timeout in milliseconds for capture or verify",
     },
   },
   load: async () => (await import("./emulate.ts")).runEmulate,

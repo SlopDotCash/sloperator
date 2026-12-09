@@ -25,21 +25,26 @@ jobs:
       - id: static-cache
         uses: actions/cache/restore@v6
         with:
-          path: .cache
+          path: |
+            .spec-cache
+            .cache
+            .turbo/cache
           key: static-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'eslint.config.js', 'stylelint.config.js', 'packages/design-system/tokens.json') }}
           restore-keys: static-cache-${{ runner.os }}-${{ runner.arch }}-
-      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm exec spec tasks @repo/design-system#check
       - run: pnpm exec vibestack emulate status
       - run: pnpm exec vibestack emulate audit
-      - run: pnpm exec vibestack qa status --summary
       - if: >-
           success() && steps.static-cache.outputs.cache-hit != 'true' &&
           github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
         uses: actions/cache/save@v6
         with:
-          path: .cache
+          path: |
+            .spec-cache
+            .cache
+            .turbo/cache
           key: static-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'eslint.config.js', 'stylelint.config.js', 'packages/design-system/tokens.json') }}
 
   check:

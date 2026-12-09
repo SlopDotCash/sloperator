@@ -100,51 +100,143 @@ const blankTrace: TraceEntry = { id: "", project: "", pull: 0, at: 0, bytes: 0, 
 type Loose = Record<string, unknown>;
 const isLoose = (found: unknown): found is Loose => typeof found === "object" && found !== null && !Array.isArray(found);
 const over = (blank: object, found: unknown): Loose => ({ ...blank, ...(isLoose(found) ? found : {}) });
-const each = (blank: object, found: unknown, more: (entry: Loose) => Loose = (entry) => entry): Loose[] => (Array.isArray(found) ? found.map((entry: unknown) => more(over(blank, entry))) : []);
 
 const migratedProvider = (value: unknown): unknown => (value === "Gemini" ? "Antigravity" : value);
+const asString = (value: unknown, fallback = ""): string => (typeof value === "string" ? value : fallback);
+const asNumber = (value: unknown, fallback = 0): number => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
+const asBoolean = (value: unknown, fallback = false): boolean => (typeof value === "boolean" ? value : fallback);
+const asStrings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
+const stringRecord = (value: unknown): Record<string, string> => (
+  isLoose(value)
+    ? Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
+    : {}
+);
+
+const decodeAccount = Schema.decodeUnknownOption(AccountEntry);
+const decodeGitHub = Schema.decodeUnknownOption(GitHubEntry);
+const decodePull = Schema.decodeUnknownOption(PullEntry);
+const decodeProposedPull = Schema.decodeUnknownOption(ProposedPull);
+const decodeBranchStatus = Schema.decodeUnknownOption(BranchStatus);
+const decodeProject = Schema.decodeUnknownOption(ProjectEntry);
+const decodeItem = Schema.decodeUnknownOption(ItemEntry);
+const decodeFunded = Schema.decodeUnknownOption(FundedEntry);
+const decodeBox = Schema.decodeUnknownOption(BoxEntry);
+const decodeTrace = Schema.decodeUnknownOption(TraceEntry);
+const decodeLogLine = Schema.decodeUnknownOption(LogLine);
+
+function validRecord<A>(value: unknown, decode: (input: unknown) => Option.Option<A>): Record<string, A> {
+  if (!isLoose(value)) return {};
+  const out: Record<string, A> = {};
+  for (const [key, item] of Object.entries(value)) {
+    const parsedItem = decode(item);
+    if (Option.isSome(parsedItem)) out[key] = parsedItem.value;
+  }
+  return out;
+}
+
+function validArray<A>(value: unknown, prepare: (item: unknown) => unknown, decode: (input: unknown) => Option.Option<A>): A[] {
+  if (!Array.isArray(value)) return [];
+  const out: A[] = [];
+  for (const item of value) {
+    const parsedItem = decode(prepare(item));
+    if (Option.isSome(parsedItem)) out.push(parsedItem.value);
+  }
+  return out;
+}
 
 function filled(stored: unknown): unknown {
   if (!isLoose(stored)) return undefined;
   const whole = over(emptyDirectory, stored);
-  const contributor = over(emptyDirectory.contributor, whole.contributor);
-  if (stored.shareTraces === false && (!isLoose(stored.contributor) || !("traces" in stored.contributor))) {
-    contributor.traces = false;
+  const rawContributor = over(emptyDirectory.contributor, whole.contributor);
+  const tracesFlag = stored.shareTraces === false && (!isLoose(stored.contributor) || !("traces" in stored.contributor))
+    ? false
+    : asBoolean(rawContributor.traces, true);
+  const contributor: ContributorEntry = {
+    account: asString(rawContributor.account),
+    model: asString(rawContributor.model),
+    prompt: asString(rawContributor.prompt),
+    boxed: asBoolean(rawContributor.boxed),
+    traces: tracesFlag,
+    held: asString(rawContributor.held),
+    at: asNumber(rawContributor.at),
+    next: asNumber(rawContributor.next),
+  };
+  const rawBoat = over(emptyDirectory.boat, whole.boat);
+  const boat: BoatEntry = {
+    who: asString(rawBoat.who),
+    missing: asBoolean(rawBoat.missing),
+    refused: asStrings(rawBoat.refused),
+  };
+  const logs: Record<string, LogLine[]> = {};
+  if (isLoose(whole.logs)) {
+    for (const [key, value] of Object.entries(whole.logs)) {
+      if (!Array.isArray(value)) continue;
+      logs[key] = validArray(value, (line) => line, decodeLogLine);
+    }
   }
   return {
-    accounts: each(blankAccount, whole.accounts, (entry) => {
+    accounts: validArray(whole.accounts, (raw) => {
+      const entry = over(blankAccount, raw);
       const { local, ...rest } = entry;
       return { ...rest, provider: migratedProvider(rest.provider), ...(local === true ? { local: true } : {}) };
-    }),
-    github: each(blankGitHub, whole.github, (entry) => ({ ...entry, via: entry.via === "Cli" ? "Cli" : "OAuth" })),
+    }, decodeAccount),
+    github: validArray(whole.github, (raw) => {
+      const entry = over(blankGitHub, raw);
+      return { ...entry, via: entry.via === "Cli" ? "Cli" : "OAuth" };
+    }, decodeGitHub),
     pairing: nothingPairedAnywhere,
     signing: "",
-    projects: each(blankProject, whole.projects, (project) => {
+    projects: validArray(whole.projects, (raw) => {
+      const project = over(blankProject, raw);
       const { proposedPulls, branchRefusals, ...rest } = project;
+      const cleanProposedPulls = isLoose(proposedPulls) ? validRecord(proposedPulls, decodeProposedPull) : undefined;
+      const cleanBranchRefusals = isLoose(branchRefusals) ? stringRecord(branchRefusals) : undefined;
       return {
         ...rest,
-        pulls: each(blankPull, project.pulls),
-        branchShas: isLoose(project.branchShas) ? project.branchShas : {},
-        branchStatus: isLoose(project.branchStatus) ? project.branchStatus : {},
-        ...(isLoose(proposedPulls) ? { proposedPulls } : {}),
-        ...(isLoose(branchRefusals) ? { branchRefusals } : {}),
+        id: asString(rest.id),
+        handle: asString(rest.handle),
+        base: asString(rest.base),
+        doing: asString(rest.doing),
+        pulls: validArray(project.pulls, (pull) => {
+          const item = over(blankPull, pull);
+          return { ...item, guardedFiles: asStrings(item.guardedFiles) };
+        }, decodePull),
+        proposed: stringRecord(project.proposed),
+        branchShas: stringRecord(project.branchShas),
+        branchStatus: validRecord(project.branchStatus, decodeBranchStatus),
+        ...(cleanProposedPulls !== undefined ? { proposedPulls: cleanProposedPulls } : {}),
+        ...(cleanBranchRefusals !== undefined ? { branchRefusals: cleanBranchRefusals } : {}),
       };
-    }),
-    funded: each(blankFunded, whole.funded, (funded) => ({ ...funded, items: each(blankItem, funded.items) })),
+    }, decodeProject),
+    funded: validArray(whole.funded, (raw) => {
+      const funded = over(blankFunded, raw);
+      return {
+        ...funded,
+        standing: funded.standing === "Dry" ? "Dry" : "Open",
+        wanted: asStrings(funded.wanted),
+        items: validArray(funded.items, (item) => over(blankItem, item), decodeItem),
+      };
+    }, decodeFunded),
     contributor,
-    boxes: each(blankBox, whole.boxes),
-    boat: over(emptyDirectory.boat, whole.boat),
-    traces: each(blankTrace, whole.traces, (trace) => ({ ...trace, provider: migratedProvider(trace.provider) })),
+    boxes: validArray(whole.boxes, (raw) => over(blankBox, raw), decodeBox),
+    boat,
+    traces: validArray(whole.traces, (raw) => {
+      const trace = over(blankTrace, raw);
+      return { ...trace, provider: migratedProvider(trace.provider) };
+    }, decodeTrace),
     needs: [],
-    kept: isLoose(whole.kept) ? whole.kept : {},
-    logs: isLoose(whole.logs) ? whole.logs : {},
-    at: typeof whole.at === "number" ? whole.at : 0,
+    kept: stringRecord(whole.kept),
+    logs,
+    at: asNumber(whole.at),
   };
 }
 
 const directoryKey = "directory";
 const unreadableKey = "directory.unreadable";
 const logPrefix = "log/";
+const corruptPrefix = "corrupt/";
+const maxCorruptBackupBytes = 65536;
+const directoryCompareKeys = (Object.keys(emptyDirectory) as (keyof Directory)[]).filter((name) => name !== "logs" && name !== "at");
 const decodeDirectory = Schema.decodeUnknownOption(Directory);
 const decodeLog = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(LogLine)));
 
@@ -181,7 +273,8 @@ function trySet(storage: Storage, key: string, value: string): boolean {
 function shelfOver(storage: Storage): Shelf {
   const raw = storage.getItem(directoryKey) ?? "";
   const read = raw === "" ? Option.some(emptyDirectory) : decodeDirectory(filled(parsed(raw)));
-  if (Option.isNone(read) && storage.getItem(unreadableKey) === null) trySet(storage, unreadableKey, raw);
+  const unreadable = Option.isNone(read);
+  if (unreadable && storage.getItem(unreadableKey) === null) trySet(storage, unreadableKey, raw);
   const saved = new Map<string, readonly LogLine[]>();
   for (const key of keysOf(storage)) {
     if (!key.startsWith(logPrefix)) continue;
@@ -193,6 +286,10 @@ function shelfOver(storage: Storage): Shelf {
   let kept = held;
   const hearers = new Set<() => void>();
   const put = (key: string, value: string): boolean => trySet(storage, key, value);
+  const clearStoredLogs = (): void => {
+    for (const key of keysOf(storage)) if (key.startsWith(logPrefix)) storage.removeItem(key);
+    saved.clear();
+  };
   const putLogs = (): boolean => {
     for (const key of [...saved.keys()]) {
       if (key in held.logs) continue;
@@ -206,14 +303,15 @@ function shelfOver(storage: Storage): Shelf {
     }
     return true;
   };
-  const putDirectory = (): boolean => put(directoryKey, JSON.stringify({ ...held, logs: {} }));
+  const putDirectory = (): boolean => (unreadable ? false : put(directoryKey, JSON.stringify({ ...held, logs: {} })));
   const shrunk = (): void => {
+    clearStoredLogs();
     held = { ...held, logs: Object.fromEntries(Object.entries(held.logs).map(([key, lines]) => [key, lines.slice(-linesWhenFull)])) };
     held = appended(held, "app", { at: held.at, text: "Storage is full: older log lines were dropped", tone: "Bad" });
   };
-  const changed = (next: Directory): boolean => Object.entries(next).some(([name, value]) => name !== "logs" && name !== "at" && !Object.is(value, Object.entries(kept).find(([known]) => known === name)?.[1]));
+  const changed = (next: Directory): boolean => directoryCompareKeys.some((name) => !Object.is(next[name], kept[name]));
   return {
-    unreadable: Option.isNone(read),
+    unreadable,
     get: () => held,
     subscribe: (heard) => {
       hearers.add(heard);
@@ -225,10 +323,10 @@ function shelfOver(storage: Storage): Shelf {
       held = next;
       if (changed(held)) {
         let written = putDirectory();
-        if (!written) {
+        if (!written && !unreadable) {
           shrunk();
-          putLogs();
           written = putDirectory();
+          putLogs();
         }
         if (written) kept = held;
       }
@@ -291,11 +389,23 @@ export function worldOver(storage: Storage): World {
   const directory = shelfOver(storage);
   const store = KeyValueStore.layerStorage(() => storage);
   const cells = new Map<string, ManagedRuntime.ManagedRuntime<never, unknown>>();
-  const cell = <R, E, S extends object>(key: string, unit: Unit<R, E, S>, seed?: (loose: Loose) => Loose): Cell<R> => {
+  const cell = <R, E, S extends object>(key: string, unit: Unit<R, E, S>, seed?: (loose: Loose) => Loose, quarantine = false): Cell<R> => {
     const found = cells.get(key);
     if (found) return found as Cell<R>;
-    const fit = fitted(unit.parseState, unit.initial, storage.getItem(key) ?? "", seed);
-    if (fit !== undefined) trySet(storage, key, JSON.stringify(fit));
+    const raw = storage.getItem(key) ?? "";
+    if (raw !== "") {
+      const decoded = parsed(raw);
+      if (decoded === undefined || unit.parseState(decoded) === undefined) {
+        const fit = fitted(unit.parseState, unit.initial, raw, seed);
+        if (fit !== undefined) {
+          trySet(storage, key, JSON.stringify(fit));
+        } else if (quarantine) {
+          if (raw.length <= maxCorruptBackupBytes) trySet(storage, corruptPrefix + key, raw);
+          storage.removeItem(key);
+          directory.edit((dir) => appended(dir, "app", { at: dir.at, text: `Reset unreadable stored state for ${key}`, tone: "Bad" }));
+        }
+      }
+    }
     const made = ManagedRuntime.make(Layer.provide(unit.stored(key), store));
     cells.set(key, made);
     return made;
@@ -358,10 +468,10 @@ export function worldOver(storage: Storage): World {
     account: (id) => cell(`account/${id}`, Account, providerSeed),
     box: (id) => cell(`box/${id}`, Box, boxSeed),
     project: (id) => cell(`project/${id}`, Project, projectSeed),
-    pull: (project, number) => cell(`pull/${project}/${number}`, Pr),
-    ci: (project, branch) => cell(`ci/${project}/${branch}`, Ci, ciSeed),
-    item: (id) => cell(`item/${id}`, Item),
-    trace: (id) => cell(`trace/${id}`, Trace),
+    pull: (project, number) => cell(`pull/${project}/${number}`, Pr, undefined, true),
+    ci: (project, branch) => cell(`ci/${project}/${branch}`, Ci, ciSeed, true),
+    item: (id) => cell(`item/${id}`, Item, undefined, true),
+    trace: (id) => cell(`trace/${id}`, Trace, undefined, true),
     forget: async (prefix) => {
       const under = prefix.endsWith("/") ? prefix : `${prefix}/`;
       const meant = (key: string) => key !== directoryKey && key !== unreadableKey && !key.startsWith(logPrefix) && (key === prefix || key.startsWith(under));
