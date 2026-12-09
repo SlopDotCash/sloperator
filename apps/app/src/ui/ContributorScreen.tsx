@@ -1,7 +1,7 @@
 // spec/app/contributor/index.md, "Story: Contribute where it pays most"; spec/app/contributor/item.md, "Story: Do everything there is to do"; spec/app/traces/index.md, "Story: Store my traces in slop.cash"
 import { Alert, Button, Checkbox, Dialog, DialogContent, DialogTitle, EmptyState, Input, Label, Select, Textarea, cn } from "@repo/ui";
 import { Effect, Exit, Stream } from "effect";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleDollarSign } from "lucide-react";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { useMachine as useBoat } from "../../gen/app__boat.react.ts";
 import { useMachine as useQueue } from "../../gen/app__contributor.react.ts";
@@ -13,9 +13,9 @@ import { useMachine as useTrace } from "../../gen/app__traces.react.ts";
 import { onThisMac, waitsForSignIn, type Trace } from "../../gen/app__traces.ts";
 import * as Contributor from "../contributor.vibe";
 import * as Traces from "../traces.vibe";
-import type { FundedEntry, ItemEntry, TraceEntry } from "../world.ts";
-import { Dot, Failed, Out, Row, Screen, type Tone } from "./bits.tsx";
-import { type Acting, badgeTone, clock, contributorShown, createIncrementalStore, money, providerNames, useAct, useDirectory, useSloperator } from "./here.ts";
+import type { CycleScope, FundedEntry, ItemEntry, TraceEntry } from "../world.ts";
+import { Dot, Failed, Out, Row, Screen, Tip, type Tone } from "./bits.tsx";
+import { type Acting, clock, contributorShown, createIncrementalStore, money, providerNames, useAct, useDirectory, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
 import { SlopSignIn } from "./SlopSignIn.tsx";
 
@@ -38,16 +38,22 @@ const staged: Record<Stage, { tone: Tone; label: string }> = {
 
 type TraceStanding = "Recording" | "Sending" | "Stored" | "StoredOnly" | "Refused" | "Withheld" | "Waiting" | "Here";
 
-const traceShown: Record<TraceStanding, { tone: Tone; chip: string; label: string }> = {
-  Recording: { tone: "Live", chip: "Recording", label: "Recording" },
-  Sending: { tone: "Live", chip: "Storing", label: "Storing in slop.cash" },
-  Stored: { tone: "Ok", chip: "Stored", label: "Stored in slop.cash · permanent" },
-  StoredOnly: { tone: "Ok", chip: "Stored", label: "Stored in slop.cash · permanent · removed from this Mac" },
-  Refused: { tone: "Bad", chip: "Refused", label: "Refused by slop.cash" },
-  Withheld: { tone: "Idle", chip: "Withheld", label: "Withheld" },
-  Waiting: { tone: "Warn", chip: "Waiting", label: "Waiting for your approval on slop.cash" },
-  Here: { tone: "Idle", chip: "On Mac", label: "Stays on this Mac" },
+const traceShown: Record<TraceStanding, { tone: Tone; label: string }> = {
+  Recording: { tone: "Live", label: "Recording" },
+  Sending: { tone: "Live", label: "Storing in slop.cash" },
+  Stored: { tone: "Ok", label: "Stored in slop.cash · permanent" },
+  StoredOnly: { tone: "Ok", label: "Stored in slop.cash · permanent · removed from this Mac" },
+  Refused: { tone: "Bad", label: "Refused by slop.cash" },
+  Withheld: { tone: "Idle", label: "Withheld" },
+  Waiting: { tone: "Warn", label: "Waiting for your approval on slop.cash" },
+  Here: { tone: "Idle", label: "Stays on this Mac" },
 };
+
+const cycleOptions: readonly { value: CycleScope; label: string; tip: string }[] = [
+  { value: "CycleAccount", label: "Account", tip: "Stay on the selected account only" },
+  { value: "CycleProvider", label: "Provider", tip: "Cycle active accounts from this provider" },
+  { value: "CycleAll", label: "All", tip: "Cycle active accounts across Claude, ChatGPT, and Antigravity" },
+];
 
 function traceStanding(state: Trace, entry: TraceEntry): TraceStanding {
   if (state.sending) return "Sending";
@@ -117,7 +123,7 @@ function ItemRow({ entry, fees }: { entry: ItemEntry; fees: readonly string[] })
     </>
   );
   return (
-    <li className="flex items-center gap-3 px-4 py-2.5 text-sm transition-colors duration-fast ease-standard hover:bg-surface-raised/40">
+    <li className="flex items-center gap-3 px-4 py-2.5 text-sm transition-colors duration-fast ease-standard first:rounded-t-lg last:rounded-b-lg hover:bg-surface-raised/40">
       <Dot tone={tone} label={label} />
       {href !== "" ? (
         <Out className={cn("min-w-0 flex-1 truncate no-underline hover:underline", out && "text-muted-foreground line-through")} href={href}>
@@ -129,7 +135,13 @@ function ItemRow({ entry, fees }: { entry: ItemEntry; fees: readonly string[] })
         </span>
       )}
       {state.attempts > 0 && state.stage !== "Done" && <span aria-label="Attempts used" className="font-mono text-xs text-muted-foreground tabular-nums">{state.attempts}/{maxAttempts}</span>}
-      {fee && <span title="Pay it on slop.cash yourself if you want this pull request counted. Sloperator never pays." className="inline-flex shrink-0 items-center rounded-sm border border-warn/35 bg-warn/10 px-2 py-0.5 text-xs font-bold text-warn">fee asked</span>}
+      {fee && (
+        <Tip text="Submission fee asked — pay it on slop.cash yourself if you want this pull request counted. Sloperator never pays." align="end">
+          <span role="img" aria-label="Fee asked" className="inline-flex shrink-0 items-center text-warn">
+            <CircleDollarSign size={14} aria-hidden="true" />
+          </span>
+        </Tip>
+      )}
       {entry.result !== "" && <Out className="shrink-0 font-mono text-xs font-medium text-primary" href={entry.result}>{entry.kind === "Review" ? "review" : "pull request"}</Out>}
     </li>
   );
@@ -147,7 +159,7 @@ function Inventory({ project }: { project: FundedEntry }) {
               <h2 className="font-display text-xs font-semibold tracking-widest text-muted-foreground uppercase">{label}</h2>
               <span className="font-mono text-xs text-muted-foreground tabular-nums">{items.length}</span>
             </div>
-            <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">{items.map((entry) => <ItemRow key={entry.id} entry={entry} fees={fees} />)}</ul>
+            <ul className="divide-y divide-border rounded-lg border border-border bg-card">{items.map((entry) => <ItemRow key={entry.id} entry={entry} fees={fees} />)}</ul>
           </div>
         );
       })}
@@ -184,37 +196,42 @@ function TraceRow({ entry, opening, onOpen, onAskRemove }: TraceRowProps) {
   const hasReason = (now === "Refused" || now === "Withheld") && entry.why !== "";
   const subtitle = hasReason ? `${traceShown[now].label} · ${entry.why}` : traceShown[now].label;
   return (
-    <li className="flex flex-col gap-2 px-4 py-3 transition-colors duration-fast ease-standard hover:bg-surface-raised/40">
-      <div className="flex min-h-8 items-center gap-3">
-        {hasReason ? (
-          <button
-            type="button"
-            aria-expanded={expanded}
-            aria-label={expanded ? `Collapse reason for ${ref}` : `Expand reason for ${ref}`}
-            onClick={() => setExpanded((openNow) => !openNow)}
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-fast ease-standard outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {expanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-          </button>
-        ) : null}
-        <Dot tone={traceShown[now].tone} label={traceShown[now].label} />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <div className="flex items-center gap-2">
+    <li className="flex flex-col gap-2 px-4 py-3 transition-colors duration-fast ease-standard first:rounded-t-lg last:rounded-b-lg hover:bg-surface-raised/40">
+      <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="flex min-w-44 basis-44 flex-1 items-center gap-3">
+          {hasReason ? (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-label={expanded ? `Collapse reason for ${ref}` : `Expand reason for ${ref}`}
+              onClick={() => setExpanded((openNow) => !openNow)}
+              className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-fast ease-standard outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {expanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+            </button>
+          ) : null}
+          <Dot tone={traceShown[now].tone} label={traceShown[now].label} />
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="truncate font-mono text-sm font-semibold text-foreground">
               {entry.project}{" "}
               {entry.url !== "" ? <Out className="font-mono text-primary tabular-nums" href={entry.url}>#{entry.pull}</Out> : entry.pull > 0 ? <span className="font-mono text-muted-foreground tabular-nums">#{entry.pull}</span> : null}
             </span>
-            <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[traceShown[now].tone])}>{traceShown[now].chip}</span>
+            <span title={subtitle} className={now === "Refused" ? "truncate text-xs font-medium text-destructive" : "truncate text-xs text-muted-foreground"}>{subtitle}</span>
           </div>
-          <span title={subtitle} className={now === "Refused" ? "truncate text-xs font-medium text-destructive" : "truncate text-xs text-muted-foreground"}>{subtitle}</span>
         </div>
-        <span className="w-16 shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums">{now === "StoredOnly" ? "–" : traceSize(entry.bytes)}</span>
-        <TraceAge recordedAt={entry.at} />
-        <div className="flex shrink-0 items-center gap-1.5">
-          {onThisMac(state) && <Button variant="ghost" size="sm" disabled={disabled} aria-label={`Open the trace of ${ref}`} onClick={() => onOpen(entry)}>Open</Button>}
-          {entry.kind === "Contributor" && (state.linked || state.stage === "Recording") && can({ type: "withhold" }) && <Button variant="outline" size="sm" disabled={disabled} aria-label={`Withhold the trace of ${ref}`} onClick={() => void act(Traces.withhold(entry.id))}>Withhold</Button>}
-          {entry.kind === "Contributor" && (state.linked || state.stage === "Recording") && can({ type: "shareAgain" }) && <Button variant="outline" size="sm" disabled={disabled} aria-label={`Share the trace of ${ref} with slop.cash`} onClick={() => void act(Traces.share(entry.id))}>Share</Button>}
-          {can({ type: "discard" }) && <Button variant="ghost" size="sm" disabled={disabled} aria-label={`Remove the trace of ${ref} from this Mac`} onClick={() => onAskRemove(entry, state.stage === "Stored")}>Remove from this Mac</Button>}
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <span className="w-16 shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums">{now === "StoredOnly" ? "–" : traceSize(entry.bytes)}</span>
+          <TraceAge recordedAt={entry.at} />
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onThisMac(state) && <Button variant="ghost" size="sm" disabled={disabled} aria-label={`Open the trace of ${ref}`} onClick={() => onOpen(entry)}>Open</Button>}
+            {entry.kind === "Contributor" && (state.linked || state.stage === "Recording") && can({ type: "withhold" }) && <Button variant="outline" size="sm" disabled={disabled} aria-label={`Withhold the trace of ${ref}`} onClick={() => void act(Traces.withhold(entry.id))}>Withhold</Button>}
+            {entry.kind === "Contributor" && (state.linked || state.stage === "Recording") && can({ type: "shareAgain" }) && <Button variant="outline" size="sm" disabled={disabled} aria-label={`Share the trace of ${ref} with slop.cash`} onClick={() => void act(Traces.share(entry.id))}>Share</Button>}
+            {can({ type: "discard" }) && (
+              <Tip text="Remove cleaned trace from this Mac" align="end">
+                <Button variant="ghost" size="sm" disabled={disabled} aria-label={`Remove the trace of ${ref} from this Mac`} onClick={() => onAskRemove(entry, state.stage === "Stored")}>Remove</Button>
+              </Tip>
+            )}
+          </div>
         </div>
       </div>
       {expanded && hasReason && (
@@ -259,15 +276,18 @@ function RecentTraces({ traces, waitingCount }: { traces: readonly TraceEntry[];
           <span>Recent traces</span>
           <span className="font-mono tabular-nums">{traces.length}</span>
           {waitingCount > 0 && (
-            <span className={cn("inline-flex items-center rounded-sm border px-1.5 py-0.5 text-xs font-bold tracking-normal normal-case", badgeTone.Warn)}>
-              {waitingCount} waiting
-            </span>
+            <Tip text={`${waitingCount} ${waitingCount === 1 ? "trace waits" : "traces wait"} for your approval on slop.cash`} align="start">
+              <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold tracking-normal text-warn normal-case tabular-nums">
+                <span aria-hidden="true" className="inline-block size-2 rounded-full bg-warn" />
+                <span>{waitingCount}</span>
+              </span>
+            </Tip>
           )}
         </button>
       </div>
       {open && (
         traces.length === 0 ? <EmptyState title="No runs yet" /> : (
-          <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+          <ul className="divide-y divide-border rounded-lg border border-border bg-card">
             {traces.map((entry) => (
               <TraceRow
                 key={entry.id}
@@ -320,17 +340,44 @@ function SettingsForm({ acting, queueTraces, waitingCount }: { acting: Acting; q
   const sharing = settings.traces && queueTraces;
   return (
     <form aria-label="Contributor settings" className="grid grid-cols-1 gap-x-4 gap-y-4 rounded-lg border border-border bg-card p-5 sm:grid-cols-2" onSubmit={(event) => { event.preventDefault(); void act(Contributor.configure({ model: model.trim(), prompt })); }}>
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor="contributor-account" className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Account</Label>
-        <Select id="contributor-account" value={settings.account} onChange={(event) => void act(Contributor.configure({ account: event.target.value }))}>
-          <option value="">The active one</option>
-          {removed && <option value={settings.account} disabled>A removed account: choose another</option>}
-          {accounts.map((account) => <option key={account.id} value={account.id}>{providerNames[account.provider]} · {account.label}</option>)}
-        </Select>
-      </div>
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor="contributor-model" className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Model</Label>
-        <Input id="contributor-model" className="font-mono" value={model} placeholder="The CLI's default" onChange={(event) => setModel(event.target.value)} />
+      <div className="flex flex-wrap items-end gap-3 sm:col-span-2">
+        <div className="flex min-w-48 flex-1 flex-col gap-1.5">
+          <Label htmlFor="contributor-account" className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Start</Label>
+          <Select id="contributor-account" value={settings.account} onChange={(event) => void act(Contributor.configure({ account: event.target.value }))}>
+            <option value="">Active account</option>
+            {removed && <option value={settings.account} disabled>A removed account: choose another</option>}
+            {accounts.map((account) => <option key={account.id} value={account.id}>{providerNames[account.provider]} · {account.label}</option>)}
+          </Select>
+        </div>
+        <div className="flex shrink-0 flex-col gap-1.5">
+          <span className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Cycle</span>
+          <div role="radiogroup" aria-label="Cycle on limit" className="inline-flex h-9 items-center rounded-md border border-border bg-surface-well p-0.5">
+            {cycleOptions.map((option) => {
+              const selected = settings.cycleScope === option.value;
+              return (
+                <Tip key={option.value} text={option.tip}>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={busy}
+                    onClick={() => { if (!selected) void act(Contributor.configure({ cycleScope: option.value })); }}
+                    className={cn(
+                      "rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors duration-fast ease-standard outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+                      selected ? "border-border-strong bg-surface-raised text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                </Tip>
+              );
+            })}
+          </div>
+        </div>
+        <div className="flex min-w-40 flex-1 flex-col gap-1.5">
+          <Label htmlFor="contributor-model" className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Model</Label>
+          <Input id="contributor-model" className="font-mono" value={model} placeholder="CLI default" onChange={(event) => setModel(event.target.value)} />
+        </div>
       </div>
       <div className="flex flex-col gap-1.5 sm:col-span-2">
         <Label htmlFor="contributor-prompt" className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">My instructions</Label>
@@ -369,8 +416,8 @@ function ContributorHeaderBeat({ state, held, fallbackAt }: { state: Queue; held
   if (lastStep <= 0) return null;
   const running = contributorShown(state, held, now, fallbackAt);
   return (
-    <span className="inline-flex items-center gap-2 rounded-sm border border-border bg-card px-2.5 py-1 font-mono text-xs text-muted-foreground tabular-nums">
-      <Dot tone={running.tone} label={running.said} />
+    <span className="inline-flex items-center gap-2 font-mono text-xs text-muted-foreground tabular-nums">
+      <Dot tone={running.tone} label={running.said} align="end" />
       <time aria-label="Last step">{clock(lastStep)}</time>
     </span>
   );
@@ -422,18 +469,15 @@ export function ContributorScreen() {
       <SettingsForm key={`${model}\0${prompt}`} acting={acting} queueTraces={state.traces} waitingCount={waitingCount} />
       <Failed tag={failed} why={why} />
       {ordered.length === 0 ? <EmptyState title="No funded project listed yet" /> : (
-        <ul aria-label="Funded projects" className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+        <ul aria-label="Funded projects" className="divide-y divide-border rounded-lg border border-border bg-card">
           {ordered.map((project) => {
             const { tone, label } = standing(project);
             const selected = project.id === shown?.id;
             return (
-              <Row key={project.id} className={cn("px-4 py-3.5 transition-colors duration-fast ease-standard", selected ? "border-l-2 border-l-primary bg-surface-raised/60" : "hover:bg-surface-raised/40")}>
+              <Row key={project.id} className={cn("px-4 py-3.5 transition-colors duration-fast ease-standard first:rounded-t-lg last:rounded-b-lg", selected ? "border-l-2 border-l-primary bg-surface-raised/60" : "hover:bg-surface-raised/40")}>
                 <Dot tone={tone} label={label} />
                 <button type="button" aria-pressed={selected} onClick={() => setPicked(project.id)} className="flex min-w-0 flex-1 flex-col gap-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                  <span className="flex items-center gap-2">
-                    <span className={cn("truncate font-mono text-sm font-semibold", project.standing === "Dry" ? "text-muted-foreground" : "text-foreground")}>{project.repo}</span>
-                    <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
-                  </span>
+                  <span className={cn("truncate font-mono text-sm font-semibold", project.standing === "Dry" ? "text-muted-foreground" : "text-foreground")}>{project.repo}</span>
                   {project.doing !== "" && <span className="truncate text-xs text-muted-foreground">{project.doing}</span>}
                 </button>
                 <span className="flex shrink-0 flex-col items-end gap-0.5">

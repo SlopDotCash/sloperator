@@ -17,6 +17,6 @@ Where the work runs:
 
 What it does:
 
-- [Maintainer](./app/maintainer/): review, fix, finish and merge the pull requests of followed repositories
+- [Maintainer](./app/maintainer/): review, fix, finish, merge or close pull requests, triage and fix bug issues, and keep branch CI green on followed repositories
 - [Contributor](./app/contributor/): contribute to funded slop.cash projects, best paid first
 - [Traces](./app/traces/): what a run recorded, and whether slop.cash keeps it

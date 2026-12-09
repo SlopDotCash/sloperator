@@ -14,13 +14,50 @@ const toneClass: Record<Tone, string> = {
   Live: "animate-pulse bg-primary motion-reduce:animate-none",
 };
 
+export type TipSide = "top" | "bottom";
+export type TipAlign = "start" | "center" | "end";
+
+export interface TipProps {
+  text: string;
+  side?: TipSide;
+  align?: TipAlign;
+  className?: string;
+  children: ReactNode;
+}
+
+export function Tip({ text, side = "top", align = "center", className, children }: TipProps) {
+  if (text === "") return <>{children}</>;
+  return (
+    <span className={cn("group/tip relative inline-flex items-center", className)}>
+      {children}
+      <span
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none invisible absolute z-50 w-max max-w-72 rounded-md border border-border-strong bg-popover px-2.5 py-1.5 text-left font-sans text-xs leading-snug font-medium wrap-break-word whitespace-normal text-popover-foreground opacity-0 shadow-dropdown transition-opacity duration-fast ease-standard group-focus-within/tip:visible group-focus-within/tip:opacity-100 group-hover/tip:visible group-hover/tip:opacity-100",
+          side === "bottom" ? "top-full mt-1.5" : "bottom-full mb-1.5",
+          align === "start" ? "left-0" : align === "end" ? "right-0" : "left-1/2 -translate-x-1/2",
+        )}
+      >
+        {text}
+      </span>
+    </span>
+  );
+}
+
 export interface DotProps {
   label: string;
   tone: Tone;
+  tip?: string;
+  side?: TipSide;
+  align?: TipAlign;
 }
 
-export function Dot({ label, tone }: DotProps) {
-  return <span role="img" aria-label={label} title={label} className={cn("inline-block size-2 shrink-0 rounded-full", toneClass[tone])} />;
+export function Dot({ label, tone, tip, side = "top", align = "start" }: DotProps) {
+  return (
+    <Tip text={tip ?? label} side={side} align={align} className="shrink-0">
+      <span role="img" aria-label={label} className={cn("inline-block size-2 shrink-0 rounded-full", toneClass[tone])} />
+    </Tip>
+  );
 }
 
 export interface MeterProps {
@@ -50,7 +87,7 @@ export function Meter({ label, used, children }: MeterProps) {
         />
       </div>
       <span className="w-9 shrink-0 text-right font-mono font-bold text-foreground tabular-nums">{known ? `${spent}%` : "–"}</span>
-      {children ? <span className="w-30 shrink-0 text-right font-mono whitespace-nowrap tabular-nums">{children}</span> : null}
+      {children ? <span className="w-28 shrink-0 text-right font-mono whitespace-nowrap tabular-nums empty:hidden">{children}</span> : null}
     </div>
   );
 }

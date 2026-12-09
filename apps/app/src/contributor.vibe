@@ -1,5 +1,4 @@
 // spec/app/contributor/index.md, "Story: Contribute where it pays most"; spec/app/contributor/item.md, "Story: Do everything there is to do"; spec/app/contributor/item.md, "A skipped item that a later inventory finds free is found again"; spec/app/contributor/item.md, "A proved item whose submission is refused is tried again, then dropped with the reason kept"
-import { room } from "../gen/app__accounts.effect.vibe"
 import type { Event as QueueEvent, Hold as QueueHold } from "../gen/app__contributor.effect.vibe"
 import { Machine as Queue, canBeat, canHoldFor, canRelease, canSetTraces } from "../gen/app__contributor.effect.vibe"
 import type { Event as ItemEvent } from "../gen/app__contributor__item.effect.vibe"
@@ -7,8 +6,7 @@ import { Machine as Item, canFind, makesCode, maxAttempts, maxRefusals, todo } f
 import type { Item as ItemState } from "../gen/app__contributor__item.effect.vibe"
 import { Machine as GitHubAccounts, usable as githubUsable } from "../gen/app__github.effect.vibe"
 import { placeFor } from "../gen/app__boat.effect.vibe"
-import * as Accounts from "./accounts.vibe"
-import { CannotConfine, NoAccount, OutOfUsage, confines, runAgent, type Confinement, type Done } from "./agent.vibe"
+import { CannotConfine, confines, resolveChoice, runAgent, type Confinement, type Done } from "./agent.vibe"
 import * as Boat from "./boat.vibe"
 import { clean } from "./clean.ts"
 import { World, edit, lastObject, listed, note, seconds, within } from "./engine.vibe"
@@ -17,7 +15,7 @@ import { HostFailed, reasonOf } from "./host.vibe"
 import * as Repo from "./repo.vibe"
 import * as Slop from "./slop.vibe"
 import * as Traces from "./traces.vibe"
-import type { AccountEntry, ContributorEntry, FundedEntry, ItemEntry, LogLine, World as WorldShape } from "./world.ts"
+import type { ContributorEntry, FundedEntry, ItemEntry, LogLine, World as WorldShape } from "./world.ts"
 
 export error Held { why: string }
 error Unpinned
@@ -65,7 +63,7 @@ interface Opened {
   readonly node: string
 }
 
-export type Settings = Pick<ContributorEntry, "account" | "model" | "prompt" | "boxed" | "traces">
+export type Settings = Pick<ContributorEntry, "account" | "model" | "cycleScope" | "prompt" | "boxed" | "traces">
 
 export const revisitSeconds = 3600
 const readEvery = 60
@@ -209,32 +207,19 @@ effect function activeHandle() {
   return state.active
 }
 
-effect function usable(entry: AccountEntry) {
-  return Accounts.settled(entry) |> Effect.map(%, room) catch () => false
-}
-
 effect function able() {
   const directory = try listed()
-  const chosen = directory.contributor.account
-  if (chosen !== "") {
-    const entry = directory.accounts.find((held) => held.id === chosen)
-    if (!entry) throw new Held({ why: "The chosen account was removed: choose another in the settings below" })
-    if (!(try usable(entry))) throw new OutOfUsage({ account: entry.id })
-    return
+  const settings = directory.contributor
+  const named = settings.account !== "" ? directory.accounts.find((held) => held.id === settings.account) : undefined
+  if (settings.account !== "" && !named && settings.cycleScope === "CycleAccount") {
+    throw new Held({ why: "The chosen account was removed: choose another in the settings below" })
   }
-  let first: AccountEntry | undefined = undefined
-  for (const provider of Accounts.providers) {
-    for (const account of directory.accounts.filter((held) => held.provider === provider)) {
-      try ignore(Accounts.settled(account))
-    }
-    const roster = try Accounts.rosterOf(provider)
-    const entry = directory.accounts.find((held) => held.id === roster.active)
-    if (!entry) continue
-    if (!roster.activeSpent && (try usable(entry))) return
-    first = first ?? entry
-  }
-  if (!first) throw new NoAccount()
-  throw new OutOfUsage({ account: first.id })
+  try resolveChoice({
+    provider: named?.provider,
+    account: settings.account,
+    model: settings.model,
+    cycleScope: settings.cycleScope,
+  })
 }
 
 effect function ready() {
@@ -464,21 +449,16 @@ effect function boxable() {
 
 effect function canConfineSelected() {
   const directory = try listed()
-  const chosen = directory.contributor.account
-  if (chosen !== "") {
-    const entry = directory.accounts.find((held) => held.id === chosen)
-    return entry !== undefined && confines[entry.provider]
-  }
-  for (const provider of Accounts.providers) {
-    if (!confines[provider]) continue
-    for (const account of directory.accounts.filter((held) => held.provider === provider)) {
-      try ignore(Accounts.settled(account))
-    }
-    const roster = try Accounts.rosterOf(provider)
-    const entry = directory.accounts.find((held) => held.id === roster.active)
-    if (entry && !roster.activeSpent) return true
-  }
-  return false
+  const settings = directory.contributor
+  const named = settings.account !== "" ? directory.accounts.find((held) => held.id === settings.account) : undefined
+  const found = resolveChoice({
+    provider: named?.provider,
+    account: settings.account,
+    model: settings.model,
+    cycleScope: settings.cycleScope,
+    confine: true,
+  }) catch () => undefined
+  return found !== undefined && confines[found.provider]
 }
 
 effect function placed(project: FundedEntry, handle: string, dir: string, outside: boolean) {
@@ -504,10 +484,22 @@ effect function placed(project: FundedEntry, handle: string, dir: string, outsid
 }
 
 effect function asked(project: FundedEntry, handle: string, dir: string, ask: string, readOnly: boolean, place: Place) {
-  const settings = (try listed()).contributor
+  const directory = try listed()
+  const settings = directory.contributor
+  const named = settings.account !== "" ? directory.accounts.find((held) => held.id === settings.account) : undefined
   const prompt = [try brief(project, handle), ask].join("\n\n")
   const confine = place.boxed ? { name: place.name, there: place.there } : undefined
-  return try runAgent({ log: logOf(project.id), account: settings.account, model: settings.model, prompt, cwd: dir, readOnly, confine })
+  return try runAgent({
+    log: logOf(project.id),
+    provider: named?.provider,
+    account: settings.account,
+    model: settings.model,
+    cycleScope: settings.cycleScope,
+    prompt,
+    cwd: dir,
+    readOnly,
+    confine,
+  })
 }
 
 effect function surveyed(project: FundedEntry, handle: string) {
@@ -624,11 +616,11 @@ effect function submitted(project: FundedEntry, entry: ItemEntry, facts: Facts, 
   }
 }
 
-effect function captured(project: FundedEntry, entry: ItemEntry, done: Done, provider: string, endCommit: string) {
+effect function captured(project: FundedEntry, entry: ItemEntry, done: Done, fallbackModel: string, endCommit: string) {
   const settings = (try listed()).contributor
   return Traces.capture({
     project: slopIdOf(project.id), repo: project.repo, pull: entry.number, transcript: done.transcript, share: settings.traces, kind: "Contributor", url: "",
-    provider, model: done.model || settings.model, account: done.account, checkout: done.checkout, startCommit: done.before, endCommit,
+    provider: done.provider, model: done.model || fallbackModel, account: done.account, checkout: done.checkout, startCommit: done.before, endCommit,
   }) catch effect (error) => {
     try note(logOf(project.id), `The trace could not be saved: ${error.why}`, "Bad")
     return ""
@@ -680,22 +672,24 @@ effect function attemptedIn(project: FundedEntry, entry: ItemEntry, handle: stri
   }
   if (ready.ask === "") return { trace: "", text: "", sha: ready.sha, takenBy: 0, proved: false }
   const done = try ran(project, entry, handle, dir, ready)
-  const provider = directory.accounts.find((each) => each.id === done.account)?.provider ?? ""
+  const provider = done.provider
+  const startProvider = settings.account !== "" ? directory.accounts.find((each) => each.id === settings.account)?.provider : undefined
+  const fallbackModel = startProvider === undefined || provider === startProvider ? settings.model : ""
   const outcome = Option.getOrElse(Schema.decodeUnknownOption(Outcome)(lastObject(done.text)), (): Outcome => ({ proved: false }))
   const evidence = try cleaned((outcome.evidence ?? "").trim())
   const takenBy = outcome.takenBy ?? 0
   if (entry.kind === "Review") {
     const review = try cleaned((outcome.review ?? "").trim())
-    const trace = try captured(project, entry, done, provider, done.after)
+    const trace = try captured(project, entry, done, fallbackModel, done.after)
     return { trace, text: `${review}\n\nTest results: ${evidence}\n\nReviewed at ${ready.sha}`, sha: ready.sha, takenBy, proved: outcome.proved && review !== "" && evidence !== "" }
   }
   const commit = makesCode(entry.kind) ? try Repo.commitAll(handle, dir, entry.title) : ""
-  const trace = try captured(project, entry, done, provider, commit || done.after)
+  const trace = try captured(project, entry, done, fallbackModel, commit || done.after)
   const committed = !makesCode(entry.kind) || commit !== ""
   const wanted = project.wanted.includes(entry.url) ? `Slop-Wanted: ${entry.url}\n\n` : ""
   const closing = entry.kind === "Issue" ? `Closes #${entry.number}\n\n` : ""
   const summary = try cleaned((outcome.summary ?? entry.title).trim())
-  const modelLabel = done.model || settings.model
+  const modelLabel = done.model || fallbackModel
   const text = makesCode(entry.kind)
     ? `${summary}\n\n${closing}${wanted}## Evidence\n\n${evidence}\n\nMade via @slopdotcash with Sloperator (${[provider, modelLabel].filter((word) => word !== "").join(" ")})`
     : `## Evidence\n\n${evidence}`
@@ -915,6 +909,12 @@ export effect function configure(change: Partial<Settings>) {
     if (!on) try Traces.withholdAll()
     else try ignore(Traces.tick())
   }
-  if (change.account !== undefined) try sync(() => { flightOf(world).retryAt = 0 })
+  if (change.account !== undefined || change.cycleScope !== undefined) {
+    try sync(() => {
+      const flight = flightOf(world)
+      flight.retryAt = 0
+      flight.aside.clear()
+    })
+  }
   if (change.boxed !== undefined) try sync(() => flightOf(world).aside.clear())
 }

@@ -6,6 +6,8 @@ import { Machine as QueueMachine } from "../gen/app__contributor.effect.vibe"
 import { Machine as ItemMachine } from "../gen/app__contributor__item.effect.vibe"
 import { Machine as GitHubMachine } from "../gen/app__github.effect.vibe"
 import { Machine as ProjectMachine } from "../gen/app__maintainer.effect.vibe"
+import { Machine as WatchMachine } from "../gen/app__maintainer__ci.effect.vibe"
+import { Machine as IssueMachine } from "../gen/app__maintainer__issue.effect.vibe"
 import { Machine as SlopMachine } from "../gen/app__slop.effect.vibe"
 import { Machine as TraceMachine } from "../gen/app__traces.effect.vibe"
 import * as Accounts from "../src/accounts.vibe"
@@ -3205,7 +3207,7 @@ it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview wa
     const posted202 = posted(sim, 202)
     const posted203 = posted(sim, 203)
     const logsWaiting = ((try listed()).logs[id] ?? []).map((line) => line.text)
-    const promptGuidesFix = reviewPrompts.length > 0 && reviewPrompts.every((prompt) => prompt.includes('NEVER use "refuse" for code bugs'))
+    const promptGuidesFix = reviewPrompts.length > 0 && reviewPrompts.every((prompt) => prompt.includes('NEVER use "refuse" for fixable code bugs'))
 
     try sync(() => {
       const p201 = simPullOf(sim, 201)
@@ -3409,7 +3411,7 @@ it.effect('Stuck OutOfAttempts PR at 3 tries auto-recovers under maxAttempts=10,
   }
 })
 
-it.effect('Outside PRs with closeReason off_scope close on GitHub with cleaned rule-violation explanation while insider off_scope falls back to NeedsPerson Refused (spec/app/maintainer/pr.md, "Sloperator closes a pull request through review only when it is duplicate, superseded, useless, or adversarial")', () => effect {
+it.effect('Both outside and insider PRs with closeReason off_scope close on GitHub under FixAndMerge with cleaned rule-violation explanation (spec/app/maintainer/pr.md, "Sloperator closes a pull request through review only when it is duplicate, superseded, useless, or adversarial")', () => effect {
   const secretToken = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
   const { sim, layer } = following([
     { number: 601, title: "Outside off-scope rewrite", author: "stranger-dev", association: "FIRST_TIME_CONTRIBUTOR", headRepo: "stranger-dev/engine", branch: "off-scope", rounds: ["close"], closeReason: "off_scope" },
@@ -3437,21 +3439,24 @@ it.effect('Outside PRs with closeReason off_scope close on GitHub with cleaned r
     const p601 = try Maintainer.pullNow(id, 601)
     const p602 = try Maintainer.pullNow(id, 602)
     const comment601 = posted(sim, 601)[0] ?? ""
+    const comment602 = posted(sim, 602)[0] ?? ""
     const logs = ((try listed()).logs[id] ?? []).map((line) => line.text)
     const outsidePrompt = reviewPrompts.get(601) ?? ""
     const insiderPrompt = reviewPrompts.get(602) ?? ""
     try Effect.try(() => assert.deepStrictEqual(
       [
         [p601.stage, p601.closedBy, simPullOf(sim, 601)?.state],
-        [p602.stage, p602.why, p602.closedBy, simPullOf(sim, 602)?.state],
+        [p602.stage, p602.closedBy, simPullOf(sim, 602)?.state],
         comment601.includes("(does not conform to repository rules/goals)") && comment601.includes("CONTRIBUTING.md and AGENTS.md") && !comment601.includes(secretToken),
+        comment602.includes("(does not conform to repository rules/goals)") && comment602.includes("Out of scope for current milestone."),
         logs.some((text) => text.includes("#601: closed on GitHub (does not conform to repository rules/goals).")),
         outsidePrompt.includes('"off_scope"') && outsidePrompt.includes("base-branch drift"),
-        !insiderPrompt.includes('"off_scope"') && insiderPrompt.includes("base-branch drift"),
+        insiderPrompt.includes('"off_scope"') && insiderPrompt.includes("base-branch drift"),
       ],
       [
         ["Closed", "OffScope", "closed"],
-        ["NeedsPerson", "Refused", "NotClosedByReview", "open"],
+        ["Closed", "OffScope", "closed"],
+        true,
         true,
         true,
         true,
@@ -3916,6 +3921,360 @@ it.effect('Crash recovery reconciles desynced rosters, clears stale doing, recov
         "Cleaned",
         [],
         [],
+      ],
+    ))
+  }
+})
+
+it.effect('Maintainer issue watching triages bugs only, opens fix PRs with marker comments, skips already-handled issues at zero LLM cost, passes custom issuePrompt, and tracks close and reopen (spec/app/maintainer/issue.md, "Story: Watch issues and fix real bugs automatically"; spec/app/maintainer/index.md, "The person can customize pull-request close criteria and watch issues for bugs")', () => effect {
+  const { sim, repo, layer } = following([
+    { number: 901, title: "Fix issue 104 already", body: "Fixes #104", rounds: ["approve"] },
+  ], (found) => {
+    found.issues.push(
+      { number: 101, title: "Carry bit overflows on column 9", body: "Repro: run column carry test.", author: "mary-s", labels: ["bug"], state: "open", triageOutcome: "fix_bug", fixable: true },
+      { number: 102, title: "Add dark mode theme", body: "Would love a dark theme.", author: "mary-s", labels: ["enhancement"], state: "open", triageOutcome: "not_a_bug" },
+      { number: 103, title: "Production API key rotation", body: "Needs prod credentials.", author: "charles-b", labels: ["bug"], state: "open", comments: [{ author: "ada-lovelace", body: "Cannot complete automatically without prod credentials.\n\n<!-- sloperator:issue:needs-human -->" }] },
+      { number: 104, title: "Already addressed bug", body: "Covered by PR 901.", author: "charles-b", labels: ["bug"], state: "open" },
+      { number: 105, title: "Need AWS billing access", body: "Verify billing account.", author: "mary-s", labels: ["bug"], state: "open", triageOutcome: "needs_human" },
+    )
+  })
+  const issuePrompts: string[] = []
+  sim.scripts.unshift((prompt) => {
+    if (/^(Triage|Fix) issue #\d+ of /m.test(prompt)) issuePrompts.push(prompt)
+    return undefined
+  })
+  provide layer {
+    try begun()
+    try Maintainer.setWatchIssues(id, true)
+    try Maintainer.setIssuePrompt(id, "Only fix deterministic parser and arithmetic bugs.")
+    try Maintainer.tick()
+    const i101 = try Maintainer.issueNow(id, 101)
+    const i102 = try Maintainer.issueNow(id, 102)
+    const i103 = try Maintainer.issueNow(id, 103)
+    const i104 = try Maintainer.issueNow(id, 104)
+    const i105 = try Maintainer.issueNow(id, 105)
+    const openedFixPr = repo.pulls.find((held) => held.branch === "sloperator/fix-issue-101")
+    const comments101 = repo.issues.find((held) => held.number === 101)?.comments ?? []
+    const comments102 = repo.issues.find((held) => held.number === 102)?.comments ?? []
+    const comments105 = repo.issues.find((held) => held.number === 105)?.comments ?? []
+    const llmSaw103Or104 = issuePrompts.some((prompt) => prompt.includes("issue #103") || prompt.includes("issue #104"))
+    const llmSawCustomCriteria = issuePrompts.some((prompt) => prompt.includes("Triage issue #101") && prompt.includes("Only fix deterministic parser and arithmetic bugs."))
+      && issuePrompts.some((prompt) => prompt.includes("Fix issue #101") && prompt.includes("Only fix deterministic parser and arithmetic bugs."))
+    try sync(() => {
+      const target = repo.issues.find((held) => held.number === 102)
+      if (target) target.state = "closed"
+    })
+    try later("35 seconds")
+    const closed102 = (try Maintainer.issueNow(id, 102)).stage
+    try sync(() => {
+      const target = repo.issues.find((held) => held.number === 102)
+      if (target) target.state = "open"
+    })
+    const promptCountBeforeReopen = issuePrompts.length
+    try later("35 seconds")
+    const reopened102 = try Maintainer.issueNow(id, 102)
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        [i101.stage, i101.pullNumber === openedFixPr?.number, openedFixPr?.body.includes("Fixes #101") === true],
+        comments101.some((comment) => comment.body.includes(`<!-- sloperator:issue:pr-opened pr=#${openedFixPr?.number ?? 0} -->`)),
+        [i102.stage, i102.skipReason, comments102.length],
+        [i103.stage, i103.skipReason],
+        [i104.stage, i104.skipReason],
+        [i105.stage, i105.why, comments105.some((comment) => comment.body.includes("<!-- sloperator:issue:needs-human -->"))],
+        llmSaw103Or104,
+        llmSawCustomCriteria,
+        closed102,
+        [reopened102.stage, reopened102.skipReason, issuePrompts.length > promptCountBeforeReopen],
+      ],
+      [
+        ["Proposed", true, true],
+        true,
+        ["Skipped", "NotABug", 0],
+        ["Skipped", "AlreadyHandled"],
+        ["Skipped", "AlreadyHandled"],
+        ["NeedsPerson", "NeedsHuman", true],
+        false,
+        true,
+        "Closed",
+        ["Skipped", "NotABug", true],
+      ],
+    ))
+  }
+})
+
+it.effect('PR review injects AGENTS.md, .github/CONTRIBUTING.md, and custom closePrompt before diffs for all PRs, handles CustomRule under FixAndMerge vs LeaveReview + closePr, and marks human-merged PRs MergedExternally (spec/app/maintainer/pr.md, "Sloperator closes a pull request through review only when it is duplicate, superseded, useless, or adversarial"; spec/app/maintainer/pr.md, "A pull request merged directly on GitHub is recorded as merged externally"; spec/app/maintainer/index.md, "The person can customize pull-request close criteria and watch issues for bugs")', () => effect {
+  const { sim, repo, layer } = following([
+    { number: 701, title: "Insider custom close PR", author: "ada-at-work", association: "COLLABORATOR", rounds: ["close"] },
+    { number: 702, title: "Outsider custom close PR", author: "stranger-dev", association: "FIRST_TIME_CONTRIBUTOR", headRepo: "stranger-dev/engine", branch: "custom-close", rounds: ["close"] },
+    { number: 703, title: "Merged directly on GitHub", rounds: ["approve"] },
+  ], (found) => {
+    found.files["AGENTS.md"] = "Hard rule: never touch generated files."
+    found.files[".github/CONTRIBUTING.md"] = "Contributing rule: every PR must include unit tests."
+  })
+  const prompts = new Map<number, string>()
+  sim.scripts.unshift((prompt) => {
+    const match = /^Review pull request #(\d+) of /m.exec(prompt)
+    if (match) prompts.set(Number(match[1]), prompt)
+    return undefined
+  })
+  replying(sim, "Review pull request #701 of", () => JSON.stringify({
+    verdict: "close",
+    closeReason: "custom_rule",
+    reasons: ["Violates custom close criterion: no generated bundle edits."],
+  }))
+  replying(sim, "Review pull request #702 of", () => JSON.stringify({
+    verdict: "close",
+    closeReason: "custom_rule",
+    reasons: ["Violates custom close criterion: drive-by formatting PR."],
+  }))
+  provide layer {
+    try begun()
+    try Maintainer.setClosePrompt(id, "Close drive-by formatting PRs and generated bundle edits.")
+    try Maintainer.setHandlingMode(id, "FixAndMerge")
+    try Maintainer.tick()
+    const p701 = try Maintainer.pullNow(id, 701)
+    const p702 = try Maintainer.pullNow(id, 702)
+    const p703Before = try Maintainer.pullNow(id, 703)
+    const prompt701 = prompts.get(701) ?? ""
+    const prompt702 = prompts.get(702) ?? ""
+    const rulesBeforeDiff = (text: string) =>
+      text.includes("Hard rule: never touch generated files.")
+      && text.includes("Contributing rule: every PR must include unit tests.")
+      && text.includes("Close drive-by formatting PRs and generated bundle edits.")
+      && text.indexOf("Hard rule: never touch generated files.") < text.indexOf("# Unified diff")
+      && text.indexOf("Contributing rule: every PR must include unit tests.") < text.indexOf("# Unified diff")
+    try sync(() => {
+      const target = simPullOf(sim, 703)
+      if (target) target.state = "merged"
+      repo.pulls.push(simPull(sim.repos, { number: 704, title: "LeaveReview close recommendation", author: "ada-at-work", association: "COLLABORATOR", rounds: ["close"] }, id))
+    })
+    replying(sim, "Review pull request #704 of", () => JSON.stringify({
+      verdict: "close",
+      closeReason: "custom_rule",
+      reasons: ["Matches custom close criteria under LeaveReview."],
+    }))
+    try Maintainer.setHandlingMode(id, "LeaveReview")
+    try later("35 seconds")
+    const p703MergedExternally = try Maintainer.pullNow(id, 703)
+    const p704Recommended = try Maintainer.pullNow(id, 704)
+    const comment704 = posted(sim, 704)[0] ?? ""
+    const open704BeforeClose = simPullOf(sim, 704)?.state
+    try Maintainer.closePr(id, 704)
+    const p704Closed = try Maintainer.pullNow(id, 704)
+    const state704AfterClose = simPullOf(sim, 704)?.state
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        [p701.stage, p701.closedBy, simPullOf(sim, 701)?.state],
+        [p702.stage, p702.closedBy, simPullOf(sim, 702)?.state],
+        rulesBeforeDiff(prompt701),
+        rulesBeforeDiff(prompt702),
+        [p703Before.stage, p703MergedExternally.stage],
+        [p704Recommended.stage, p704Recommended.why, open704BeforeClose, comment704.includes("recommends closing")],
+        [p704Closed.stage, state704AfterClose],
+      ],
+      [
+        ["Closed", "CustomRule", "closed"],
+        ["Closed", "CustomRule", "closed"],
+        true,
+        true,
+        ["Approved", "MergedExternally"],
+        ["NeedsPerson", "Refused", "open", true],
+        ["Closed", "closed"],
+      ],
+    ))
+  }
+})
+
+function multiRepoCiSim() {
+  const sim = simulation()
+  sim.repos.repos.clear()
+  sim.repos.origin = 0
+  const repoStopped = simRepo(sim.repos, { id: "ada-lovelace/stopped-repo", ciSeconds: 60 })
+  const repoHeld = simRepo(sim.repos, { id: "ada-lovelace/held-repo", ciSeconds: 60 })
+  const repoWatching = simRepo(sim.repos, { id: "ada-lovelace/watching-repo", ciSeconds: 60 })
+  repoStopped.branches.main = [{ sha: mint(sim.repos), at: 0, fate: "pass" }]
+  repoHeld.branches.main = [{ sha: mint(sim.repos), at: 0, fate: "cancelled" }]
+  repoWatching.branches.main = [{ sha: mint(sim.repos), at: 0, fate: "pass", staleCheckFailure: true }]
+  return { sim, repoStopped, repoHeld, repoWatching, layer: fresh(sim) }
+}
+
+it.effect('pollAllBranches updates watched branches across Stopped, Held, and Watching repos, treats in-progress reruns as Pending and cancelled-only runs as NoChecks, resets Red on newCommit, and recoverStuck clears persisted Fixing watches and issues (spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose"; spec/app/maintainer/ci.md, "A new commit on a watched branch starts fresh"; spec/app/maintainer/issue.md, "Story: Watch issues and fix real bugs automatically")', () => effect {
+  const { sim, repoStopped, repoHeld, repoWatching, layer } = multiRepoCiSim()
+  provide layer {
+    try GitHub.takeFromThisMac("ada-lovelace")
+    const claude = try Accounts.add("Claude")
+    try Maintainer.follow({ id: repoStopped.id, base: "main", isPrivate: false })
+    try Maintainer.follow({ id: repoHeld.id, base: "main", isPrivate: false })
+    try Maintainer.follow({ id: repoWatching.id, base: "main", isPrivate: false })
+    try Maintainer.setAgent(repoStopped.id, "Claude", "", "sonnet")
+    try Maintainer.setAgent(repoHeld.id, "Claude", "", "sonnet")
+    try Maintainer.setAgent(repoWatching.id, "Claude", "", "sonnet")
+    try Maintainer.watchBranch(repoStopped.id, "main")
+    try Maintainer.watchBranch(repoHeld.id, "main")
+    try Maintainer.watchBranch(repoWatching.id, "main")
+    try Maintainer.setFixCi(repoHeld.id, true)
+    try Maintainer.setFixCi(repoWatching.id, true)
+    try Maintainer.start(repoHeld.id)
+    try Maintainer.start(repoWatching.id)
+    const watchWorld = try World
+    try within(try sync(() => watchWorld.project(repoHeld.id)), effect {
+      try (try ProjectMachine).send({ type: "holdFor", hold: "OutOfUsage" })
+    })
+    const rerunPendingCi = (try Repo.branchRun("ada-lovelace", repoWatching.id, "main")).ci
+    try TestClock.adjust("65 seconds")
+    try Maintainer.pollAllBranches()
+    const projectsAfterPoll = (try listed()).projects
+    const statusOf = (repoId: string) => projectsAfterPoll.find((entry) => entry.id === repoId)?.branchStatus.main?.ci
+    const stoppedCi = statusOf(repoStopped.id)
+    const heldCancelledCi = statusOf(repoHeld.id)
+    const watchingPassingCi = statusOf(repoWatching.id)
+
+    try sync(() => { repoWatching.branches.main?.push({ sha: mint(sim.repos), at: 0, fate: "fail" }) })
+    try Maintainer.pollBranch(repoWatching.id, "main")
+    try within(try sync(() => watchWorld.ci(repoWatching.id, "main")), effect {
+      const machine = try WatchMachine
+      if ((try machine.get()).health === "Green") try machine.send({ type: "goRed" })
+    })
+    const redBeforeCommit = (try Maintainer.watchNow(repoWatching.id, "main")).health
+    try sync(() => { repoWatching.branches.main?.push({ sha: mint(sim.repos), at: 65, fate: "pass" }) })
+    try Maintainer.pollBranch(repoWatching.id, "main")
+    const greenAfterNewCommit = (try Maintainer.watchNow(repoWatching.id, "main")).health
+
+    try within(try sync(() => watchWorld.ci(repoWatching.id, "main")), effect {
+      const machine = try WatchMachine
+      try machine.send({ type: "goRed" })
+      try machine.send({ type: "beginFix" })
+    })
+    try edit((directory) => ({
+      ...directory,
+      projects: directory.projects.map((entry) => (
+        entry.id === repoWatching.id
+          ? { ...entry, issues: [{ number: 55, title: "Stuck issue", author: "mary-s", url: "https://github.com/ada-lovelace/watching-repo/issues/55", said: "", updated: 0 }] }
+          : entry
+      )),
+    }))
+    try within(try sync(() => watchWorld.issue(repoWatching.id, 55)), effect {
+      const machine = try IssueMachine
+      try machine.send({ type: "see" })
+      try machine.send({ type: "beginTriage" })
+      try machine.send({ type: "triage", verdict: "FixBug" })
+    })
+    const stuckBeforeRecover = [
+      (try Maintainer.watchNow(repoWatching.id, "main")).health,
+      (try Maintainer.issueNow(repoWatching.id, 55)).stage,
+    ]
+    try Maintainer.recoverStuck()
+    const recoveredAfter = [
+      (try Maintainer.watchNow(repoWatching.id, "main")).health,
+      (try Maintainer.issueNow(repoWatching.id, 55)).stage,
+    ]
+    try Effect.try(() => assert.deepStrictEqual(
+      [claude !== "", rerunPendingCi, stoppedCi, heldCancelledCi, watchingPassingCi, redBeforeCommit, greenAfterNewCommit, stuckBeforeRecover, recoveredAfter],
+      [true, "Pending", "Passing", "NoChecks", "Passing", "Red", "Green", ["Fixing", "Fixing"], ["Red", "Found"]],
+    ))
+  }
+})
+
+// spec/app/maintainer/pr.md, "A fix runs the code, so an outsider's code is fixed only in a container or with the person's leave"
+it.effect('Cross-provider account cycling obeys CycleAccount, CycleProvider, and CycleAll across Claude, ChatGPT, and Antigravity without leaking model overrides, preserves box confinement for outside PRs, and migrates legacy stored JSON (spec/app/maintainer/index.md, "The person chooses how accounts cycle when one runs out"; spec/app/accounts/roster.md, "Story: Keep working when an account runs out")', () => effect {
+  const { sim, layer } = following([
+    { number: 801, title: "Cycle scope review PR", rounds: ["approve"] },
+  ], (found) => {
+    found.ciSeconds = 0
+  })
+  const calls: string[] = []
+  spawning(sim, (command) => {
+    if ((command.program === "claude" || command.program === "codex" || command.program === "agy") && ((command.input ?? "").includes("Review pull request #") || (command.input ?? "").includes("multi-hop test"))) {
+      const flag = command.program === "codex" ? "-m" : "--model"
+      const idx = command.args.indexOf(flag)
+      const modelArg = idx >= 0 ? (command.args[idx + 1] ?? "") : "default"
+      calls.push(`${command.program}:${modelArg}`)
+    }
+    return undefined
+  })
+  provide layer {
+    try GitHub.takeFromThisMac("ada-lovelace")
+    const c1 = try Accounts.add("Claude")
+    const c2 = try Accounts.add("Claude")
+    const g1 = try Accounts.add("ChatGPT")
+    const a1 = try Accounts.add("Antigravity")
+    try Maintainer.follow({ id, base: "main", isPrivate: false })
+    try Maintainer.setAgent(id, "Claude", c2, "sonnet")
+    try Maintainer.setWaitForCi(id, false)
+    try Maintainer.setCycleScope(id, "CycleAccount")
+    try Maintainer.start(id)
+
+    try drained(sim, c2, "session", hours(5))
+    try Maintainer.tick()
+    const heldCycleAccount = try running()
+    const callsAfterAccount = [...calls]
+
+    try Maintainer.setCycleScope(id, "CycleProvider")
+    try drained(sim, c1, "session", hours(5))
+    try Maintainer.tick()
+    const heldCycleProvider = try running()
+    const callsAfterProvider = [...calls]
+
+    try drained(sim, g1, "session", hours(5))
+    try Maintainer.setCycleScope(id, "CycleAll")
+    sim.scripts.unshift((prompt) => (prompt.includes("multi-hop test") ? "Multi-hop done." : undefined))
+    const hopped = try runAgent({
+      log: "work",
+      provider: "Claude",
+      account: c2,
+      model: "sonnet",
+      cycleScope: "CycleAll",
+      prompt: "multi-hop test",
+      cwd: "/repo",
+    })
+    const callsAfterMultiHop = [...calls]
+
+    try Boat.signIn()
+    try Maintainer.setInBox(id, true)
+    try Maintainer.setAgent(id, "Claude", "", "sonnet")
+    try Maintainer.setCycleScope(id, "CycleAll")
+    try sync(() => {
+      const outsideSim = simPull(sim.repos, { number: 802, title: "Outside PR while Claude spent", author: "stranger-dev", association: "FIRST_TIME_CONTRIBUTOR", headRepo: "stranger-dev/engine", branch: "outside-confined", rounds: ["fix", "approve"] }, id)
+      sim.repos.repos.get(id)?.pulls.push(outsideSim)
+      const g1Seat = [...sim.vendors.seats].find(([home]) => home.endsWith(`/${g1}`))?.[1]
+      if (g1Seat) g1Seat.session = { used: 0, resets: 0 }
+    })
+    try Accounts.took(g1, { session: 0, sessionReset: 0 })
+    try later("35 seconds")
+    const outsidePrState = try Maintainer.pullNow(id, 802)
+    const outsideHold = try running()
+
+    const legacyStorage = try sync(() => memoryStorage())
+    try sync(() => {
+      legacyStorage.setItem("directory", JSON.stringify({ contributor: { account: "claude-old", model: "sonnet", prompt: "", boxed: false, traces: true, held: "", at: 0, next: 0 } }))
+      legacyStorage.setItem("project/legacy/pinned", JSON.stringify({ followed: true, phase: "Stopped", hold: "NotHeld", provider: "Claude", account: "claude-old", model: "sonnet", prompt: "", waitForCi: true, fixCi: false, branches: [], inBox: false, runsOutsideCode: false, parallel: 10, beat: 0 }))
+      legacyStorage.setItem("project/legacy/open", JSON.stringify({ followed: true, phase: "Stopped", hold: "NotHeld", provider: "Claude", account: "", model: "sonnet", prompt: "", waitForCi: true, fixCi: false, branches: [], inBox: false, runsOutsideCode: false, parallel: 10, beat: 0 }))
+    })
+    const migratedWorld = try sync(() => worldOver(legacyStorage))
+    const migratedContributorScope = try sync(() => migratedWorld.directory.get().contributor.cycleScope)
+    const migratedPinned = try within(try sync(() => migratedWorld.project("legacy/pinned")), effect { return try (try ProjectMachine).get() })
+    const migratedOpen = try within(try sync(() => migratedWorld.project("legacy/open")), effect { return try (try ProjectMachine).get() })
+
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        heldCycleAccount,
+        callsAfterAccount,
+        heldCycleProvider,
+        callsAfterProvider,
+        [hopped.provider, hopped.account, hopped.text],
+        callsAfterMultiHop.slice(callsAfterProvider.length),
+        [outsidePrState.stage, outsidePrState.why, outsideHold],
+        [migratedContributorScope, migratedPinned.cycleScope, migratedOpen.cycleScope, migratedOpen.watchIssues, migratedOpen.closePrompt, migratedOpen.issuePrompt],
+      ],
+      [
+        "Held OutOfUsage",
+        ["claude:sonnet"],
+        "Held OutOfUsage",
+        ["claude:sonnet", "claude:sonnet"],
+        ["Antigravity", a1, "Multi-hop done."],
+        ["codex:default", "agy:default"],
+        ["Fixing", "NoReason", "Held OutOfUsage"],
+        ["CycleAccount", "CycleAccount", "CycleAll", false, "", ""],
       ],
     ))
   }

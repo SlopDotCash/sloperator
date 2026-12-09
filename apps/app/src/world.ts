@@ -9,14 +9,17 @@ import * as Item from "../gen/app__contributor__item.effect.vibe";
 import * as GitHub from "../gen/app__github.effect.vibe";
 import * as Project from "../gen/app__maintainer.effect.vibe";
 import * as Ci from "../gen/app__maintainer__ci.effect.vibe";
+import * as Issue from "../gen/app__maintainer__issue.effect.vibe";
 import * as Pr from "../gen/app__maintainer__pr.effect.vibe";
 import * as Slop from "../gen/app__slop.effect.vibe";
 import * as Trace from "../gen/app__traces.effect.vibe";
 
 const Provider = Schema.Literals(["Claude", "ChatGPT", "Grok", "Antigravity"]);
+const CycleScope = Schema.Literals(["CycleAccount", "CycleProvider", "CycleAll"]);
 const AccountEntry = Schema.Struct({ id: Schema.String, provider: Provider, label: Schema.String, plan: Schema.String, ends: Schema.Number, local: Schema.optionalKey(Schema.Boolean) });
 const GitHubEntry = Schema.Struct({ handle: Schema.String, name: Schema.String, via: Schema.Literals(["OAuth", "Cli"]) });
 const PullEntry = Schema.Struct({ number: Schema.Number, title: Schema.String, author: Schema.String, url: Schema.String, branch: Schema.String, sha: Schema.String, said: Schema.String, refusal: Schema.String, guardedFiles: Schema.Array(Schema.String) });
+const IssueEntry = Schema.Struct({ number: Schema.Number, title: Schema.String, author: Schema.String, url: Schema.String, said: Schema.String, updated: Schema.Number });
 const ProposedPull = Schema.Struct({ number: Schema.Number, url: Schema.String });
 const BranchCi = Schema.Literals(["NoChecks", "Pending", "Passing", "Failing", "Checking", "NotFound"]);
 const BranchStatus = Schema.Struct({ ci: BranchCi, sha: Schema.String, url: Schema.String });
@@ -25,16 +28,18 @@ const ProjectEntry = Schema.Struct({
   handle: Schema.String,
   base: Schema.String,
   pulls: Schema.Array(PullEntry),
+  issues: Schema.optionalKey(Schema.Array(IssueEntry)),
   proposed: Schema.Record(Schema.String, Schema.String),
   proposedPulls: Schema.optionalKey(Schema.Record(Schema.String, ProposedPull)),
   branchShas: Schema.Record(Schema.String, Schema.String),
   branchStatus: Schema.Record(Schema.String, BranchStatus),
   branchRefusals: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   doing: Schema.String,
+  activeCount: Schema.optionalKey(Schema.Number),
 });
 const ItemEntry = Schema.Struct({ id: Schema.String, title: Schema.String, url: Schema.String, kind: Schema.Literals(["Gap", "Issue", "Review", "Proof"]), number: Schema.Number, evidence: Schema.String, result: Schema.String, trace: Schema.String });
 const FundedEntry = Schema.Struct({ id: Schema.String, repo: Schema.String, pool: Schema.Number, context: Schema.String, items: Schema.Array(ItemEntry), doing: Schema.String, base: Schema.String, shown: Schema.String, standing: Schema.Literals(["Open", "Dry"]), inventoried: Schema.Boolean, dryAt: Schema.Number, wanted: Schema.Array(Schema.String) });
-const ContributorEntry = Schema.Struct({ account: Schema.String, model: Schema.String, prompt: Schema.String, boxed: Schema.Boolean, traces: Schema.Boolean, held: Schema.String, at: Schema.Number, next: Schema.Number });
+const ContributorEntry = Schema.Struct({ account: Schema.String, model: Schema.String, cycleScope: CycleScope, prompt: Schema.String, boxed: Schema.Boolean, traces: Schema.Boolean, held: Schema.String, at: Schema.Number, next: Schema.Number });
 const BoxEntry = Schema.Struct({ id: Schema.String, name: Schema.String, seen: Schema.Number });
 const BoatEntry = Schema.Struct({ who: Schema.String, missing: Schema.Boolean, refused: Schema.Array(Schema.String) });
 const TraceEntry = Schema.Struct({ id: Schema.String, project: Schema.String, pull: Schema.Number, at: Schema.Number, bytes: Schema.Number, kind: Schema.Literals(["Maintainer", "Contributor"]), repo: Schema.String, url: Schema.String, node: Schema.String, path: Schema.String, sha256: Schema.String, provider: Schema.String, model: Schema.String, why: Schema.String, retryAt: Schema.optionalKey(Schema.Number) });
@@ -59,9 +64,11 @@ const Directory = Schema.Struct({
 });
 
 export type Provider = typeof Provider.Type;
+export type CycleScope = typeof CycleScope.Type;
 export type AccountEntry = typeof AccountEntry.Type;
 export type GitHubEntry = typeof GitHubEntry.Type;
 export type PullEntry = typeof PullEntry.Type;
+export type IssueEntry = typeof IssueEntry.Type;
 export type ProposedPull = typeof ProposedPull.Type;
 export type BranchCi = typeof BranchCi.Type;
 export type BranchStatus = typeof BranchStatus.Type;
@@ -85,13 +92,14 @@ const linesWhenFull = 50;
 
 const emptyDirectory: Directory = {
   accounts: [], github: [], pairing: nothingPairedAnywhere, signing: "",
-  projects: [], funded: [], contributor: { account: "", model: "", prompt: "", boxed: false, traces: true, held: "", at: 0, next: 0 }, boxes: [], boat: { who: "", missing: false, refused: [] }, traces: [], needs: [], kept: {}, logs: {}, at: 0,
+  projects: [], funded: [], contributor: { account: "", model: "", cycleScope: "CycleAll", prompt: "", boxed: false, traces: true, held: "", at: 0, next: 0 }, boxes: [], boat: { who: "", missing: false, refused: [] }, traces: [], needs: [], kept: {}, logs: {}, at: 0,
 };
 
 const blankAccount: AccountEntry = { id: "", provider: "Claude", label: "", plan: "", ends: 0 };
 const blankGitHub: GitHubEntry = { handle: "", name: "", via: "OAuth" };
 const blankPull: PullEntry = { number: 0, title: "", author: "", url: "", branch: "", sha: "", said: "", refusal: "", guardedFiles: [] };
-const blankProject: ProjectEntry = { id: "", handle: "", base: "", pulls: [], proposed: {}, branchShas: {}, branchStatus: {}, doing: "" };
+const blankIssue: IssueEntry = { number: 0, title: "", author: "", url: "", said: "", updated: 0 };
+const blankProject: ProjectEntry = { id: "", handle: "", base: "", pulls: [], issues: [], proposed: {}, branchShas: {}, branchStatus: {}, doing: "", activeCount: 0 };
 const blankItem: ItemEntry = { id: "", title: "", url: "", kind: "Issue", number: 0, evidence: "", result: "", trace: "" };
 const blankFunded: FundedEntry = { id: "", repo: "", pool: 0, context: "", items: [], doing: "", base: "", shown: "", standing: "Open", inventoried: false, dryAt: 0, wanted: [] };
 const blankBox: BoxEntry = { id: "", name: "", seen: 0 };
@@ -102,6 +110,8 @@ const isLoose = (found: unknown): found is Loose => typeof found === "object" &&
 const over = (blank: object, found: unknown): Loose => ({ ...blank, ...(isLoose(found) ? found : {}) });
 
 const migratedProvider = (value: unknown): unknown => (value === "Gemini" ? "Antigravity" : value);
+const asCycleScope = (value: unknown, fallback: CycleScope): CycleScope =>
+  value === "CycleAccount" || value === "CycleProvider" || value === "CycleAll" ? value : fallback;
 const asString = (value: unknown, fallback = ""): string => (typeof value === "string" ? value : fallback);
 const asNumber = (value: unknown, fallback = 0): number => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
 const asBoolean = (value: unknown, fallback = false): boolean => (typeof value === "boolean" ? value : fallback);
@@ -115,6 +125,7 @@ const stringRecord = (value: unknown): Record<string, string> => (
 const decodeAccount = Schema.decodeUnknownOption(AccountEntry);
 const decodeGitHub = Schema.decodeUnknownOption(GitHubEntry);
 const decodePull = Schema.decodeUnknownOption(PullEntry);
+const decodeIssue = Schema.decodeUnknownOption(IssueEntry);
 const decodeProposedPull = Schema.decodeUnknownOption(ProposedPull);
 const decodeBranchStatus = Schema.decodeUnknownOption(BranchStatus);
 const decodeProject = Schema.decodeUnknownOption(ProjectEntry);
@@ -147,13 +158,16 @@ function validArray<A>(value: unknown, prepare: (item: unknown) => unknown, deco
 function filled(stored: unknown): unknown {
   if (!isLoose(stored)) return undefined;
   const whole = over(emptyDirectory, stored);
+  const storedContributor = isLoose(stored.contributor) ? stored.contributor : undefined;
   const rawContributor = over(emptyDirectory.contributor, whole.contributor);
-  const tracesFlag = stored.shareTraces === false && (!isLoose(stored.contributor) || !("traces" in stored.contributor))
+  const tracesFlag = stored.shareTraces === false && (!storedContributor || !("traces" in storedContributor))
     ? false
     : asBoolean(rawContributor.traces, true);
+  const rawContributorAccount = asString(rawContributor.account);
   const contributor: ContributorEntry = {
-    account: asString(rawContributor.account),
+    account: rawContributorAccount,
     model: asString(rawContributor.model),
+    cycleScope: asCycleScope(storedContributor?.cycleScope, rawContributorAccount !== "" ? "CycleAccount" : "CycleAll"),
     prompt: asString(rawContributor.prompt),
     boxed: asBoolean(rawContributor.boxed),
     traces: tracesFlag,
@@ -201,9 +215,11 @@ function filled(stored: unknown): unknown {
           const item = over(blankPull, pull);
           return { ...item, guardedFiles: asStrings(item.guardedFiles) };
         }, decodePull),
+        issues: validArray(project.issues, (issue) => over(blankIssue, issue), decodeIssue),
         proposed: stringRecord(project.proposed),
         branchShas: stringRecord(project.branchShas),
         branchStatus: validRecord(project.branchStatus, decodeBranchStatus),
+        activeCount: Math.max(0, Math.floor(asNumber(rest.activeCount, 0))),
         ...(cleanProposedPulls !== undefined ? { proposedPulls: cleanProposedPulls } : {}),
         ...(cleanBranchRefusals !== undefined ? { branchRefusals: cleanBranchRefusals } : {}),
       };
@@ -379,6 +395,7 @@ export interface World {
   box(this: void, id: string): Cell<Box.Machine>;
   project(this: void, id: string): Cell<Project.Machine>;
   pull(this: void, project: string, number: number): Cell<Pr.Machine>;
+  issue(this: void, project: string, number: number): Cell<Issue.Machine>;
   ci(this: void, project: string, branch: string): Cell<Ci.Machine>;
   item(this: void, id: string): Cell<Item.Machine>;
   trace(this: void, id: string): Cell<Trace.Machine>;
@@ -437,8 +454,13 @@ export function worldOver(storage: Storage): World {
   const providerSeed = (loose: Loose): Loose => (loose.provider === "Gemini" ? { ...loose, provider: "Antigravity" } : loose);
   const projectSeed = (loose: Loose): Loose => {
     const withProvider = providerSeed(loose);
+    const legacyScope: CycleScope = typeof withProvider.account === "string" && withProvider.account !== "" ? "CycleAccount" : "CycleAll";
     return {
       ...withProvider,
+      ...("cycleScope" in withProvider ? {} : { cycleScope: legacyScope }),
+      ...("closePrompt" in withProvider ? {} : { closePrompt: "" }),
+      ...("watchIssues" in withProvider ? {} : { watchIssues: false }),
+      ...("issuePrompt" in withProvider ? {} : { issuePrompt: "" }),
       ...("guardedPolicy" in withProvider ? {} : { guardedPolicy: "GuardedInsiders" }),
       ...("handlingMode" in withProvider ? {} : { handlingMode: "FixAndMerge" }),
     };
@@ -469,6 +491,7 @@ export function worldOver(storage: Storage): World {
     box: (id) => cell(`box/${id}`, Box, boxSeed),
     project: (id) => cell(`project/${id}`, Project, projectSeed),
     pull: (project, number) => cell(`pull/${project}/${number}`, Pr, undefined, true),
+    issue: (project, number) => cell(`issue/${project}/${number}`, Issue, undefined, true),
     ci: (project, branch) => cell(`ci/${project}/${branch}`, Ci, ciSeed, true),
     item: (id) => cell(`item/${id}`, Item, undefined, true),
     trace: (id) => cell(`trace/${id}`, Trace, undefined, true),

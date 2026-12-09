@@ -2,10 +2,12 @@
 
 One repository the person maintains and has asked Sloperator to keep
 reviewed and merged. Sloperator reads the repository's README,
-CONTRIBUTING.md and AGENTS.md from its default branch, then the person's own
-instructions for this project, which come last and win. Each open pull
-request has a life of its own ([Pull request](./pr.md)), and so does each
-branch whose CI it keeps green ([CI watch](./ci.md)).
+CONTRIBUTING.md (including `.github/CONTRIBUTING.md`) and AGENTS.md from its
+default branch, then the person's own instructions for this project, which come
+last and win. Each open pull request has a life of its own
+([Pull request](./pr.md)), each open issue watched for bugs has a life of its
+own ([Issue](./issue.md)), and so does each branch whose CI it keeps green
+([CI watch](./ci.md)).
 Why: [PRD, Maintainer](../../product/prd.md#maintainer).
 
 ## Story: Follow a repository I maintain
@@ -18,14 +20,15 @@ Why: [PRD, Maintainer](../../product/prd.md#maintainer).
 
 Sloperator offers only repositories where the active GitHub account may
 merge. A project starts unfollowed and stopped, with no model or
-instructions of its own and no branch watched: waiting for CI before it
-merges, not fixing CI, working on this Mac, never running an outsider's
-code here, fixing and merging pull requests that need changes automatically
-when allowed, letting insiders' guarded-file changes be auto-fixed and merged
-while holding outsiders' guarded-file changes for the person, and running up
-to ten pull-request and CI jobs in parallel. A maintainer run's trace always
-stays on this Mac, cleaned ([Traces](../traces/index.md)). Following it
-changes nothing else.
+instructions of its own, no custom close or issue criteria, not watching
+issues, and no branch watched: cycling across all signed-in providers when an
+account runs out, waiting for CI before it merges, not fixing CI, working on
+this Mac, never running an outsider's code here, fixing and merging pull
+requests that need changes automatically when allowed, letting insiders'
+guarded-file changes be auto-fixed and merged while holding outsiders'
+guarded-file changes for the person, and running up to ten pull-request, issue
+and CI jobs in parallel. A maintainer run's trace always stays on this Mac,
+cleaned ([Traces](../traces/index.md)). Following it changes nothing else.
 
 ```quint
 import index as A from "../accounts/index"
@@ -34,15 +37,18 @@ type Phase = Stopped | Watching | Working | Held
 type Hold = NotHeld | NoAccount | OutOfUsage | NoGitHub | Offline | ModelUnavailable
 type GuardedPolicy = GuardedNone | GuardedInsiders | GuardedAll
 type HandlingMode = FixAndMerge | LeaveReview
+type CycleScope = CycleAccount | CycleProvider | CycleAll
 type Project = { followed: bool, phase: Phase, hold: Hold, provider: A::Provider, account: str, model: str,
-  prompt: str, waitForCi: bool, fixCi: bool, branches: Set[str], inBox: bool, runsOutsideCode: bool,
-  guardedPolicy: GuardedPolicy, handlingMode: HandlingMode, parallel: int, beat: int }
+  cycleScope: CycleScope, prompt: str, closePrompt: str, watchIssues: bool, issuePrompt: str, waitForCi: bool,
+  fixCi: bool, branches: Set[str], inBox: bool, runsOutsideCode: bool, guardedPolicy: GuardedPolicy,
+  handlingMode: HandlingMode, parallel: int, beat: int }
 
 pure val minParallel = 1
 pure val maxParallel = 10
 
 pure val initial: Project = { followed: false, phase: Stopped, hold: NotHeld, provider: A::Claude, account: "",
-  model: "", prompt: "", waitForCi: true, fixCi: false, branches: Set(), inBox: false, runsOutsideCode: false,
+  model: "", cycleScope: CycleAll, prompt: "", closePrompt: "", watchIssues: false, issuePrompt: "",
+  waitForCi: true, fixCi: false, branches: Set(), inBox: false, runsOutsideCode: false,
   guardedPolicy: GuardedInsiders, handlingMode: FixAndMerge, parallel: maxParallel, beat: 0 }
 
 pure val modelValues = Set("", "opus", "sonnet")
@@ -52,6 +58,7 @@ pure val branchValues = Set("main", "develop")
 pure val providerValues = Set(A::Claude, A::ChatGPT)
 pure val policyValues = Set(GuardedNone, GuardedInsiders, GuardedAll)
 pure val modeValues = Set(FixAndMerge, LeaveReview)
+pure val scopeValues = Set(CycleAccount, CycleProvider, CycleAll)
 pure val parallelValues = Set(1, 4, 10)
 pure val atValues = Set(5, 60, 300)
 pure val holdValues = Set(NotHeld, NoAccount, OutOfUsage, ModelUnavailable)
@@ -64,7 +71,7 @@ pure def follow(p: Project): Project = { ...p, followed: true }
 
 The provider is one they hold an account with, and the model one that
 provider's plan offers; Sloperator lists both from what is signed in. With no
-account named, the project uses whichever of that provider's accounts is
+account named, the project starts on whichever of that provider's accounts is
 active, so it follows a switch.
 
 ```quint
@@ -73,11 +80,48 @@ pure def setAgent(p: Project, provider: A::Provider, account: str, model: str): 
   { ...p, provider: provider, account: account, model: model }
 ```
 
+### The person chooses how accounts cycle when one runs out
+
+When the starting account runs out of usage or lapses, `cycleScope` chooses
+how far Sloperator cycles: `CycleAccount` stays on the selected account only;
+`CycleProvider` cycles through every ready account of the same provider;
+`CycleAll` (the default) cycles through the starting provider's ready accounts
+first and then ready accounts across the other providers (Claude, ChatGPT,
+Antigravity, and Grok when held), never passing one provider's model name to
+another provider.
+
+```quint
+pure def canSetCycleScope(p: Project, scope: CycleScope): bool =
+  p.followed and scope != p.cycleScope
+pure def setCycleScope(p: Project, scope: CycleScope): Project =
+  { ...p, cycleScope: scope }
+pure def mayCycleWithinProvider(scope: CycleScope): bool =
+  scope == CycleProvider or scope == CycleAll
+pure def mayCycleAcrossProviders(scope: CycleScope): bool =
+  scope == CycleAll
+```
+
 ### The person's own instructions for the project are added after the repository's
 
 ```quint
 pure def canSetPrompt(p: Project, prompt: str): bool = p.followed
 pure def setPrompt(p: Project, prompt: str): Project = { ...p, prompt: prompt }
+```
+
+### The person can customize pull-request close criteria and watch issues for bugs
+
+The close criteria prompt customizes when pull requests should be closed or
+recommended for closing alongside `CONTRIBUTING.md` and `AGENTS.md`. Turning
+on issue watching watches open non-PR issues and implements qualifying
+AI-resolvable bugs as pull requests according to the project's issue criteria.
+
+```quint
+pure def canSetClosePrompt(p: Project, prompt: str): bool = p.followed
+pure def setClosePrompt(p: Project, prompt: str): Project = { ...p, closePrompt: prompt }
+pure def canSetWatchIssues(p: Project, on: bool): bool = p.followed and on != p.watchIssues
+pure def setWatchIssues(p: Project, on: bool): Project = { ...p, watchIssues: on }
+pure def canSetIssuePrompt(p: Project, prompt: str): bool = p.followed
+pure def setIssuePrompt(p: Project, prompt: str): Project = { ...p, issuePrompt: prompt }
 ```
 
 ### The person chooses whether a merge waits for CI, and whether work runs in a container
@@ -196,10 +240,11 @@ pure def wrapUp(p: Project): Project = { ...p, phase: Watching }
 
 ### When it cannot work it is held, and says why
 
-No account signed in with the provider, every account out of usage, no
-GitHub account, no network, or a model the plan no longer offers. A held
-project resumes by itself when the cause clears: when an account comes back,
-the work it was doing is taken up again.
+No eligible account signed in for the project's cycling scope, every eligible
+account out of usage, no GitHub account, no network, or a model the plan no
+longer offers. A held project resumes by itself when the cause clears: when an
+account comes back, the work it was doing is taken up again. Watched branches
+continue polling GitHub CI status even while agent work is held.
 
 ```quint
 pure def canHoldFor(p: Project, hold: Hold): bool = (p.phase == Watching or p.phase == Working) and hold != NotHeld
@@ -238,4 +283,6 @@ pure def sometimesWatchingMultipleBranches(p: Project): bool = p.fixCi and p.bra
 pure def sometimesParallel(p: Project): bool = p.phase == Working and p.parallel == maxParallel
 pure def sometimesHeldForUsage(p: Project): bool = p.phase == Held and p.hold == OutOfUsage
 pure def sometimesLeaveReview(p: Project): bool = p.followed and p.handlingMode == LeaveReview
+pure def sometimesCycleProvider(p: Project): bool = p.followed and p.cycleScope == CycleProvider
+pure def sometimesWatchingIssues(p: Project): bool = p.followed and p.watchIssues
 ```

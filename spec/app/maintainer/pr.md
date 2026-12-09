@@ -23,10 +23,10 @@ CONTRIBUTING.md, workflows, agent settings) is marked guarded.
 ```quint
 import index as M from "./index"
 
-type Stage = Unseen | Found | Reviewing | Fixing | WaitingForAuthor | Approved | Merging | Merged | NeedsPerson | Closed
+type Stage = Unseen | Found | Reviewing | Fixing | WaitingForAuthor | Approved | Merging | Merged | MergedExternally | NeedsPerson | Closed
 type Ci = NoChecks | Pending | Passing | Failing
 type Verdict = Approve | AskForFix | Refuse
-type CloseReason = NotClosedByReview | Duplicate | Superseded | Useless | Adversarial | OffScope
+type CloseReason = NotClosedByReview | Duplicate | Superseded | Useless | Adversarial | OffScope | CustomRule
 type Why = NoReason | OutOfAttempts | Refused | Guarded | NeedsABox | MergeRefused | NoVerdict | CannotPush
 type Pr = { stage: Stage, ci: Ci, head: int, approvedHead: int, attempts: int, why: Why, outside: bool,
   guarded: bool, changesRequested: bool, mergedCi: Ci, mergedWithoutWaiting: bool,
@@ -40,9 +40,9 @@ pure val initial: Pr = { stage: Unseen, ci: NoChecks, head: 0, approvedHead: -1,
 pure val guardedPolicyValues = Set(M::GuardedNone, M::GuardedInsiders, M::GuardedAll)
 pure val policyValues = Set(M::GuardedNone, M::GuardedInsiders, M::GuardedAll)
 pure val handlingModeValues = Set(M::FixAndMerge, M::LeaveReview)
-pure val reasonValues = Set(NotClosedByReview, Duplicate, Superseded, Useless, Adversarial, OffScope)
+pure val reasonValues = Set(NotClosedByReview, Duplicate, Superseded, Useless, Adversarial, OffScope, CustomRule)
 
-pure def open(p: Pr): bool = p.stage != Unseen and p.stage != Merged and p.stage != Closed
+pure def open(p: Pr): bool = p.stage != Unseen and p.stage != Merged and p.stage != MergedExternally and p.stage != Closed
 pure def canSee(p: Pr, outside: bool, guarded: bool): bool = p.stage == Unseen
 pure def see(p: Pr, outside: bool, guarded: bool): Pr = { ...p, stage: Found, outside: outside, guarded: guarded }
 ```
@@ -125,18 +125,18 @@ pure def judge(p: Pr, verdict: Verdict, mayRun: bool, guardedPolicy: M::GuardedP
 ### Sloperator closes a pull request through review only when it is duplicate, superseded, useless, or adversarial
 
 A normal refusal hands the pull request to the person and leaves it open on
-GitHub. Sloperator closes a pull request itself during review only with one
-of four explicit reasons for any pull request — `Duplicate`, `Superseded`,
-`Useless`, or `Adversarial` — or `OffScope` for an outside contributor whose
-pull request does not conform to `CONTRIBUTING.md`, `AGENTS.md`, or the
-repository's goals. Approvals, fix requests, general refusals, and insider
-`OffScope` assessments never close a pull request.
+GitHub (or recommends closing under `LeaveReview`). Sloperator closes a pull
+request itself during review only with one of six explicit reasons for any pull
+request — `Duplicate`, `Superseded`, `Useless`, `Adversarial`, `OffScope`
+(does not conform to `CONTRIBUTING.md`, `AGENTS.md`, or the repository's
+goals), or `CustomRule` (matches the maintainer's custom close criteria).
+Approvals, fix requests, and general refusals never close a pull request.
 
 ```quint
 pure def isReviewCloseReason(reason: CloseReason): bool =
-  reason == Duplicate or reason == Superseded or reason == Useless or reason == Adversarial or reason == OffScope
+  reason == Duplicate or reason == Superseded or reason == Useless or reason == Adversarial or reason == OffScope or reason == CustomRule
 pure def isAllowedCloseReason(outside: bool, reason: CloseReason): bool =
-  isReviewCloseReason(reason) and (reason == OffScope implies outside)
+  (outside or not(outside)) and isReviewCloseReason(reason)
 pure def canCloseByReview(p: Pr, reason: CloseReason): bool =
   p.stage == Reviewing and isAllowedCloseReason(p.outside, reason)
 pure def closeByReview(p: Pr, reason: CloseReason): Pr =
@@ -151,10 +151,14 @@ pure def sometimesClosedByReview(p: Pr): bool =
   p.stage == Closed and isReviewCloseReason(p.closedBy)
 pure def sometimesOutsideOffScopePrClosed(p: Pr): bool =
   p.stage == Closed and p.outside and p.closedBy == OffScope
+pure def sometimesClosedByCustomRule(p: Pr): bool =
+  p.stage == Closed and p.closedBy == CustomRule
 pure val eval_witness_sometimesClosedByReview =
   (("see", false, false), "beginReview", ("closeByReview", Duplicate))
 pure val eval_witness_sometimesOutsideOffScopePrClosed =
   (("see", true, false), "beginReview", ("closeByReview", OffScope))
+pure val eval_witness_sometimesClosedByCustomRule =
+  (("see", false, false), "beginReview", ("closeByReview", CustomRule))
 ```
 
 ### A fix runs the code, so an outsider's code is fixed only in a container or with the person's leave
@@ -446,6 +450,20 @@ pure def canRetry(p: Pr): bool = p.stage == NeedsPerson or p.stage == WaitingFor
 pure def retry(p: Pr): Pr = { ...p, stage: Found, why: NoReason, attempts: 0 }
 pure def canClose(p: Pr): bool = open(p)
 pure def close(p: Pr): Pr = { ...p, stage: Closed, why: NoReason, closedBy: NotClosedByReview }
+```
+
+### A pull request merged directly on GitHub is recorded as merged externally
+
+When someone else merges an open pull request directly on GitHub, Sloperator
+records it as `MergedExternally` rather than `Closed`, keeping merged pull
+requests distinct from closed ones without relaxing Sloperator's own merge
+invariants.
+
+```quint
+pure def canMergeExternally(p: Pr): bool = open(p)
+pure def mergeExternally(p: Pr): Pr = { ...p, stage: MergedExternally, why: NoReason, closedBy: NotClosedByReview }
+pure def sometimesMergedExternally(p: Pr): bool = p.stage == MergedExternally
+pure val eval_witness_sometimesMergedExternally = (("see", false, false), "mergeExternally")
 ```
 
 ### A pull request reopened on GitHub is seen again and reviewed from the start

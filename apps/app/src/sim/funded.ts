@@ -114,15 +114,29 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
       const now = since(repos, at);
       const path = rest.join("/");
       if (path === "issues" && ask.method === "GET") {
+        const wantedState = url.searchParams.get("state") ?? "open";
+        const matchingIssues = repo.issues.filter((issue) => wantedState === "all" || (issue.state ?? "open") === wantedState);
         return answered(paged([
-          ...repo.issues.map((issue) => ({
-            number: issue.number, title: issue.title, body: issue.body, html_url: `https://github.com/${repo.id}/issues/${issue.number}`, user: { login: issue.author },
-            labels: issue.labels.map((label) => ({ name: label })), assignees: (funded.assigned.get(refOf(repo.id, issue.number)) ?? []).map((assignee) => ({ login: assignee })),
-          })),
-          ...openPulls(repo, now).map((pull) => {
+          ...matchingIssues.map((issue) => {
+            const assignees = [...new Set([...(funded.assigned.get(refOf(repo.id, issue.number)) ?? []), ...(issue.assignees ?? [])])];
+            return {
+              number: issue.number,
+              title: issue.title,
+              body: issue.body,
+              state: issue.state ?? "open",
+              html_url: `https://github.com/${repo.id}/issues/${issue.number}`,
+              user: { login: issue.author, type: "User" },
+              author_association: issue.association ?? "CONTRIBUTOR",
+              comments: (issue.comments ?? []).length,
+              updated_at: issue.updatedAt ?? "2026-01-01T00:00:00Z",
+              labels: issue.labels.map((label) => ({ name: label })),
+              assignees: assignees.map((assignee) => ({ login: assignee, type: "User" })),
+            };
+          }),
+          ...(wantedState === "closed" ? [] : openPulls(repo, now).map((pull) => {
             const page = `https://github.com/${repo.id}/pull/${pull.number}`;
             return { number: pull.number, title: pull.title, body: bodyOf(funded, repo, pull), html_url: page, user: { login: pull.author }, labels: funded.fees.has(refOf(repo.id, pull.number)) ? [{ name: "slopbot:fee-needed" }] : [], assignees: [], draft: pull.draft || funded.drafts.has(refOf(repo.id, pull.number)), pull_request: { html_url: page } };
-          }),
+          })),
         ], url));
       }
       const head = url.searchParams.get("head");

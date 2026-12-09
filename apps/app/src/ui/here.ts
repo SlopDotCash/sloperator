@@ -2,6 +2,8 @@ import { Cause, type Effect, Exit, type Fiber, type ManagedRuntime, Option } fro
 import { createContext, use, useRef, useState, useSyncExternalStore } from "react";
 import { type Hold as ContributorHold, type Queue, shown as shownQueue } from "../../gen/app__contributor.ts";
 import { type Hold as MaintainerHold, type Project, shown as shownProject } from "../../gen/app__maintainer.ts";
+import type { Issue as MaintainerIssue, SkipReason as IssueSkipReason, Why as IssueWhy } from "../../gen/app__maintainer__issue.ts";
+import type { CloseReason as PullCloseReason, Stage as PullStage } from "../../gen/app__maintainer__pr.ts";
 import * as Accounts from "../accounts.vibe";
 import { type Cli, type InstallResult, type Installed, type World as WorldService, checkCli, clis, installCli, installed } from "../engine.vibe";
 import * as GitHub from "../github.vibe";
@@ -142,14 +144,68 @@ export const providerNames: Record<Provider, string> = {
   Antigravity: "Antigravity",
 };
 
-export const badgeTone: Record<Tone, string> = {
-  Ok: "border-ok/35 bg-ok/10 text-ok",
-  Warn: "border-warn/35 bg-warn/10 text-warn",
-  Bad: "border-destructive/35 bg-destructive/10 text-destructive",
-  Live: "border-info/35 bg-info/10 text-info",
-  Info: "border-info/35 bg-info/10 text-info",
-  Idle: "border-border-strong bg-surface-raised text-muted-foreground",
+export const pullStageMeta: Record<PullStage, { readonly tone: Tone; readonly label: string }> = {
+  Unseen: { tone: "Idle", label: "Not seen" },
+  Found: { tone: "Idle", label: "Found" },
+  Reviewing: { tone: "Live", label: "Reviewing" },
+  Fixing: { tone: "Live", label: "Fixing" },
+  WaitingForAuthor: { tone: "Info", label: "Waiting for author" },
+  Approved: { tone: "Ok", label: "Approved" },
+  Merging: { tone: "Live", label: "Merging" },
+  Merged: { tone: "Ok", label: "Merged by Sloperator" },
+  MergedExternally: { tone: "Ok", label: "Merged on GitHub" },
+  NeedsPerson: { tone: "Warn", label: "Needs you" },
+  Closed: { tone: "Idle", label: "Closed" },
 };
+
+export const pullCloseReasons: Record<PullCloseReason, string> = {
+  NotClosedByReview: "",
+  Duplicate: "Closed as duplicate",
+  Superseded: "Closed as superseded",
+  Useless: "Closed as useless",
+  Adversarial: "Closed as adversarial",
+  OffScope: "Closed as off-scope",
+  CustomRule: "Closed by custom rule",
+};
+
+const issueSkipReasons: Record<IssueSkipReason, string> = {
+  NotSkipped: "",
+  NotABug: "Not a bug",
+  AlreadyHandled: "Already handled",
+  OutOfScope: "Out of scope",
+};
+
+const issueWhys: Record<IssueWhy, string> = {
+  NoReason: "",
+  NeedsHuman: "Needs human intervention",
+  OutOfAttempts: "Out of fix attempts",
+  NoVerdict: "No triage verdict",
+  CannotPush: "Fix branch could not be pushed",
+  ToolOwnedOnly: "Only touches tool-owned files",
+};
+
+export function issueShown(state: MaintainerIssue): { readonly tone: Tone; readonly label: string; readonly tip: string } {
+  switch (state.stage) {
+    case "Unseen": return { tone: "Idle", label: "Not seen", tip: "Not seen yet" };
+    case "Found": return { tone: "Idle", label: "Queued", tip: "Queued for bug triage" };
+    case "Triaging": return { tone: "Live", label: "Triaging", tip: "Triaging issue for bug criteria" };
+    case "Fixing": return { tone: "Live", label: "Fixing", tip: "Implementing bug fix" };
+    case "Proposed": return { tone: "Ok", label: "PR opened", tip: state.pullNumber > 0 ? `Fix opened in PR #${state.pullNumber}` : "Fix PR opened" };
+    case "Skipped": {
+      const reason = issueSkipReasons[state.skipReason];
+      return { tone: "Idle", label: "Skipped", tip: reason !== "" ? `Skipped · ${reason}` : "Skipped" };
+    }
+    case "NeedsPerson": {
+      const reason = issueWhys[state.why];
+      return { tone: "Warn", label: "Needs you", tip: reason !== "" ? `Needs you · ${reason}` : "Needs you" };
+    }
+    case "Closed": return { tone: "Idle", label: "Closed", tip: "Closed on GitHub" };
+    default: {
+      const _exhaustive: never = state.stage;
+      return _exhaustive;
+    }
+  }
+}
 
 const clockFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const dayFormat = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });

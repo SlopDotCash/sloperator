@@ -491,7 +491,7 @@ describe("project CLI", () => {
         const page = await browser.newPage();
         await page.goto(url);
         await page.getByRole("button", { name: /try interactive demo/i }).first().click();
-        const ghPath = () => page.getByText(/gh version .*\/bin\/gh/).textContent();
+        const ghPath = () => page.getByText(/^gh version .*\/bin\/gh$/).textContent();
         await expect.poll(ghPath, { timeout: 10_000 }).toContain("/usr/local/bin/gh");
         await page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name: "Contributor" }).click();
         await page.getByLabel("Model").fill("claude-opus-4-6");

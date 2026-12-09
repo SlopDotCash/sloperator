@@ -1,6 +1,6 @@
 // spec/app/accounts/index.md, "Story: See what is left on each account"; spec/app/accounts/index.md, "Story: Stay signed in"; spec/app/accounts/roster.md, "Story: Switch the active account"; spec/app/accounts/roster.md, "Story: Keep working when an account runs out"; spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "Story: Switch the active GitHub account"; spec/app/boat/index.md, "Story: Connect boat.dev"; spec/app/boat/index.md, "Story: Give each job a machine that fits it"; spec/app/boat/box.md, "Story: Run a job off my Mac"
 import { Alert, Button, Checkbox, Dialog, DialogContent, DialogTitle, Input, Label, Spinner, cn } from "@repo/ui";
-import { Box, ChevronDown, ChevronRight, GitBranch, KeyRound, Terminal } from "lucide-react";
+import { Box, ChevronDown, ChevronRight, GitBranch, KeyRound, Laptop, Terminal } from "lucide-react";
 import { useState } from "react";
 import { useMachine as useAccount } from "../../gen/app__accounts.react.ts";
 import { type Account, full, hasSession, room } from "../../gen/app__accounts.ts";
@@ -16,8 +16,8 @@ import * as Boat from "../boat.vibe";
 import { type Cli, type InstallResult, githubClis, opened } from "../engine.vibe";
 import * as GitHub from "../github.vibe";
 import type { AccountEntry, BoxEntry, Provider } from "../world.ts";
-import { Dot, Failed, Meter, Out, Row, Screen, type Tone } from "./bits.tsx";
-import { type Acting, type CliTools, type LocalAccounts, type VendorSignIn, badgeTone, dayOf, dollars, lasting, longNamed, providerNames, resetting, useAct, useCliTools, useDirectory, useLocalAccounts, useLocalGitHub, useSloperator, useVendorSignIn } from "./here.ts";
+import { Dot, Failed, Meter, Out, Row, Screen, Tip, type Tone } from "./bits.tsx";
+import { type Acting, type CliTools, type LocalAccounts, type VendorSignIn, dayOf, dollars, lasting, longNamed, providerNames, resetting, useAct, useCliTools, useDirectory, useLocalAccounts, useLocalGitHub, useSloperator, useVendorSignIn } from "./here.ts";
 import { LogView } from "./LogView.tsx";
 
 const sizes: readonly Size[] = ["Small", "Standard", "Large", "XLarge"];
@@ -30,12 +30,6 @@ const boxPhases: Record<Phase, { tone: Tone; label: string }> = {
   Busy: { tone: "Live", label: "Busy" },
   Stopping: { tone: "Warn", label: "Stopping" },
 };
-
-function standing(state: Account, active: boolean): { tone: Tone; label: string } {
-  if (state.login === "Lapsed") return { tone: "Bad", label: "Sign-in lapsed" };
-  if (!room(state)) return { tone: "Warn", label: "Ran out" };
-  return active ? { tone: "Ok", label: "Active" } : { tone: "Idle", label: "Ready" };
-}
 
 function nextReset(state: Account, at: number): string {
   const resets: number[] = [];
@@ -50,9 +44,16 @@ function ActiveResetCountdown({ used, reset }: { used: number; reset: number }) 
   return <>{resetting(used, reset, at)}</>;
 }
 
-function ResetCountdown({ used, reset }: { used: number; reset: number }) {
-  if (used <= 0 || reset <= 0) return null;
-  return <ActiveResetCountdown used={used} reset={reset} />;
+function RanOutDot({ state }: { state: Account }) {
+  const at = useDirectory((directory) => directory.at);
+  const until = nextReset(state, at);
+  return <Dot tone="Warn" label="Ran out" tip={until !== "" ? `Ran out · ${until}` : "Ran out"} />;
+}
+
+function AccountStatusDot({ state, active }: { state: Account; active: boolean }) {
+  if (state.login === "Lapsed") return <Dot tone="Bad" label="Sign-in lapsed" />;
+  if (!room(state)) return <RanOutDot state={state} />;
+  return active ? <Dot tone="Ok" label="Active" /> : <Dot tone="Idle" label="Ready" />;
 }
 
 function CliStrip({
@@ -75,13 +76,13 @@ function CliStrip({
 
   if (entry.phase === "installing") {
     return (
-      <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-info/35 bg-info/10 px-3 py-2 text-xs">
+      <div role="status" className="flex items-center justify-between gap-2 rounded-md border border-info/35 bg-info/10 px-3 py-2 text-xs">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <Spinner size="sm" label={`Installing ${program}`} />
           <span className="shrink-0 font-mono font-semibold text-foreground">Installing {program}…</span>
           {entry.line !== "" && <span className="min-w-0 truncate font-mono text-muted-foreground">{entry.line}</span>}
         </div>
-        <Button variant="ghost" size="sm" onClick={() => tools.cancel(program)}>Cancel</Button>
+        <Button variant="ghost" size="sm" className="shrink-0" onClick={() => tools.cancel(program)}>Cancel</Button>
       </div>
     );
   }
@@ -99,11 +100,10 @@ function CliStrip({
   if (installed) {
     const detail = entry.cli.version !== "" ? `${entry.cli.version} · ${entry.cli.path}` : entry.cli.path;
     return (
-      <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface-well/60 px-3 py-1.5 text-xs">
-        <Dot tone="Ok" label={`${program} installed`} />
+      <div className="flex items-center gap-2 rounded-md border border-border bg-surface-well/60 px-3 py-1.5 text-xs">
+        <Dot tone="Ok" label={`${program} installed`} tip={entry.output !== "" ? `${program} installed · ${detail}` : `${program} ready · ${detail}`} />
         <span className="shrink-0 font-mono font-semibold text-foreground">{program}</span>
-        <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground select-all">{detail}</span>
-        {entry.output !== "" && <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 text-xs font-semibold", badgeTone.Ok)}>Installed</span>}
+        <span title={detail} className="min-w-0 flex-1 truncate font-mono text-muted-foreground select-all">{detail}</span>
       </div>
     );
   }
@@ -249,7 +249,7 @@ function GitHubSection({
           No GitHub account connected yet. Sign in with GitHub via app.slop.cash or import an account from <span className="font-mono">gh</span>.
         </p>
       ) : (
-        <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+        <ul className="divide-y divide-border rounded-lg border border-border bg-card">
           {accounts.map(({ handle, name, via }) => {
             const lapsed = state.lapsed.includes(handle);
             const isActive = handle === state.active;
@@ -257,13 +257,16 @@ function GitHubSection({
             const label = lapsed ? "Sign-in lapsed" : isActive ? "Active" : "Ready";
             const ghAvailable = localGh.handles.includes(handle);
             return (
-              <Row key={handle} className="px-4 py-3">
-                <Dot tone={tone} label={label} />
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate text-sm font-medium text-foreground">{handle}</span>
-                    <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
-                    <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 font-mono text-xs", badgeTone.Idle)}>{via === "Cli" ? "gh CLI" : "OAuth"}</span>
+              <Row key={handle} className="flex-wrap gap-y-2 px-4 py-3 first:rounded-t-lg last:rounded-b-lg">
+                <Dot tone={tone} label={label} tip={`${label} · ${via === "Cli" ? "gh CLI" : "OAuth"}`} />
+                <div className="flex min-w-44 basis-44 flex-1 flex-col gap-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className={cn("truncate text-sm text-foreground", isActive ? "font-semibold" : "font-medium")}>{handle}</span>
+                    <Tip text={via === "Cli" ? "Signed in via gh CLI" : "Signed in via OAuth"}>
+                      {via === "Cli"
+                        ? <Terminal size={13} aria-label="gh CLI" className="shrink-0 text-muted-foreground" />
+                        : <KeyRound size={13} aria-label="OAuth" className="shrink-0 text-muted-foreground" />}
+                    </Tip>
                   </div>
                   {name !== "" && name !== handle && <span className="truncate text-xs text-muted-foreground">{name}</span>}
                 </div>
@@ -342,25 +345,32 @@ function AccountRow({ entry, provider, acting, signingIn, onAgain, onRemove }: P
   const { state } = useAccount(world.account(entry.id));
   const roster = useRoster(world.roster(provider));
   if (!state || !roster.state) return null;
-  const { tone, label } = standing(state, roster.state.active === entry.id);
+  const isActive = roster.state.active === entry.id;
   const meta = [entry.plan, entry.ends > 0 ? `ends ${dayOf(entry.ends)}` : ""].filter((part) => part !== "").join(" · ");
   const showSession = hasSession(provider) && (state.session >= 0 || (state.long < 0 && provider !== "ChatGPT"));
+  const sessionReset = state.session > 0 && state.sessionReset > 0 ? <ActiveResetCountdown used={state.session} reset={state.sessionReset} /> : undefined;
+  const longReset = state.long > 0 && state.longReset > 0 ? <ActiveResetCountdown used={state.long} reset={state.longReset} /> : undefined;
   return (
-    <Row className="items-start px-4 py-3.5 transition-colors duration-fast ease-standard hover:bg-surface-raised/40">
-      <span className="flex h-5 items-center"><Dot tone={tone} label={label} /></span>
-      <div className="flex w-44 shrink-0 flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="truncate text-sm font-medium text-foreground">{entry.label}</span>
-          <span className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
-          {entry.local && <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 font-mono text-xs", badgeTone.Idle)}>Local</span>}
+    <Row className="flex-wrap items-center gap-x-4 gap-y-2.5 px-4 py-3.5 transition-colors duration-fast ease-standard last:rounded-b-lg hover:bg-surface-raised/40">
+      <div className="flex min-w-44 basis-48 items-center gap-3 sm:w-52 sm:shrink-0">
+        <AccountStatusDot state={state} active={isActive} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex items-center gap-1.5">
+            <span className={cn("truncate text-sm text-foreground", isActive ? "font-semibold" : "font-medium")}>{entry.label}</span>
+            {entry.local && (
+              <Tip text="Local CLI account on this Mac">
+                <Laptop size={13} aria-label="Local CLI account" className="shrink-0 text-muted-foreground" />
+              </Tip>
+            )}
+          </div>
+          {meta !== "" && <span className="truncate font-mono text-xs text-muted-foreground tabular-nums">{meta}</span>}
         </div>
-        {meta !== "" && <span className="truncate font-mono text-xs text-muted-foreground tabular-nums">{meta}</span>}
       </div>
-      <div className="flex min-w-0 flex-1 flex-col gap-1.5 pt-0.5 font-mono tabular-nums">
-        {showSession && <Meter label="5-hour" used={state.session}><ResetCountdown used={state.session} reset={state.sessionReset} /></Meter>}
-        <Meter label={longNamed(state.long < 0 ? Accounts.vendors[provider].longDays : state.longDays)} used={state.long}><ResetCountdown used={state.long} reset={state.longReset} /></Meter>
+      <div className="flex min-w-60 basis-60 flex-1 flex-col gap-1.5 font-mono tabular-nums">
+        {showSession && <Meter label="5-hour" used={state.session}>{sessionReset}</Meter>}
+        <Meter label={longNamed(state.long < 0 ? Accounts.vendors[provider].longDays : state.longDays)} used={state.long}>{longReset}</Meter>
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {state.login === "Lapsed" && <Button size="sm" disabled={acting.busy || signingIn} onClick={() => onAgain(entry)}>Sign in again</Button>}
         {roster.can({ type: "choose", id: entry.id, spent: !room(state) }) && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Accounts.choose(entry.id))}>Make active</Button>}
         <Button variant="ghost" size="sm" disabled={acting.busy} aria-label={`Remove ${entry.label}`} onClick={() => onRemove(entry)}>Remove</Button>
@@ -544,7 +554,7 @@ function ProviderCard({
             : `No ${providerNames[provider]} accounts added yet.`}
         </p>
       ) : (
-        <ul className="-mx-4 -mb-4 divide-y divide-border overflow-hidden rounded-b-lg border-t border-border">
+        <ul className="-mx-4 -mb-4 divide-y divide-border rounded-b-lg border-t border-border">
           {entries.map((entry) => <AccountRow key={entry.id} entry={entry} {...shared} />)}
         </ul>
       )}
@@ -558,38 +568,41 @@ function BoxRow({ entry, acting }: { entry: BoxEntry; acting: Acting }) {
   if (!state) return null;
   const { tone, label } = boxPhases[state.phase];
   return (
-    <Row className="px-4 py-3">
-      <Dot tone={tone} label={label} />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div className="flex items-center gap-2">
+    <Row className="flex-wrap gap-y-2 px-4 py-3 first:rounded-t-lg last:rounded-b-lg">
+      <div className="flex min-w-44 basis-44 flex-1 items-center gap-3">
+        <Dot tone={tone} label={label} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-sm font-medium text-foreground">{entry.id}</span>
-          <span className={cn("inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 text-xs font-bold", badgeTone[tone])}>{label}</span>
+          <span className="truncate font-mono text-xs text-muted-foreground tabular-nums">
+            {[entry.name, `${state.size} ${memoryOf(state.size)} GB`, state.failedStart ? "last start failed" : ""].filter((part) => part !== "").join(" · ")}
+          </span>
         </div>
-        <span className="truncate font-mono text-xs text-muted-foreground tabular-nums">
-          {[entry.name, `${state.size} ${memoryOf(state.size)} GB`, state.failedStart ? "last start failed" : ""].filter((part) => part !== "").join(" · ")}
+      </div>
+      <div className="ml-auto flex shrink-0 items-center gap-4">
+        {state.phase === "Idle" && (
+          <Tip text={`Idle ${lasting(state.idleFor)} before auto-stop`} align="end">
+            <div className="flex flex-col items-end gap-1">
+              <span className="text-xs text-muted-foreground">Idle</span>
+              <div role="meter" aria-label="Idle time before it stops" aria-valuemin={0} aria-valuemax={idleLimit} aria-valuenow={Math.min(idleLimit, state.idleFor)} aria-valuetext={`idle ${lasting(state.idleFor)}`} className="h-1.5 w-20 shrink-0 overflow-hidden rounded-full bg-surface-raised">
+                <div className="h-full rounded-full bg-warn" style={{ width: `${Math.min(100, (state.idleFor / idleLimit) * 100)}%` }} />
+              </div>
+            </div>
+          </Tip>
+        )}
+        <div className="flex w-16 shrink-0 flex-col items-end">
+          <span className="text-xs text-muted-foreground">Up time</span>
+          <span aria-label="Up time" className="font-mono text-xs text-foreground tabular-nums">{lasting(state.upFor)}</span>
+        </div>
+        <div className="flex w-16 shrink-0 flex-col items-end">
+          <span className="text-xs text-muted-foreground">Est. cost</span>
+          <span aria-label="Cost so far" className="font-mono text-sm font-bold text-foreground tabular-nums">{dollars(costCents(state))}</span>
+        </div>
+        <span className="flex w-16 shrink-0 justify-end">
+          {can({ type: "stop" }) && (
+            <Button variant="outline" size="sm" disabled={acting.busy} aria-label={`Stop the box of ${entry.id}`} onClick={() => void acting.act(Boat.stopBox(entry.id))}>Stop</Button>
+          )}
         </span>
       </div>
-      {state.phase === "Idle" && (
-        <div className="flex flex-col items-end gap-1">
-          <span className="text-xs text-muted-foreground">Idle</span>
-          <div role="meter" aria-label="Idle time before it stops" aria-valuemin={0} aria-valuemax={idleLimit} aria-valuenow={Math.min(idleLimit, state.idleFor)} aria-valuetext={`idle ${lasting(state.idleFor)}`} title={`Idle ${lasting(state.idleFor)}`} className="h-1.5 w-20 shrink-0 overflow-hidden rounded-full bg-surface-raised">
-            <div className="h-full rounded-full bg-warn" style={{ width: `${Math.min(100, (state.idleFor / idleLimit) * 100)}%` }} />
-          </div>
-        </div>
-      )}
-      <div className="flex w-16 shrink-0 flex-col items-end">
-        <span className="text-xs text-muted-foreground">Up time</span>
-        <span aria-label="Up time" className="font-mono text-xs text-foreground tabular-nums">{lasting(state.upFor)}</span>
-      </div>
-      <div className="flex w-16 shrink-0 flex-col items-end">
-        <span className="text-xs text-muted-foreground">Est. cost</span>
-        <span aria-label="Cost so far" className="font-mono text-sm font-bold text-foreground tabular-nums">{dollars(costCents(state))}</span>
-      </div>
-      <span className="flex w-16 shrink-0 justify-end">
-        {can({ type: "stop" }) && (
-          <Button variant="outline" size="sm" disabled={acting.busy} aria-label={`Stop the box of ${entry.id}`} onClick={() => void acting.act(Boat.stopBox(entry.id))}>Stop</Button>
-        )}
-      </span>
     </Row>
   );
 }
@@ -624,9 +637,10 @@ function BoatSection({ tools }: { tools: CliTools }) {
           <Box size={16} aria-hidden="true" className="text-primary" />
           <h2 className="font-display text-base font-bold tracking-tight text-foreground">boat.dev</h2>
           {signedIn && (
-            <span className={cn("inline-flex items-center rounded-sm border px-2 py-0.5 text-xs font-bold", badgeTone.Ok)}>
-              {boat.who || "Connected"}
-            </span>
+            <>
+              <Dot tone="Ok" label={boat.who ? `Connected as ${boat.who}` : "Connected"} />
+              {boat.who !== "" && <span className="font-mono text-xs text-muted-foreground">{boat.who}</span>}
+            </>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -691,7 +705,7 @@ function BoatSection({ tools }: { tools: CliTools }) {
               No boxes running. Projects configured to run in a container start a box on demand.
             </p>
           ) : (
-            <ul aria-label="Boxes" className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+            <ul aria-label="Boxes" className="divide-y divide-border rounded-lg border border-border bg-card">
               {boxes.map((entry) => <BoxRow key={entry.id} entry={entry} acting={acting} />)}
             </ul>
           )}
@@ -718,7 +732,7 @@ function AccountsActivityLog() {
           <Terminal size={14} aria-hidden="true" />
           <span>Activity log</span>
         </span>
-        <span className="rounded-sm bg-surface-raised px-1.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">{logCount}</span>
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">{logCount}</span>
       </button>
       {open && (
         <div className="border-t border-border p-3">

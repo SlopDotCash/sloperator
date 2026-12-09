@@ -4,7 +4,7 @@ import { useMachine } from "../../gen/app__slop.react.ts";
 import { mayWrite } from "../../gen/app__slop.ts";
 import * as Slop from "../slop.vibe";
 import * as Traces from "../traces.vibe";
-import { Dot, Failed, Out } from "./bits.tsx";
+import { Dot, Failed, Out, Tip } from "./bits.tsx";
 import { useAct, useDirectory, useSloperator } from "./here.ts";
 
 const countdown = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
@@ -24,26 +24,20 @@ export function SlopSignIn({ waitingCount = 0 }: { waitingCount?: number }) {
     <div className="flex flex-wrap items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2 text-sm">
       <Dot tone={granted ? "Ok" : asking ? "Live" : "Warn"} label={granted ? "slop.cash approved" : asking ? "Waiting for your approval on slop.cash" : waitingLabel} />
       {granted && (
-        <span
-          aria-label="Time left on slop.cash"
-          className="rounded-md border border-border-strong bg-surface-well px-2 py-0.5 font-mono text-xs font-medium text-foreground tabular-nums"
-        >
-          {countdown(state.until - at)}
-        </span>
+        <Tip text="Time left on slop.cash approval">
+          <span aria-label="Time left on slop.cash" className="font-mono text-xs font-medium text-foreground tabular-nums">
+            {countdown(state.until - at)}
+          </span>
+        </Tip>
       )}
       {asking && <Spinner size="sm" label="Waiting for approval on slop.cash" />}
       {asking && page !== "" && (
-        <Out
-          className="rounded-md border border-border-strong bg-surface-well px-2.5 py-1 font-mono text-xs font-bold text-primary no-underline hover:border-primary hover:text-primary-hover"
-          href={page}
-        >
+        <Out className="font-mono text-xs font-bold text-primary" href={page}>
           Open slop.cash
         </Out>
       )}
       {asking && page === "" && (
-        <span className="rounded-md border border-border-strong bg-surface-well px-2 py-0.5 font-mono text-xs text-muted-foreground">
-          Waiting for approval on slop.cash
-        </span>
+        <span className="text-xs text-muted-foreground">Waiting for approval on slop.cash</span>
       )}
       {asking && <Button variant="ghost" size="sm" onClick={() => { cancel(); void act(Slop.giveUp()); }}>Cancel</Button>}
       {!granted && !asking && waitingCount > 0 && (

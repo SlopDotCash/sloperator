@@ -1,5 +1,6 @@
-// spec/app/accounts/roster.md, "Story: Keep working when an account runs out"; spec/app/maintainer/pr.md, "A fix runs the code, so an outsider's code is fixed only in a container or with the person's leave"
+// spec/app/accounts/roster.md, "Story: Keep working when an account runs out"; spec/app/maintainer/index.md, "The person chooses how accounts cycle when one runs out"; spec/app/maintainer/pr.md, "A fix runs the code, so an outsider's code is fixed only in a container or with the person's leave"
 import { room } from "../gen/app__accounts.effect.vibe"
+import { type CycleScope, mayCycleAcrossProviders, mayCycleWithinProvider } from "../gen/app__maintainer.effect.vibe"
 import * as Accounts from "./accounts.vibe"
 import { World, listed, note, parsed, seconds } from "./engine.vibe"
 import { Host, HostFailed } from "./host.vibe"
@@ -19,11 +20,13 @@ export interface Job {
   readonly prompt: string
   readonly cwd: string
   readonly provider?: Provider
+  readonly cycleScope?: CycleScope
   readonly readOnly?: boolean
   readonly confine?: Confinement
 }
 
 export interface Done {
+  readonly provider: Provider
   readonly account: string
   readonly model: string
   readonly text: string
@@ -32,6 +35,23 @@ export interface Done {
   readonly before: string
   readonly after: string
   readonly events: readonly unknown[]
+}
+
+export interface ChoicePlan {
+  readonly provider?: Provider
+  readonly account: string
+  readonly model: string
+  readonly cycleScope?: CycleScope
+  readonly confine?: boolean
+}
+
+export interface ResolvedChoice {
+  readonly entry: AccountEntry
+  readonly provider: Provider
+  readonly account: string
+  readonly model: string
+  readonly switched: boolean
+  readonly failover: boolean
 }
 
 type Turn = Omit<Done, "checkout" | "before" | "after">
@@ -301,34 +321,127 @@ effect function confinable(job: Job, provider: Provider) {
   if (!boxName.test(box.name) || !boxPath.test(box.there) || box.there.split("/").includes("..")) throw new CannotConfine({ provider, why: `the box ${box.name} at ${box.there} cannot be named safely` })
 }
 
-const searched = (job: Job): readonly Provider[] =>
-  job.provider ? [job.provider] : job.confine ? Accounts.providers.filter((provider) => confines[provider]) : Accounts.providers
+interface RankedAccount {
+  readonly entry: AccountEntry
+  readonly usable: boolean
+  readonly tight: number
+}
 
-effect function chosen(job: Job, tried: readonly string[] = []) {
+effect function settledAccount(entry: AccountEntry): { readonly usable: boolean; readonly tight: number }!!(World | Host) {
+  const state = Accounts.settled(entry) catch () => undefined
+  return state === undefined
+    ? { usable: false, tight: 101 }
+    : { usable: room(state), tight: Accounts.tightest(state) }
+}
+
+effect function rankedForProvider(entries: readonly AccountEntry[], provider: Provider, preferredId: string): RankedAccount[]!!(World | Host) {
+  const providerEntries = entries.filter((held) => held.provider === provider)
+  if (providerEntries.length === 0) return []
+  const measured: RankedAccount[] = []
+  for (const entry of providerEntries) {
+    const info = try settledAccount(entry)
+    measured.push({ entry, usable: info.usable, tight: info.tight })
+  }
+  const firstId = preferredId !== "" ? preferredId : (try Accounts.rosterOf(provider)).active
+  const preferred = measured.find((item) => item.entry.id === firstId)
+  const rest = measured
+    .filter((item) => item.entry.id !== firstId)
+    .sort((one, other) => one.tight - other.tight || one.entry.id.localeCompare(other.entry.id))
+  return preferred ? [preferred, ...rest] : rest
+}
+
+export effect function resolveChoice(plan: ChoicePlan, tried: readonly string[] = []): ResolvedChoice!(NoAccount | OutOfUsage | HostFailed)!(World | Host) {
   const entries = (try listed()).accounts
-  if (job.account !== "") {
-    const entry = entries.find((held) => held.id === job.account)
-    if (!entry) throw new NoAccount()
-    return entry
-  }
-  let waiting: AccountEntry | undefined = undefined
-  for (const provider of searched(job)) {
-    const roster = try Accounts.rosterOf(provider)
-    const entry = entries.find((held) => held.id === roster.active)
-    if (entry && !tried.includes(entry.id)) {
-      if (!roster.activeSpent) return entry
-      const settledRoom = Accounts.settled(entry) |> Effect.map(%, room) catch () => false
-      if (settledRoom) return entry
-      const nextActive = (try Accounts.rosterOf(provider)).active
-      if (nextActive !== "" && nextActive !== entry.id && !tried.includes(nextActive)) {
-        const heir = entries.find((held) => held.id === nextActive)
-        if (heir && (Accounts.settled(heir) |> Effect.map(%, room) catch () => false)) return heir
-      }
+  const namedEntry = plan.account !== "" ? entries.find((held) => held.id === plan.account) : undefined
+  const startProvider = plan.provider ?? namedEntry?.provider
+  const scope = plan.cycleScope
+
+  if (scope === undefined) {
+    if (plan.account !== "") {
+      if (!namedEntry) throw new NoAccount()
+      if (tried.includes(namedEntry.id) || !(try settledAccount(namedEntry)).usable) throw new OutOfUsage({ account: namedEntry.id })
+      return { entry: namedEntry, provider: namedEntry.provider, account: namedEntry.id, model: plan.model, switched: false, failover: false }
     }
-    waiting = waiting ?? entry
+    const providers = plan.provider ? [plan.provider] : plan.confine ? Accounts.cycleProviders.filter((provider) => confines[provider]) : Accounts.cycleProviders
+    let waiting: AccountEntry | undefined = undefined
+    for (const provider of providers) {
+      const roster = try Accounts.rosterOf(provider)
+      const entry = entries.find((held) => held.id === roster.active)
+      if (entry && !tried.includes(entry.id)) {
+        if ((try settledAccount(entry)).usable) {
+          const failover = waiting !== undefined && waiting.provider !== entry.provider
+          return { entry, provider: entry.provider, account: entry.id, model: failover ? "" : plan.model, switched: failover, failover }
+        }
+        const nextActive = (try Accounts.rosterOf(provider)).active
+        if (nextActive !== "" && nextActive !== entry.id && !tried.includes(nextActive)) {
+          const heir = entries.find((held) => held.id === nextActive)
+          if (heir && (try settledAccount(heir)).usable) {
+            const failover = waiting !== undefined && waiting.provider !== heir.provider
+            return { entry: heir, provider: heir.provider, account: heir.id, model: failover ? "" : plan.model, switched: true, failover }
+          }
+        }
+      }
+      waiting = waiting ?? entry
+    }
+    if (!waiting) throw new NoAccount()
+    throw new OutOfUsage({ account: waiting.id })
   }
-  if (!waiting) throw new NoAccount()
-  return waiting
+
+  if (!mayCycleWithinProvider(scope)) {
+    let target: AccountEntry | undefined
+    if (plan.account !== "") {
+      if (!namedEntry || (plan.provider !== undefined && namedEntry.provider !== plan.provider)) throw new NoAccount()
+      target = namedEntry
+    } else {
+      const provider = startProvider ?? Accounts.cycleProviders.find((cand) => (!plan.confine || confines[cand]) && entries.some((held) => held.provider === cand))
+      if (!provider) throw new NoAccount()
+      const roster = try Accounts.rosterOf(provider)
+      target = entries.find((held) => held.id === roster.active && held.provider === provider) ?? entries.find((held) => held.provider === provider)
+    }
+    if (!target) throw new NoAccount()
+    if (tried.includes(target.id) || !(try settledAccount(target)).usable) throw new OutOfUsage({ account: target.id })
+    return { entry: target, provider: target.provider, account: target.id, model: plan.model, switched: false, failover: false }
+  }
+
+  if (!mayCycleAcrossProviders(scope)) {
+    const provider = startProvider ?? Accounts.cycleProviders.find((cand) => (!plan.confine || confines[cand]) && entries.some((held) => held.provider === cand))
+    if (!provider) throw new NoAccount()
+    const preferredId = plan.account !== "" && namedEntry?.provider === provider ? plan.account : ""
+    const ranked = try rankedForProvider(entries, provider, preferredId)
+    const first = ranked[0]
+    if (!first) throw new NoAccount()
+    const picked = ranked.find((item) => item.usable && !tried.includes(item.entry.id))
+    if (!picked) throw new OutOfUsage({ account: first.entry.id })
+    const primaryId = preferredId !== "" ? preferredId : first.entry.id
+    return { entry: picked.entry, provider, account: picked.entry.id, model: plan.model, switched: picked.entry.id !== primaryId, failover: false }
+  }
+
+  const baseOrder: readonly Provider[] = startProvider ? [startProvider, ...Accounts.cycleProviders.filter((provider) => provider !== startProvider)] : Accounts.cycleProviders
+  const providers = plan.confine ? baseOrder.filter((provider) => confines[provider]) : baseOrder
+  let firstSeen: AccountEntry | undefined = undefined
+  for (const provider of providers) {
+    const preferredId = provider === startProvider && plan.account !== "" && namedEntry?.provider === provider ? plan.account : ""
+    const ranked = try rankedForProvider(entries, provider, preferredId)
+    const first = ranked[0]
+    if (!first) continue
+    firstSeen = firstSeen ?? first.entry
+    const picked = ranked.find((item) => item.usable && !tried.includes(item.entry.id))
+    if (!picked) continue
+    const modelProvider = startProvider ?? firstSeen.provider
+    const failover = provider !== modelProvider
+    const primaryId = preferredId !== "" ? preferredId : first.entry.id
+    return { entry: picked.entry, provider, account: picked.entry.id, model: failover ? "" : plan.model, switched: failover || picked.entry.id !== primaryId, failover }
+  }
+  if (!firstSeen) {
+    if (plan.confine && startProvider !== undefined && !confines[startProvider]) {
+      const preferredId = plan.account !== "" && namedEntry?.provider === startProvider ? plan.account : ""
+      const ranked = try rankedForProvider(entries, startProvider, preferredId)
+      const picked = ranked.find((item) => item.usable && !tried.includes(item.entry.id))
+      if (picked) return { entry: picked.entry, provider: startProvider, account: picked.entry.id, model: plan.model, switched: false, failover: false }
+    }
+    throw new NoAccount()
+  }
+  throw new OutOfUsage({ account: firstSeen.id })
 }
 
 const inner = <A, E extends { readonly _tag: string }, R>(program: A!E!R) =>
@@ -336,12 +449,19 @@ const inner = <A, E extends { readonly _tag: string }, R>(program: A!E!R) =>
 
 effect function attempt(job: Job, tried: readonly string[]): Turn!(NoAccount | OutOfUsage | AgentFailed | ModelUnavailable | CannotConfine | HostFailed)!(World | Host) {
   const world = try World
-  const entry = try chosen(job, tried)
+  const resolved = try resolveChoice({
+    provider: job.provider,
+    account: job.account,
+    model: job.model,
+    cycleScope: job.cycleScope,
+    confine: job.confine !== undefined,
+  }, tried)
+  const entry = resolved.entry
   try confinable(job, entry.provider)
   if (tried.includes(entry.id)) throw new OutOfUsage({ account: entry.id })
-  if (!room(try inner(Accounts.settled(entry)))) throw new OutOfUsage({ account: entry.id })
+  const effectiveJob: Job = resolved.model === job.model ? job : { ...job, model: resolved.model }
   const startedAt = try seconds()
-  const { args, input } = headless[entry.provider](job, entry)
+  const { args, input } = headless[entry.provider](effectiveJob, entry)
   const liveImportant: string[] = []
   let agyDeltaBuf = ""
   const appendLog = (rawText: string) => {
@@ -389,30 +509,32 @@ effect function attempt(job: Job, tried: readonly string[]): Turn!(NoAccount | O
     : rawLines
   const { outcome, reading, model } = scanned(lines, ran.code, ran.err)
   if (outcome._tag !== "SignedOut" && Object.keys(reading).length > 0) try inner(Accounts.took(entry.id, reading))
-  if (outcome._tag === "NoModel") throw new ModelUnavailable({ model: job.model || model, why: outcome.why })
+  if (outcome._tag === "NoModel") throw new ModelUnavailable({ model: effectiveJob.model || model, why: outcome.why })
   if (outcome._tag === "Broke") throw new AgentFailed({ why: outcome.why })
   if (outcome._tag === "Finished") {
-    const ranModel = job.model || model || (entry.provider === "ChatGPT" ? try rolledOutModel(entry, lines) : "")
-    return { account: entry.id, model: ranModel, text: outcome.text, transcript: ran.out, events: lines.map(parsed).filter((event) => event !== undefined) }
+    const ranModel = effectiveJob.model || model || (entry.provider === "ChatGPT" ? try rolledOutModel(entry, lines) : "")
+    return { provider: entry.provider, account: entry.id, model: ranModel, text: outcome.text, transcript: ran.out, events: lines.map(parsed).filter((event) => event !== undefined) }
   }
   const causeLabel = outcome._tag === "SignedOut" ? "needs signing in again" : "ran out"
   if (outcome._tag === "Exhausted") try inner(Accounts.ranOut(entry.id, outcome.window, outcome.resets))
   else try inner(Accounts.lapsed(entry.id))
-  if (job.account !== "") throw new OutOfUsage({ account: entry.id })
-  const nextTried = [...tried, entry.id]
-  const roster = try Accounts.rosterOf(entry.provider)
-  if (roster.active !== entry.id && !roster.activeSpent && !nextTried.includes(roster.active)) {
-    const heir = (try listed()).accounts.find((held) => held.id === roster.active)?.label ?? roster.active
-    try note(job.log, `${entry.label} ${causeLabel}. Running the turn again on ${heir}`, "Good")
-    return try attempt(job, nextTried)
+  if (job.cycleScope === "CycleAccount" || (job.cycleScope === undefined && job.account !== "")) {
+    throw new OutOfUsage({ account: entry.id })
   }
-  if (job.provider === undefined) {
-    const fallback = chosen(job, nextTried) catch () => undefined
-    if (fallback && !nextTried.includes(fallback.id) && room(try inner(Accounts.settled(fallback)))) {
-      try note(job.log, `${entry.label} ${causeLabel}. Running the turn again on ${fallback.label}`, "Good")
-      const nextJob = fallback.provider !== entry.provider ? { ...job, model: "" } : job
-      return try attempt(nextJob, nextTried)
-    }
+  const nextTried = [...tried, entry.id]
+  const nextChoice = resolveChoice({
+    provider: job.provider,
+    account: job.account,
+    model: job.model,
+    cycleScope: job.cycleScope,
+    confine: job.confine !== undefined,
+  }, nextTried) catch () => undefined
+  if (nextChoice && !nextTried.includes(nextChoice.entry.id)) {
+    const switchedTo = nextChoice.provider !== entry.provider
+      ? `${nextChoice.entry.label} (${nextChoice.provider})`
+      : nextChoice.entry.label
+    try note(job.log, `${entry.label} ${causeLabel}. Running the turn again on ${switchedTo}`, "Good")
+    return try attempt(job, nextTried)
   }
   throw new OutOfUsage({ account: entry.id })
 }

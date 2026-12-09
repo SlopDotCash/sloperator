@@ -1,4 +1,4 @@
-// spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose"
+// spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge"; spec/app/maintainer/issue.md, "Story: Watch issues and fix real bugs automatically"; spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose"
 import { defaultNeedGb } from "../gen/app__boat.effect.vibe"
 import type { Ci } from "../gen/app__maintainer__pr.effect.vibe"
 import { parsed, seconds } from "./engine.vibe"
@@ -29,12 +29,13 @@ schema CheckRun { name?: string; status: string; conclusion: string | null; html
 schema CheckRuns { check_runs: CheckRun[] }
 schema StatusItem { context?: string; state?: string; description?: string | null; target_url?: string | null }
 schema Combined { state: string; total_count: number; statuses?: StatusItem[] }
-schema RunFound { id: number; name?: string; workflow_id?: number; run_attempt?: number; created_at?: string; head_sha: string; status: string; conclusion: string | null; html_url: string }
+schema RunFound { id: number; name?: string; workflow_id?: number; event?: string; run_attempt?: number; created_at?: string; head_sha: string; status: string; conclusion: string | null; html_url: string }
 schema Runs { workflow_runs: RunFound[] }
 schema JobFound { id: number; name: string; conclusion: string | null }
 schema Jobs { jobs: JobFound[] }
 schema Label { name: string }
-schema IssueFound { number: number; title: string; html_url: string; body?: string | null; user: Login | null; labels: Label[]; pull_request?: Schema.Unknown }
+schema IssueFound { number: number; title: string; html_url: string; state?: string; body?: string | null; user: Login | null; author_association?: string; comments?: number; updated_at?: string; assignees?: Login[]; labels: Label[]; pull_request?: Schema.Unknown }
+schema IssueCommentFound { id?: number; user: Login | null; body?: string | null; created_at?: string }
 schema Forked { full_name: string }
 schema Opened { number: number; html_url: string; head: Head }
 schema Heavy { memoryGb?: number }
@@ -102,6 +103,19 @@ export interface Issue {
   readonly author: string
   readonly url: string
   readonly labels: readonly string[]
+  readonly comments: number
+  readonly updatedAt: number
+  readonly state: "open" | "closed"
+  readonly assignees: readonly string[]
+  readonly outside: boolean
+}
+
+export interface IssueComment {
+  readonly id: number
+  readonly author: string
+  readonly isBot: boolean
+  readonly body: string
+  readonly createdAt: string
 }
 
 export interface Proposal {
@@ -124,9 +138,15 @@ const broke = ["failure", "timed_out", "startup_failure"]
 const repoPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 const guardedFilenames = ["agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md", "contributing.md", ".mcp.json", ".cursorrules", "vibestack.json"]
 const guardedDirectories = [".github", ".claude", ".codex", ".cursor", ".gemini", ".grok", ".agents"]
-const instructionFiles = ["README.md", "CONTRIBUTING.md", "AGENTS.md"]
+const instructionGroups: readonly { readonly label: string; readonly paths: readonly string[]; readonly limit?: number }[] = [
+  { label: "AGENTS.md", paths: ["AGENTS.md", "agents.md"] },
+  { label: "CONTRIBUTING.md", paths: ["CONTRIBUTING.md", "contributing.md", ".github/CONTRIBUTING.md", ".github/contributing.md", "docs/CONTRIBUTING.md", "docs/contributing.md"] },
+  { label: "README.md", paths: ["README.md", "readme.md"], limit: 12_000 },
+]
 const excludedLockfiles = ["pnpm-lock.yaml", "package-lock.json", "yarn.lock", "Cargo.lock", "bun.lock", "bun.lockb"]
 const logTail = 200
+const maxFailedJobs = 4
+const maxFailedRuns = 4
 const perPage = 100
 const fileListPages = 30
 const listPages = 10
@@ -273,30 +293,83 @@ function isNewerRun(candidate: RunFound, current: RunFound): boolean {
 function latestWorkflowRuns(runs: readonly RunFound[]): readonly RunFound[] {
   const byWorkflow = new Map<string, RunFound>()
   for (const run of runs) {
-    const key = run.workflow_id !== undefined ? `wf:${run.workflow_id}` : run.name ? `name:${run.name}` : `id:${run.id}`
+    const eventKey = run.event ? `:${run.event}` : ""
+    const key = run.workflow_id !== undefined ? `wf:${run.workflow_id}${eventKey}` : run.name ? `name:${run.name}${eventKey}` : `id:${run.id}`
     const existing = byWorkflow.get(key)
     if (!existing || isNewerRun(run, existing)) byWorkflow.set(key, run)
   }
   return [...byWorkflow.values()]
 }
 
-effect function checksDetail(handle: string, repo: string, sha: string) {
+function isSkippableCheckRefusal(error: unknown): boolean {
+  return error instanceof GitHubRefused
+    && (error.status === 404 || error.status === 410 || (error.status === 403 && !isRateLimitRefusal(error.status, error.body) && !isOrgOAuthRestricted(error.status, error.body)))
+}
+
+effect function checksDetail(handle: string, repo: string, sha: string, branch: string = "") {
   try validRepo(repo)
+  const actionsQuery = branch !== ""
+    ? `/repos/${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}&branch=${encodeURIComponent(branch)}`
+    : `/repos/${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}`
+  let firstSkipped: GitHubRefused | undefined = undefined
+  let succeeded = 0
   const [checks, combined, workflows] = try Effect.all([
-    paged((page) => effect {
-      return (try shaped(CheckRuns, try github(handle, "GET", paging(`/repos/${repo}/commits/${sha}/check-runs?filter=latest`, page)), "checks")).check_runs
-    }, listPages),
-    shaped(Combined, try github(handle, "GET", `/repos/${repo}/commits/${sha}/status`), "statuses"),
-    paged((page) => effect {
-      return (try shaped(Runs, try github(handle, "GET", paging(`/repos/${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}`, page)), "runs")).workflow_runs
-    }, listPages),
+    effect {
+      let skipped = false
+      const result = paged((page) => effect {
+        return (try shaped(CheckRuns, try github(handle, "GET", paging(`/repos/${repo}/commits/${sha}/check-runs?filter=latest`, page)), "checks")).check_runs
+      }, listPages) catch effect (error) => {
+        if (!isSkippableCheckRefusal(error)) throw error
+        skipped = true
+        if (firstSkipped === undefined && error instanceof GitHubRefused) firstSkipped = error
+        return { items: [] as CheckRun[], complete: true }
+      }
+      if (!skipped) succeeded += 1
+      return result
+    },
+    effect {
+      let skipped = false
+      const result = shaped(Combined, try github(handle, "GET", `/repos/${repo}/commits/${sha}/status`), "statuses") catch effect (error) => {
+        if (!isSkippableCheckRefusal(error)) throw error
+        skipped = true
+        if (firstSkipped === undefined && error instanceof GitHubRefused) firstSkipped = error
+        return { state: "none", total_count: 0, statuses: [] as StatusItem[] }
+      }
+      if (!skipped) succeeded += 1
+      return result
+    },
+    effect {
+      let skipped = false
+      const result = paged((page) => effect {
+        return (try shaped(Runs, try github(handle, "GET", paging(actionsQuery, page)), "runs")).workflow_runs
+      }, listPages) catch effect (error) => {
+        if (!isSkippableCheckRefusal(error)) throw error
+        skipped = true
+        if (firstSkipped === undefined && error instanceof GitHubRefused) firstSkipped = error
+        return { items: [] as RunFound[], complete: true }
+      }
+      if (!skipped) succeeded += 1
+      return result
+    },
   ], { concurrency: 3 })
+  if (succeeded === 0 && firstSkipped !== undefined) throw firstSkipped
   const runs = checks.items
   const flowRuns = latestWorkflowRuns(workflows.items)
   const statuses = combined.total_count > 0 ? combined.state : "none"
-  const ci: Ci = runs.some((run) => broke.includes(run.conclusion ?? "")) || flowRuns.some((run) => broke.includes(run.conclusion ?? "")) || statuses === "failure" || statuses === "error" ? "Failing"
-    : !checks.complete || !workflows.complete || runs.some((run) => run.status !== "completed" || run.conclusion === "action_required") || statuses === "pending" || flowRuns.some((run) => run.status !== "completed" || run.conclusion === "action_required") ? "Pending"
-    : runs.length === 0 && statuses === "none" && flowRuns.length === 0 ? "NoChecks"
+  const hasActiveFlow = flowRuns.some((run) => run.status !== "completed" || run.conclusion === "action_required")
+  const hasActiveRun = !checks.complete || !workflows.complete
+    || runs.some((run) => run.status !== "completed" || run.conclusion === "action_required")
+    || statuses === "pending"
+    || hasActiveFlow
+  const flowFailed = flowRuns.some((run) => broke.includes(run.conclusion ?? ""))
+  const checkFailed = runs.some((run) => broke.includes(run.conclusion ?? ""))
+  const statusFailed = statuses === "failure" || statuses === "error"
+  const hasPassing = runs.some((run) => run.conclusion === "success")
+    || flowRuns.some((run) => run.conclusion === "success")
+    || statuses === "success"
+  const ci: Ci = (flowFailed || statusFailed || (checkFailed && !hasActiveFlow)) ? "Failing"
+    : hasActiveRun ? "Pending"
+    : !hasPassing ? "NoChecks"
     : "Passing"
   return { ci, runs, flowRuns, combined }
 }
@@ -403,6 +476,7 @@ export effect function approveActionRequiredRuns(handle: string, repo: string, s
 }
 
 export effect function comment(handle: string, repo: string, number: number, body: string) {
+  try validRepo(repo)
   try github(handle, "POST", `/repos/${repo}/issues/${number}/comments`, { body })
 }
 
@@ -481,8 +555,9 @@ export effect function branchRun(handle: string, repo: string, branch: string) {
     }
   if (notFound) return { ci: "NoChecks", sha: "", run: 0, url: "", notFound: true } satisfies BranchRun
   if (headShaValue === "") return { ci: "NoChecks", sha: "", run: 0, url: "", notFound: false } satisfies BranchRun
-  const detail = try checksDetail(handle, repo, headShaValue)
-  const brokenFlow = detail.flowRuns.find((run) => broke.includes(run.conclusion ?? ""))
+  const detail = try checksDetail(handle, repo, headShaValue, branch)
+  const brokenFlow = detail.flowRuns.find((run) => broke.includes(run.conclusion ?? "") && run.conclusion !== "startup_failure")
+    ?? detail.flowRuns.find((run) => broke.includes(run.conclusion ?? ""))
   const latestFlow = detail.flowRuns[0]
   if (detail.ci === "Failing") {
     if (brokenFlow) return { ci: "Failing", sha: headShaValue, run: brokenFlow.id, url: brokenFlow.html_url, notFound: false } satisfies BranchRun
@@ -490,7 +565,9 @@ export effect function branchRun(handle: string, repo: string, branch: string) {
     const brokenStatus = (detail.combined.statuses ?? []).find((item) => item.state === "failure" || item.state === "error")
     return { ci: "Failing", sha: headShaValue, run: 0, url: brokenCheck?.html_url ?? brokenStatus?.target_url ?? "", notFound: false } satisfies BranchRun
   }
-  return { ci: detail.ci, sha: headShaValue, run: latestFlow?.id ?? 0, url: latestFlow?.html_url ?? "", notFound: false } satisfies BranchRun
+  const latestCheckUrl = detail.runs.find((run) => (run.html_url ?? "") !== "")?.html_url ?? ""
+  const latestStatusUrl = (detail.combined.statuses ?? []).find((item) => (item.target_url ?? "") !== "")?.target_url ?? ""
+  return { ci: detail.ci, sha: headShaValue, run: latestFlow?.id ?? 0, url: latestFlow?.html_url ?? (latestCheckUrl || latestStatusUrl), notFound: false } satisfies BranchRun
 }
 
 export effect function failedChecksSummary(handle: string, repo: string, sha: string) {
@@ -523,14 +600,24 @@ export effect function failedChecksSummary(handle: string, repo: string, sha: st
   return joined.length > checkSummaryLimit ? `${joined.slice(0, checkSummaryLimit)}\n[check summary truncated]` : joined
 }
 
-export effect function failedRunForSha(handle: string, repo: string, sha: string) {
+export effect function failedRunForSha(handle: string, repo: string, sha: string, branch: string = "") {
   try validRepo(repo)
-  const runs = (try shaped(Runs, try github(handle, "GET", paging(`/repos/${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}`, 1)), "runs")).workflow_runs
-  const broken = latestWorkflowRuns(runs).find((run) => broke.includes(run.conclusion ?? ""))
-  if (broken && broken.id > 0) {
-    const actionsLog = try failedLog(handle, repo, broken.id)
-    if (actionsLog !== "") return actionsLog
+  const query = branch !== ""
+    ? `/repos/${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}&branch=${encodeURIComponent(branch)}`
+    : `/repos/${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}`
+  const runs = paged((page) => effect {
+    return (try shaped(Runs, try github(handle, "GET", paging(query, page)), "runs")).workflow_runs
+  }, 1) |> Effect.map(%, (found) => found.items) catch effect (error) => {
+    if (isSkippableCheckRefusal(error)) return [] as readonly RunFound[]
+    throw error
   }
+  const brokenRuns = latestWorkflowRuns(runs).filter((run) => broke.includes(run.conclusion ?? "") && run.id > 0).slice(0, maxFailedRuns)
+  const collected: string[] = []
+  for (const broken of brokenRuns) {
+    const actionsLog = failedLog(handle, repo, broken.id) catch () => ""
+    if (actionsLog !== "") collected.push(actionsLog)
+  }
+  if (collected.length > 0) return collected.join("\n\n")
   return try failedChecksSummary(handle, repo, sha)
 }
 
@@ -608,12 +695,17 @@ export effect function failedLog(handle: string, repo: string, run: number) {
     if (error instanceof GitHubRefused && (error.status === 404 || error.status === 410)) return [] as readonly JobFound[]
     throw error
   }
-  const job = jobs.find((found) => broke.includes(found.conclusion ?? ""))
-  if (!job) return ""
-  const log = try raw(handle, `/repos/${repo}/actions/jobs/${job.id}/logs`)
-  const ended = `Job "${job.name}" ended in ${job.conclusion ?? "failure"}.`
-  if (log === "") return `${ended} GitHub no longer keeps its log.`
-  return `${ended}\n${log.split("\n").slice(-logTail).join("\n")}`
+  const failedJobs = jobs.filter((found) => broke.includes(found.conclusion ?? "")).slice(0, maxFailedJobs)
+  if (failedJobs.length === 0) return ""
+  const perJobTail = Math.max(40, Math.floor(logTail / failedJobs.length))
+  const parts: string[] = []
+  for (const job of failedJobs) {
+    const log = try raw(handle, `/repos/${repo}/actions/jobs/${job.id}/logs`)
+    const ended = `Job "${job.name}" ended in ${job.conclusion ?? "failure"}.`
+    if (log === "") parts.push(`${ended} GitHub no longer keeps its log.`)
+    else parts.push(`${ended}\n${log.split("\n").slice(-perJobTail).join("\n")}`)
+  }
+  return parts.join("\n\n")
 }
 
 export effect function fileAt(handle: string, repo: string, branch: string, path: string) {
@@ -625,23 +717,24 @@ effect function localFileAt(handle: string, dir: string, branch: string, path: s
   return ran.code === 0 ? ran.out : ""
 }
 
+function cappedInstruction(text: string, limit?: number): string {
+  if (limit === undefined || text.length <= limit) return text
+  return `${text.slice(0, limit)}\n[truncated at ${limit} characters]`
+}
+
 export effect function instructions(handle: string, repo: string, branch: string, localDir: string = "") {
   const host = try Host
-  if (localDir !== "" && !host.simulated) {
-    const hasBranch = (try spawned(handle, localDir, ["rev-parse", "--verify", "-q", `origin/${branch}`], diffSeconds)).code === 0
-    if (hasBranch) {
-      const texts = try Effect.forEach(instructionFiles, (path) => effect { return localFileAt(handle, localDir, branch, path) catch () => "" }, { concurrency: 3 })
-      return instructionFiles.flatMap((path, index) => {
-        const text = texts[index] ?? ""
-        return text !== "" ? [`## ${path} (from ${branch})\n\n${text}`] : []
-      }).join("\n\n")
+  const useLocal = localDir !== "" && !host.simulated && (try spawned(handle, localDir, ["rev-parse", "--verify", "-q", `origin/${branch}`], diffSeconds)).code === 0
+  const sections = try Effect.forEach(instructionGroups, (group) => effect {
+    for (const path of group.paths) {
+      const text = useLocal
+        ? (localFileAt(handle, localDir, branch, path) catch () => "")
+        : try fileAt(handle, repo, branch, path)
+      if (text.trim() !== "") return `## ${path} (from ${branch})\n\n${cappedInstruction(text, group.limit)}`
     }
-  }
-  const texts = try Effect.forEach(instructionFiles, (path) => fileAt(handle, repo, branch, path), { concurrency: 3 })
-  return instructionFiles.flatMap((path, index) => {
-    const text = texts[index] ?? ""
-    return text !== "" ? [`## ${path} (from ${branch})\n\n${text}`] : []
-  }).join("\n\n")
+    return ""
+  }, { concurrency: 3 })
+  return sections.filter((section) => section !== "").join("\n\n")
 }
 
 export effect function needGb(handle: string, repo: string, branch: string, localDir: string = "") {
@@ -655,17 +748,51 @@ export effect function needGb(handle: string, repo: string, branch: string, loca
   return needs.length === 0 ? defaultNeedGb : Math.ceil(Math.max(...needs))
 }
 
+function issueOf(found: IssueFound): Issue {
+  const parsedUpdated = found.updated_at ? Date.parse(found.updated_at) : NaN
+  return {
+    number: found.number,
+    title: found.title,
+    body: found.body ?? "",
+    author: found.user?.login ?? "ghost",
+    url: found.html_url,
+    labels: found.labels.map((label) => label.name),
+    comments: found.comments ?? 0,
+    updatedAt: Number.isFinite(parsedUpdated) ? Math.floor(parsedUpdated / 1000) : 0,
+    state: found.state === "closed" ? "closed" : "open",
+    assignees: (found.assignees ?? []).map((user) => user.login),
+    outside: found.author_association !== undefined ? !insiders.includes(found.author_association) : false,
+  }
+}
+
 export effect function issues(handle: string, repo: string) {
+  try validRepo(repo)
   const found = (try paged((page) => effect {
-    return try shaped(Schema.Array(IssueFound), try github(handle, "GET", paging(`/repos/${repo}/issues?state=open`, page)), "issues")
+    return try shaped(Schema.Array(IssueFound), try github(handle, "GET", paging(`/repos/${repo}/issues?state=open&sort=created&direction=asc`, page)), "issues")
   }, listPages)).items
-  return found.filter((issue) => issue.pull_request === undefined).map((issue): Issue => ({
-    number: issue.number,
-    title: issue.title,
-    body: issue.body ?? "",
-    author: issue.user?.login ?? "ghost",
-    url: issue.html_url,
-    labels: issue.labels.map((label) => label.name),
+  return found.filter((foundIssue) => foundIssue.pull_request === undefined).map(issueOf)
+}
+
+export effect function issue(handle: string, repo: string, number: number) {
+  try validRepo(repo)
+  const found = try shaped(IssueFound, try github(handle, "GET", `/repos/${repo}/issues/${number}`), "issue")
+  return issueOf(found)
+}
+
+export effect function issueComments(handle: string, repo: string, number: number) {
+  try validRepo(repo)
+  const found = paged((page) => effect {
+    return try shaped(Schema.Array(IssueCommentFound), try github(handle, "GET", paging(`/repos/${repo}/issues/${number}/comments`, page)), "issue comments")
+  }, listPages) |> Effect.map(%, (result) => result.items) catch effect (error) => {
+    if (error instanceof GitHubRefused && (error.status === 404 || error.status === 410)) return [] as readonly IssueCommentFound[]
+    throw error
+  }
+  return found.map((item, index): IssueComment => ({
+    id: item.id ?? index + 1,
+    author: item.user?.login ?? "ghost",
+    isBot: item.user !== null && (item.user.type === "Bot" || item.user.login.endsWith("[bot]")),
+    body: item.body ?? "",
+    createdAt: item.created_at ?? "",
   }))
 }
 
@@ -835,10 +962,13 @@ export effect function fetchPullRefs(handle: string, purpose: string, repo: stri
   })
 }
 
-export effect function fetchBranchRef(handle: string, purpose: string, repo: string, branch: string, sha: string = "") {
+export effect function fetchBranchRef(handle: string, purpose: string, repo: string, branch: string, sha: string = "", defaultBranch: string = "") {
   return try repoLock(`${purpose}/${repo}`, effect {
     const base = try ensureBaseUnlocked(handle, purpose, repo)
     try gitFetch(handle, base, ["origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`])
+    if (defaultBranch !== "" && defaultBranch !== branch) {
+      try ignore(gitFetch(handle, base, ["origin", `+refs/heads/${defaultBranch}:refs/remotes/origin/${defaultBranch}`]))
+    }
     if (sha !== "") {
       const has = (try spawned(handle, base, ["cat-file", "-e", `${sha}^{commit}`], diffSeconds)).code === 0
       if (!has) try ignore(gitFetch(handle, base, ["origin", sha]))
@@ -872,7 +1002,7 @@ export effect function closeWorktree(handle: string, purpose: string, repo: stri
     try ignore(git(handle, base, ["worktree", "remove", "--force", dir], diffSeconds))
     try ignore(host.remove(dir))
     try ignore(git(handle, base, ["worktree", "prune"], diffSeconds))
-    if (!host.simulated && branchToDelete.startsWith("sloperator/fix-ci-")) {
+    if (!host.simulated && (branchToDelete.startsWith("sloperator/fix-ci-") || branchToDelete.startsWith("sloperator/fix-issue-"))) {
       try ignore(git(handle, base, ["branch", "-D", branchToDelete], diffSeconds))
     }
   })
@@ -885,7 +1015,7 @@ export effect function pruneWorktrees(handle: string, purpose: string, repo: str
     const base = try baseDir(purpose, repo)
     const entries = host.list(root) catch (): readonly string[] => []
     for (const name of entries) {
-      if (!name.startsWith("pr-") && !name.startsWith("ci-")) continue
+      if (!name.startsWith("pr-") && !name.startsWith("ci-") && !name.startsWith("issue-")) continue
       const dir = `${root}/${name}`
       try ignore(git(handle, base, ["worktree", "remove", "--force", dir], diffSeconds))
       try ignore(host.remove(dir))
@@ -899,8 +1029,8 @@ export effect function pruneWorktrees(handle: string, purpose: string, repo: str
     if (there) {
       try ignore(git(handle, base, ["worktree", "prune"], diffSeconds))
       if (!host.simulated) {
-        const branches = git(handle, base, ["branch", "--list", "sloperator/fix-ci-*", "--format=%(refname:short)"], diffSeconds) catch () => ""
-        for (const branch of branches.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("sloperator/fix-ci-"))) {
+        const branches = git(handle, base, ["branch", "--list", "sloperator/fix-ci-*", "sloperator/fix-issue-*", "--format=%(refname:short)"], diffSeconds) catch () => ""
+        for (const branch of branches.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("sloperator/fix-ci-") || line.startsWith("sloperator/fix-issue-"))) {
           try ignore(git(handle, base, ["branch", "-D", branch], diffSeconds))
         }
       }

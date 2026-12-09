@@ -83,12 +83,12 @@ pure def goGreen(w: Watch): Watch = { ...w, health: Green, attempts: 0 }
 
 ### A new commit on a watched branch starts fresh
 
-When a new commit lands on a watched branch that had a fix proposed or had
-been given up, Sloperator clears the old attempts and watches the new commit's
-CI from a clean state.
+When a new commit lands on a watched branch that was red, had a fix proposed,
+or had been given up, Sloperator clears the old attempts and watches the new
+commit's CI from a clean state.
 
 ```quint
-pure def canNewCommit(w: Watch): bool = w.health == Proposed or w.health == GaveUp
+pure def canNewCommit(w: Watch): bool = w.health == Red or w.health == Proposed or w.health == GaveUp
 pure def newCommit(w: Watch): Watch = { ...w, health: Green, attempts: 0 }
 pure def sometimesResetByNewCommit(w: Watch): bool = w.health == Green and w.attempts == 0 and w.watching
 pure val eval_witness_canNewCommit =

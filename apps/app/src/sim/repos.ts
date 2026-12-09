@@ -3,7 +3,7 @@ import type { MergeMethod } from "../repo.vibe";
 import { isOAuthToken, tokenLogin, type SimGitHub } from "./github.ts";
 import { answered, bearer, ran, sentJson, type Part } from "./part.ts";
 
-export type Fate = "pass" | "fail" | "startup_failure";
+export type Fate = "pass" | "fail" | "startup_failure" | "cancelled";
 export type Round = "approve" | "fix" | "refuse" | "close";
 export type May = "admin" | "push" | "pull";
 
@@ -11,6 +11,8 @@ export interface SimCommit {
   sha: string;
   at: number;
   fate: Fate;
+  event?: string;
+  staleCheckFailure?: boolean;
   parents?: string[];
   changedFiles?: string[];
 }
@@ -52,12 +54,30 @@ export interface SimPull {
   state: "open" | "merged" | "closed";
 }
 
+export type SimIssueOutcome = "fix_bug" | "not_a_bug" | "needs_human" | "out_of_scope" | "already_handled";
+
+export interface SimIssueComment {
+  readonly id?: number;
+  readonly author: string;
+  readonly body: string;
+  readonly createdAt?: string;
+  readonly type?: "User" | "Bot";
+}
+
 export interface SimIssue {
   number: number;
   title: string;
   body: string;
   author: string;
   labels: string[];
+  state?: "open" | "closed";
+  comments?: SimIssueComment[];
+  updatedAt?: string;
+  triageOutcome?: SimIssueOutcome;
+  fixable?: boolean;
+  fixFiles?: string[];
+  assignees?: string[];
+  association?: SimPull["association"];
 }
 
 export interface SimStatus {
@@ -167,8 +187,23 @@ export function simRepos(): SimRepos {
       "vibestack.json": JSON.stringify({ remote: { memoryGb: 6, commands: { test: { memoryGb: 7 } } } }),
     },
     issues: [
-      { number: 38, title: "Carry is lost past the 31st digit", body: "Adding 1 to thirty-one nines gives zero.", author: "charles-b", labels: ["bug"] },
-      { number: 40, title: "Print tables as CSV", body: "The printer only writes fixed-width text.", author: "mary-s", labels: ["enhancement"] },
+      { number: 38, title: "Carry is lost past the 31st digit", body: "Adding 1 to thirty-one nines gives zero.", author: "charles-b", labels: ["bug"], triageOutcome: "fix_bug", fixFiles: ["src/adder.ts", "test/adder.test.ts"] },
+      {
+        number: 39,
+        title: "Rotate HSM signing key on release machine",
+        body: "Release signing fails because the physical hardware token expired.",
+        author: "ada-at-work",
+        labels: ["bug"],
+        comments: [
+          {
+            id: 1,
+            author: "ada-lovelace",
+            body: "Sloperator triaged this issue: needs human intervention (requires physical HSM hardware key access).\n\n<!-- sloperator:issue:needs-human -->",
+            createdAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+      },
+      { number: 40, title: "Print tables as CSV", body: "The printer only writes fixed-width text.", author: "mary-s", labels: ["enhancement"], triageOutcome: "not_a_bug" },
     ],
   });
   engine.branches.main?.push({ sha: mint(state), at: 300, fate: "fail" });
@@ -180,6 +215,7 @@ export function simRepos(): SimRepos {
     simPull(state, { number: 44, title: "Rewrite the mill in COBOL", author: "mary-s", association: "FIRST_TIME_CONTRIBUTOR", headRepo: "mary-s/difference-engine", branch: "cobol", arrives: 90, rounds: ["refuse"], files: ["src/mill.cbl"] }, engine.id),
     simPull(state, { number: 45, title: "Tidy the punch-card reader", arrives: 180, rounds: Array.from({ length: 11 }, () => "fix" as const), files: ["src/reader.ts"] }, engine.id),
     simPull(state, { number: 46, title: "Round half to even in the printer", arrives: 420, files: ["src/printer.ts"], refusal: "At least 1 approving review is required by reviewers with write access." }, engine.id),
+    simPull(state, { number: 48, title: "Add promotional links to README", author: "spam-bot", association: "NONE", headRepo: "spam-bot/difference-engine", branch: "promo", arrives: 15, rounds: ["close"], closeReason: "useless", files: ["README.md"] }, engine.id),
   );
   const moving = simPull(state, { number: 47, title: "Name the columns", arrives: 600, files: ["src/columns.ts"] }, engine.id);
   moving.pushes.push({ sha: mint(state), at: 640, fate: "pass" });
@@ -225,7 +261,9 @@ const upTo = (commits: readonly SimCommit[], sha: string, now: number): string[]
   return reached.slice(0, at + 1).map((commit) => commit.sha);
 };
 
-const conclusionOf = (fate: Fate): string => (fate === "pass" ? "success" : fate === "startup_failure" ? "startup_failure" : "failure");
+const conclusionOf = (fate: Fate): string => (
+  fate === "pass" ? "success" : fate === "startup_failure" ? "startup_failure" : fate === "cancelled" ? "cancelled" : "failure"
+);
 
 interface RunEntry {
   readonly scope: string;
@@ -267,7 +305,7 @@ function runsOf(repo: SimRepo, scope: string, commit: SimCommit, now: number, he
   const run = (name: string, workflowId: number, primary: boolean, fate: Fate) => {
     const id = runIdFor(repo, scope, commit.sha, name, primary);
     return {
-      id, workflow_id: workflowId, name, head_sha: commit.sha, status: held || done ? "completed" : "in_progress",
+      id, workflow_id: workflowId, name, event: commit.event ?? (scope.startsWith("pr:") ? "pull_request" : "push"), head_sha: commit.sha, status: held || done ? "completed" : "in_progress",
       conclusion: held ? "action_required" : done ? conclusionOf(fate) : null, html_url: `https://github.com/${repo.id}/actions/runs/${id}`,
     };
   };
@@ -329,7 +367,9 @@ function open(state: SimRepos, repo: SimRepo, login: string, now: number, sent: 
   const head = latest(state.repos.get(headRepo)?.branches[branch ?? ""] ?? [], now);
   if (!head) return undefined;
   const pull = simPull(state, {
-    number: Math.max(50, ...repo.pulls.map((found) => found.number)) + 1, title: "title" in sent && typeof sent.title === "string" ? sent.title : "Untitled",
+    number: Math.max(50, ...repo.pulls.map((found) => found.number)) + 1,
+    title: "title" in sent && typeof sent.title === "string" ? sent.title : "Untitled",
+    body: "body" in sent && typeof sent.body === "string" ? sent.body : "",
     author: login, association: repo.may[login] && repo.may[login] !== "pull" ? "COLLABORATOR" : "CONTRIBUTOR", branch: branch ?? "", headRepo, base: sent.base,
     arrives: now, pushes: [{ ...head, at: now }], files: head.changedFiles && head.changedFiles.length > 0 ? [...head.changedFiles] : ["src/fix.ts"],
   }, repo.id);
@@ -360,6 +400,22 @@ function reviewStateOf(sent: unknown): SimReview["state"] {
   if (event === "APPROVE") return "APPROVED";
   if (event === "REQUEST_CHANGES") return "CHANGES_REQUESTED";
   return "COMMENTED";
+}
+
+function shownIssue(repo: SimRepo, issue: SimIssue): Record<string, unknown> {
+  return {
+    number: issue.number,
+    title: issue.title,
+    body: issue.body,
+    state: issue.state ?? "open",
+    html_url: `https://github.com/${repo.id}/issues/${issue.number}`,
+    user: { login: issue.author, type: "User" },
+    author_association: issue.association ?? "CONTRIBUTOR",
+    comments: (issue.comments ?? []).length,
+    updated_at: issue.updatedAt ?? "2026-01-01T00:00:00Z",
+    assignees: (issue.assignees ?? []).map((assignee) => ({ login: assignee, type: "User" })),
+    labels: issue.labels.map((label) => ({ name: label })),
+  };
 }
 
 export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
@@ -427,7 +483,32 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
       return answered({ full_name: copy.id }, 202);
     }
     if (path === "issues" && ask.method === "GET") {
-      return answered(paged(repo.issues.map((issue) => ({ number: issue.number, title: issue.title, body: issue.body, html_url: `https://github.com/${repo.id}/issues/${issue.number}`, user: { login: issue.author }, labels: issue.labels.map((label) => ({ name: label })) })), url));
+      const wantedState = url.searchParams.get("state") ?? "open";
+      const matching = repo.issues.filter((issue) => wantedState === "all" || (issue.state ?? "open") === wantedState);
+      return answered(paged(matching.map((issue) => shownIssue(repo, issue)), url));
+    }
+    if (rest[0] === "issues" && rest.length >= 2) {
+      const matchedIssue = repo.issues.find((found) => String(found.number) === rest[1]);
+      if (matchedIssue) {
+        if (rest.length === 2 && ask.method === "GET") return answered(shownIssue(repo, matchedIssue));
+        if (rest[2] === "comments" && ask.method === "GET") {
+          const items = (matchedIssue.comments ?? []).map((comment, index) => ({
+            id: comment.id ?? index + 1,
+            user: { login: comment.author, type: comment.type ?? "User" },
+            body: comment.body,
+            created_at: comment.createdAt ?? "2026-01-01T00:00:00Z",
+          }));
+          return answered(paged(items, url));
+        }
+        if (rest[2] === "comments" && ask.method === "POST") {
+          const sent = sentJson(ask);
+          const body = typeof sent === "object" && sent !== null && "body" in sent && typeof sent.body === "string" ? sent.body : "";
+          const id = (matchedIssue.comments?.length ?? 0) + 1;
+          matchedIssue.comments = [...(matchedIssue.comments ?? []), { id, author: login, body, createdAt: new Date(at).toISOString(), type: "User" }];
+          state.said.push({ repo: repo.id, number: matchedIssue.number, body });
+          return answered({ id }, 201);
+        }
+      }
     }
     if (rest[0] === "contents") {
       const filePath = rest.slice(1).join("/");
@@ -442,7 +523,8 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
       const done = now >= commit.at + repo.ciSeconds;
       const runs = [
         ...Array.from({ length: repo.checks }, (_, index) => ({ name: `lint ${index + 1}`, status: "completed", conclusion: "success" })),
-        { name: "test", status: done ? "completed" : "in_progress", conclusion: done ? (commit.fate === "pass" ? "success" : "failure") : null },
+        ...(!done && commit.staleCheckFailure ? [{ name: "previous-attempt", status: "completed", conclusion: "failure" }] : []),
+        { name: "test", status: done ? "completed" : "in_progress", conclusion: done ? conclusionOf(commit.fate) : null },
       ];
       return answered({ total_count: runs.length, check_runs: paged(runs, url) });
     }
@@ -519,6 +601,9 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
       return answered(paged(pull.reviews.map((review) => ({ user: { login: review.login, type: review.type ?? "User" }, state: review.state })), url));
     }
     if (rest[2] === "merge" && ask.method === "PUT") return writes ? merge(state, repo, pull, now, sentJson(ask)) : answered({ message: "Must have admin rights to Repository." }, 403);
+    if (rest[0] === "issues" && rest[2] === "comments" && ask.method === "GET") {
+      return answered(paged(state.said.filter((item) => item.repo === repo.id && item.number === pull.number).map((item, index) => ({ id: index + 1, user: { login, type: "User" }, body: item.body, created_at: "2026-01-01T00:00:00Z" })), url));
+    }
     if ((rest[2] === "comments" || rest[2] === "reviews") && ask.method === "POST") {
       const sent = sentJson(ask);
       state.said.push({ repo: repo.id, number: pull.number, body: typeof sent === "object" && sent !== null && "body" in sent && typeof sent.body === "string" ? sent.body : "" });
@@ -837,7 +922,30 @@ export function maintainerAgent(state: SimRepos): Reply {
     const review = /^Review pull request #(\d+) of (\S+)\.$/m.exec(prompt);
     const fix = /^Fix pull request #(\d+) of (\S+)\.$/m.exec(prompt);
     const ci = /^Fix the failing CI of branch (\S+) of (\S+)\.$/m.exec(prompt);
+    const triageIssue = /^Triage issue #(\d+) of (\S+)\.$/m.exec(prompt);
+    const fixIssue = /^Fix issue #(\d+) of (\S+)\.$/m.exec(prompt);
     const copy = state.copies.get(cwd);
+    if (triageIssue) {
+      const foundIssue = state.repos.get(triageIssue[2] ?? "")?.issues.find((entry) => String(entry.number) === triageIssue[1]);
+      if (!foundIssue) return undefined;
+      const verdict: SimIssueOutcome = foundIssue.triageOutcome ?? (foundIssue.labels.includes("bug") ? "fix_bug" : "not_a_bug");
+      const reasonMap: Record<SimIssueOutcome, string> = {
+        fix_bug: `Confirmed reproducible bug in #${foundIssue.number}; self-contained and fixable with a regression test.`,
+        not_a_bug: `#${foundIssue.number} is a feature or enhancement request rather than a bug.`,
+        needs_human: `#${foundIssue.number} requires human credentials or a product decision before code can be changed.`,
+        out_of_scope: `#${foundIssue.number} does not match the project's custom issue criteria.`,
+        already_handled: `#${foundIssue.number} was already handled in existing comments or an open pull request.`,
+      };
+      return `I inspected issue #${foundIssue.number} against the repository rules.\n\n${reasonMap[verdict]}\n\n${JSON.stringify({ verdict, reasons: [reasonMap[verdict]] })}`;
+    }
+    if (fixIssue) {
+      const foundIssue = state.repos.get(fixIssue[2] ?? "")?.issues.find((entry) => String(entry.number) === fixIssue[1]);
+      if (!foundIssue || !copy) return undefined;
+      if (foundIssue.fixable === false) return "I could not reproduce or fix this issue cleanly.";
+      copy.dirty = true;
+      copy.changedFiles = foundIssue.fixFiles && foundIssue.fixFiles.length > 0 ? [...foundIssue.fixFiles] : ["src/adder.ts"];
+      return `Fixed bug #${foundIssue.number} and added a regression test in ${copy.changedFiles[0] ?? "the change"}.`;
+    }
     if (review) {
       const pull = state.repos.get(review[2] ?? "")?.pulls.find((found) => String(found.number) === review[1]);
       if (!pull) return undefined;

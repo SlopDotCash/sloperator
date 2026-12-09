@@ -20,44 +20,37 @@ interface FeatureItem {
   readonly icon: LucideIcon;
   readonly title: string;
   readonly detail: string;
-  readonly badge: string;
 }
 
 const features: readonly FeatureItem[] = [
   {
     icon: KeyRound,
-    title: "AI subscription failover",
-    badge: "4 providers",
-    detail: "Hold multiple Claude, ChatGPT, Grok Build, and Antigravity (Google) accounts—using your existing local CLI sign-ins or isolated directories. Track 5-hour and long windows with live reset countdowns and switch automatically before limits stall work.",
+    title: "Cross-provider failover",
+    detail: "Hold multiple Claude, ChatGPT (Codex), Grok Build, and Antigravity (Gemini) accounts—using your existing local CLI sign-ins or isolated directories. Pick each project's starting account and cycle current account, same provider, or across Claude, Codex, and Antigravity when limits hit.",
   },
   {
     icon: GitBranch,
     title: "Multi-account GitHub",
-    badge: "Keychain",
     detail: "Connect personal and work GitHub accounts via OAuth or import from gh. Each followed repository keeps its own GitHub identity, and tokens stay strictly in macOS Keychain.",
   },
   {
     icon: Box,
     title: "boat.dev containers",
-    badge: "4 GB – 32 GB",
     detail: "Run repository installs, test suites, and outside pull requests inside right-sized Linux boxes instead of your Mac. Idle containers auto-stop after 10 minutes with live uptime and cost tracking.",
   },
   {
     icon: ShieldCheck,
     title: "Auto-maintainer",
-    badge: "PR & CI loops",
-    detail: "Follow repositories you maintain to review pull requests against AGENTS.md and CONTRIBUTING.md, push bounded fixes, repair failing CI on watched branches, and merge only verified approved commits.",
+    detail: "Follow repositories to watch issues and implement real bugs against custom criteria, review PRs with AGENTS.md and CONTRIBUTING.md, push fixes, merge or close under custom rules (tracked in In Progress, Merged, and Closed), and continuously poll and repair failing CI across every watched branch.",
   },
   {
     icon: GitPullRequest,
     title: "Auto-contributor",
-    badge: "slop.cash",
     detail: "Turn idle subscription allowance into contributions on top-funded slop.cash pools. Inventories gaps, issues, and reviews without duplicating others, and proves every change before submitting.",
   },
   {
     icon: FileLock2,
     title: "Private scrubbed traces",
-    badge: "2× Points",
     detail: "Every run records locally and scrubs credentials, environment values, and paths outside the repo on your Mac first. Qualifying contribution traces double your pull request Points—nothing is sold.",
   },
 ];
@@ -95,7 +88,7 @@ function LandingHeader({ onTryDemo }: LandingPageProps) {
         <div className="flex items-center gap-2.5">
           <SlopMark size={28} />
           <SlopWordmark />
-          <span className="rounded-sm border border-border bg-card px-1.5 py-0.5 font-mono text-xs font-medium text-muted-foreground tabular-nums">
+          <span className="font-mono text-xs font-medium text-muted-foreground tabular-nums">
             v{appVersion}
           </span>
         </div>
@@ -134,7 +127,7 @@ function LandingHeader({ onTryDemo }: LandingPageProps) {
 function HeroSection({ onTryDemo }: LandingPageProps) {
   return (
     <section className="mx-auto flex max-w-6xl flex-col items-center px-5 pt-14 pb-12 text-center sm:px-8 sm:pt-20 sm:pb-16">
-      <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-border-strong bg-card px-3.5 py-1.5 font-mono text-xs text-muted-foreground">
+      <div className="mb-6 inline-flex items-center gap-2 font-mono text-xs text-muted-foreground">
         <span className="size-2 rounded-full bg-ok" aria-hidden="true" />
         <span>macOS 14+ · Apple Silicon &amp; Intel · Native Menu-Bar App</span>
       </div>
@@ -142,7 +135,7 @@ function HeroSection({ onTryDemo }: LandingPageProps) {
         Operate your coding subscriptions without hitting a wall.
       </h1>
       <p className="mt-5 max-w-2xl text-base leading-relaxed text-muted-foreground sm:text-lg">
-        A native macOS menu-bar app for running multiple Claude, ChatGPT, Grok Build, and Antigravity accounts with live usage tracking, automatic failover, auto-maintainer PR &amp; CI loops, boat.dev containers, and funded slop.cash contributions.
+        A native macOS menu-bar app for cycling Claude, ChatGPT (Codex), Grok Build, and Antigravity (Gemini) accounts with live usage tracking, auto-maintainer issue, PR &amp; CI loops, boat.dev containers, and funded slop.cash contributions.
       </p>
       <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
         <Button asChild size="lg">
@@ -181,7 +174,7 @@ function HeroSection({ onTryDemo }: LandingPageProps) {
           </div>
           <img
             src="/screenshot.png"
-            alt="Sloperator desktop app showing GitHub accounts, Claude and ChatGPT subscription usage bars with automatic failover, and Maintainer and Contributor sidebar status badges"
+            alt="Sloperator desktop app showing GitHub accounts, Claude and ChatGPT subscription usage bars with automatic failover, and Maintainer and Contributor sidebar status indicators"
             width={2640}
             height={1660}
             className="block h-auto w-full bg-background"
@@ -213,15 +206,12 @@ function FeaturesSection() {
             const Icon = feature.icon;
             return (
               <Card key={feature.title} className="gap-3 p-5 transition-colors duration-fast ease-standard hover:border-border-strong">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex size-9 items-center justify-center rounded-md border border-primary/30 bg-primary/10 text-primary">
+                <div className="flex items-center gap-3">
+                  <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-primary/30 bg-primary/10 text-primary">
                     <Icon size={18} aria-hidden="true" />
                   </span>
-                  <span className="rounded-sm border border-border bg-surface-well px-2 py-0.5 font-mono text-xs text-muted-foreground">
-                    {feature.badge}
-                  </span>
+                  <CardTitle className="text-lg">{feature.title}</CardTitle>
                 </div>
-                <CardTitle className="mt-1 text-lg">{feature.title}</CardTitle>
                 <p className="text-sm leading-relaxed text-muted-foreground">{feature.detail}</p>
               </Card>
             );

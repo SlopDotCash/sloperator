@@ -8,6 +8,8 @@ import { Machine as GitHubMachine } from "../gen/app__github.effect.vibe"
 import { Machine as ProjectMachine, canBeat as canProjectBeat } from "../gen/app__maintainer.effect.vibe"
 import { type Hold, shown } from "../gen/app__maintainer.ts"
 import { Machine as CiMachine } from "../gen/app__maintainer__ci.effect.vibe"
+import { Machine as IssueMachine } from "../gen/app__maintainer__issue.effect.vibe"
+import type { Why as IssueWhy } from "../gen/app__maintainer__issue.ts"
 import { Machine as PrMachine } from "../gen/app__maintainer__pr.effect.vibe"
 import { type Why, mayTouchGuarded } from "../gen/app__maintainer__pr.ts"
 import { Machine as SlopMachine } from "../gen/app__slop.effect.vibe"
@@ -26,8 +28,10 @@ import { type Need, type Provider, nothingPairedAnywhere } from "./world.ts"
 
 export const paceSeconds = 5
 const accountsEvery = 12
+const ciPollEvery = 6
 const pruneEvery = 12
 const maxFinishedPulls = 25
+const maxTerminalIssues = 50
 const maxTerminalTraces = 50
 const sleepJumpSeconds = 60
 const tickLimit = Duration.minutes(5)
@@ -42,6 +46,15 @@ const whys: Record<Why, string> = {
   MergeRefused: "GitHub refused the merge",
   NoVerdict: "its last review ended without a verdict",
   CannotPush: "its fix could not be pushed to the pull request's branch",
+}
+
+const issueWhys: Record<IssueWhy, string> = {
+  NoReason: "",
+  NeedsHuman: "it needs human intervention",
+  OutOfAttempts: "it is out of fix attempts",
+  NoVerdict: "its triage ended without a verdict",
+  CannotPush: "its fix could not be pushed",
+  ToolOwnedOnly: "its fix only touched tool-owned files",
 }
 
 const holds: Record<Hold, string> = {
@@ -115,6 +128,13 @@ export effect function needsNow(): Need[]!!World {
         needs.push({ key: `pull/${entry.id}/${pull.number}`, area: "Maintainer", text: `${entry.id} #${pull.number} needs you: ${reason}` })
       }
     }
+    for (const issueItem of entry.issues ?? []) {
+      const state = try within(try sync(() => world.issue(entry.id, issueItem.number)), effect { return try (try IssueMachine).get() })
+      if (state.stage === "NeedsPerson") {
+        const reason = issueWhys[state.why] || "it needs a decision"
+        needs.push({ key: `issue/${entry.id}/${issueItem.number}`, area: "Maintainer", text: `${entry.id} issue #${issueItem.number} needs you: ${reason}` })
+      }
+    }
     for (const branch of project.branches) {
       const watch = try within(try sync(() => world.ci(entry.id, branch)), effect { return try (try CiMachine).get() })
       const refusal = entry.branchRefusals?.[branch] ?? ""
@@ -172,22 +192,47 @@ export effect function pruneHistory() {
   const world = try World
   const host = try Host
   for (const entry of (try listed()).projects) {
-    if (entry.pulls.length <= maxFinishedPulls) continue
-    const proposedNumbers = new Set(Object.values(entry.proposedPulls ?? {}).map((pull) => pull.number))
-    const terminal: number[] = []
-    for (const pull of entry.pulls) {
-      if (proposedNumbers.has(pull.number)) continue
-      const state = try within(try sync(() => world.pull(entry.id, pull.number)), effect { return try (try PrMachine).get() })
-      if (state.stage === "Merged" || state.stage === "Closed") terminal.push(pull.number)
+    if (entry.pulls.length > maxFinishedPulls) {
+      const proposedNumbers = new Set(Object.values(entry.proposedPulls ?? {}).map((pull) => pull.number))
+      const mergedTerminal: number[] = []
+      const closedTerminal: number[] = []
+      for (const pull of entry.pulls) {
+        if (proposedNumbers.has(pull.number)) continue
+        const state = try within(try sync(() => world.pull(entry.id, pull.number)), effect { return try (try PrMachine).get() })
+        if (state.stage === "Merged" || state.stage === "MergedExternally") mergedTerminal.push(pull.number)
+        else if (state.stage === "Closed") closedTerminal.push(pull.number)
+      }
+      mergedTerminal.sort((one, other) => one - other)
+      closedTerminal.sort((one, other) => one - other)
+      const evict = new Set<number>([
+        ...(mergedTerminal.length > maxFinishedPulls ? mergedTerminal.slice(0, mergedTerminal.length - maxFinishedPulls) : []),
+        ...(closedTerminal.length > maxFinishedPulls ? closedTerminal.slice(0, closedTerminal.length - maxFinishedPulls) : []),
+      ])
+      if (evict.size > 0) {
+        try edit((directory) => ({
+          ...directory,
+          projects: directory.projects.map((project) => (project.id === entry.id ? { ...project, pulls: project.pulls.filter((pull) => !evict.has(pull.number)) } : project)),
+        }))
+        for (const number of evict) try promise(() => world.forget(`pull/${entry.id}/${number}`))
+      }
     }
-    if (terminal.length <= maxFinishedPulls) continue
-    terminal.sort((one, other) => one - other)
-    const evict = new Set(terminal.slice(0, terminal.length - maxFinishedPulls))
-    try edit((directory) => ({
-      ...directory,
-      projects: directory.projects.map((project) => (project.id === entry.id ? { ...project, pulls: project.pulls.filter((pull) => !evict.has(pull.number)) } : project)),
-    }))
-    for (const number of evict) try promise(() => world.forget(`pull/${entry.id}/${number}`))
+    const trackedIssues = entry.issues ?? []
+    if (trackedIssues.length > maxTerminalIssues) {
+      const terminalIssues: number[] = []
+      for (const item of trackedIssues) {
+        const state = try within(try sync(() => world.issue(entry.id, item.number)), effect { return try (try IssueMachine).get() })
+        if (state.stage === "Closed" || state.stage === "Skipped") terminalIssues.push(item.number)
+      }
+      if (terminalIssues.length > maxTerminalIssues) {
+        terminalIssues.sort((one, other) => one - other)
+        const evictIssues = new Set(terminalIssues.slice(0, terminalIssues.length - maxTerminalIssues))
+        try edit((directory) => ({
+          ...directory,
+          projects: directory.projects.map((project) => (project.id === entry.id ? { ...project, issues: (project.issues ?? []).filter((item) => !evictIssues.has(item.number)) } : project)),
+        }))
+        for (const number of evictIssues) try promise(() => world.forget(`issue/${entry.id}/${number}`))
+      }
+    }
   }
   const traces = (try listed()).traces
   if (traces.length > maxTerminalTraces) {
@@ -219,7 +264,7 @@ export effect function recovered() {
   try edit((directory) => ({
     ...directory,
     pairing: nothingPairedAnywhere,
-    projects: directory.projects.map((project) => (project.doing === "" ? project : { ...project, doing: "" })),
+    projects: directory.projects.map((project) => (project.doing === "" && (project.activeCount ?? 0) === 0 ? project : { ...project, doing: "", activeCount: 0 })),
   }))
   try ignore(within(world.github, effect {
     const machine = try GitHubMachine
@@ -236,6 +281,7 @@ export effect function recovered() {
   try ignore(Accounts.reconcileRosters())
   try ignore(Boat.releaseAllBusy())
   try ignore(Maintainer.recoverWorktrees())
+  try ignore(Maintainer.recoverStuck())
   try ignore(Contributor.recoverSubmitted())
   try ignore(Traces.recoverOrphaned())
   const now = try seconds()
@@ -261,6 +307,7 @@ export effect function pass(flying: Set<string>, turn: number, tray: Tray) {
   if (previousAt > 0 && now - previousAt >= sleepJumpSeconds) try ignore(beatActive(now))
   try sync(() => world.directory.flush())
   if (turn % accountsEvery === 0) fork once(flying, "Accounts", limited(Accounts.tick()))
+  if (turn % ciPollEvery === 0) fork once(flying, "CI poll", limited(Maintainer.pollAllBranches()))
   if (turn > 0 && turn % pruneEvery === 0) fork once(flying, "Prune", limited(pruneHistory()))
   fork once(flying, "Containers", limited(Boat.tick()))
   fork once(flying, "slop.cash", limited(Slop.tick()))

@@ -33,6 +33,7 @@ const agyApart = (home: string): Readonly<Record<string, string>> => ({
   DBUS_SESSION_BUS_ADDRESS: keyringUnreachable,
 })
 export const providers: readonly Provider[] = ["Claude", "ChatGPT", "Grok", "Antigravity"]
+export const cycleProviders: readonly Provider[] = ["Claude", "ChatGPT", "Antigravity", "Grok"]
 export const localProviders: readonly Provider[] = ["Antigravity", "Claude", "ChatGPT"]
 export const vendors: Record<Provider, Vendor> = {
   Claude: { program: "claude", home: "CLAUDE_CONFIG_DIR", apart: alone, login: ["auth", "login", "--claudeai"], logout: ["auth", "logout"], longDays: 7 },
@@ -159,7 +160,7 @@ const monthNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep
 const inSeconds = (stamp: number) => (Number.isFinite(stamp) && stamp > 0 ? Math.floor(stamp > 100_000_000_000 ? stamp / 1000 : stamp) : 0)
 const dated = (text: string) => { const stamp = Date.parse(text); return Number.isNaN(stamp) ? 0 : Math.floor(stamp / 1000) }
 const percent = (used: number) => (Number.isFinite(used) ? Math.min(One.full, Math.max(One.unknown, Math.round(used))) : One.unknown)
-const tightest = (account: One.Account) => Math.max(account.session, account.long, 0)
+export const tightest = (account: One.Account) => Math.max(account.session, account.long, 0)
 
 export function homeOf(support: string, entry: Pick<AccountEntry, "id" | "provider">) {
   return `${support}/accounts/${entry.provider.toLowerCase()}/${entry.id}`
@@ -223,10 +224,10 @@ effect function tell(provider: Provider, event: Many.Event, syncDirectory?: (dir
       try told("Sloperator", line)
       for (const project of directory.projects) {
         const state = try within(try sync(() => world.project(project.id)), effect { return try (try Project.Machine).get() })
-        if (state.followed && state.provider === provider && state.account === "") try note(project.id, line, "Good")
+        if (state.followed && state.provider === provider && (state.account === "" || Project.mayCycleWithinProvider(state.cycleScope))) try note(project.id, line, "Good")
       }
       const queue = try within(world.queue, effect { return try (try Queue.Machine).get() })
-      if (queue.on && directory.contributor.account === "") try note("contributor", line, "Good")
+      if (queue.on && (directory.contributor.account === "" || directory.contributor.cycleScope !== "CycleAccount")) try note("contributor", line, "Good")
     } else if (said === "Resumed") try note(log, `${provider}: ${active} is back`, "Good")
     else if (said === "AskedToSwitch") try note(log, `${provider}: ${active} ran out. Another account is ready`, "Bad")
     else try note(log, `${provider}: nothing left`, "Bad")

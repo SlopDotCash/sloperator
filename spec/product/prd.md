@@ -91,7 +91,7 @@ the menu bar; the loops go on.
 | Sidebar item | What it shows |
 |---|---|
 | **Accounts** | Split directly into three inline sections (no "Add account" modal): **GitHub** (accounts held, active mark, lapsed warnings, sign-in via `app.slop.cash` OAuth callback or `gh` import, make active, remove, and inline `gh`/`git` CLI status with one-click install), **LLM providers** (Claude, ChatGPT, Grok Build, Antigravity — each with inline CLI status/auto-install, one-click use of an existing local CLI sign-in on this Mac, inline add/sign-in, automatic switching toggle, five-hour and long-window usage bars with reset times, expiry, make active, sign in again, remove), and **boat.dev** (connection status, connect/cancel/sign out, inline `boat` CLI status/auto-install, plan machine sizes/prices, and active boxes with phase, idle time, up time, estimated cost, and stop). |
-| **Maintainer** | The followed repositories with state and counts (open, approved, waiting for the person). Follow a repository. Selecting one opens its project detail. |
+| **Maintainer** | The followed repositories with live dot status indicators (with hover tooltips for status and open/working/approved/waiting counts). Follow a repository. Selecting one opens its project detail. |
 | **Contributor** | The on/off switch; the funded projects in pool order with each one's pool, and whether it has work left or is worked dry; the project in hand; its inventory of work items by kind and stage; contributor settings including the single consolidated option to store contribution traces in slop.cash; a compact recent traces list (open cleaned file, withhold, share again, discard from Mac); and an inline slop.cash approval prompt shown only when traces wait to be uploaded. |
 
 ### Project detail
@@ -99,10 +99,9 @@ the menu bar; the loops go on.
 The same layout for a maintainer project and a contributor project.
 
 - **Header:** repository, the GitHub account it acts as, state, the heartbeat ("last pass 12 s ago"), start and stop.
-- **Settings** (maintainer): provider, account, model, the person's own instructions, wait for CI, watch CI and fix with its branches, run in a container, allow outside code on this Mac.
-- **Now:** the current phase in words ("Reviewing #412", "Fixing CI on main, attempt 2 of 3", "Held: every Claude account is out of usage, next reset 16:05"), where the work is placed (this Mac, or a box and its size), and which account is being spent.
-- **Pull requests / work items:** each with its stage, attempts used, CI state, and for anything with the person, the reason and a "send back for another round" button.
-- **Live log:** the project's log, newest at the bottom, following by default.
+- **Settings** (maintainer): starting subscription/account, model, account cycling scope (`Account`, `Provider`, `All`), the person's own instructions, PR close criteria, bug-issue watching with custom criteria, PR handling mode (`Fix & merge` or `Leave review`), guarded-file policy, wait for CI, watch CI and fix with its branches, parallel jobs, run in a container, allow outside code on this Mac.
+- **Now:** clean status dot and current activity summary (without tag/pill clutter), with live heartbeat ("last pass 12 s ago").
+- **Pull requests / Issues / Logs:** pull requests grouped distinctly into **In Progress**, **Merged**, and **Closed** (with attempt meters, CI dots, close reasons, and retry/close actions); watched **Issues** triaged strictly for AI-resolvable bugs; and the **Live log** following newest lines at the bottom.
 
 ## Status and logs
 
@@ -228,10 +227,11 @@ added).
 
 API keys and pay-per-token billing; buying extra usage; reading the token to
 call a provider's private usage endpoint; a proxy in front of any provider;
-sharing an account between people; switching between providers when one runs
-out (a project's provider is the person's choice); sending prompts to start
+sharing an account between people; sending prompts to start
 or stagger a window; carrying a live conversation's memory across accounts
-beyond re-running the cut-short turn.
+beyond re-running the cut-short turn. (Per-project cycling across Claude,
+ChatGPT/Codex, and Antigravity is supported when `CycleAll` is chosen, while
+`CycleAccount` and `CycleProvider` keep work on one account or provider.)
 
 ## GitHub
 
@@ -372,14 +372,20 @@ the box.
 ## Maintainer
 
 Spec: [project](../app/maintainer/index.md),
-[pull request](../app/maintainer/pr.md), [CI watch](../app/maintainer/ci.md).
+[pull request](../app/maintainer/pr.md), [issue](../app/maintainer/issue.md),
+[CI watch](../app/maintainer/ci.md).
 
 ### What the person can do
 
-Pick a repository they maintain, say which subscription and model works on it
-and how careful to be, and leave it running: open pull requests get reviewed,
-fixed, finished and merged, and failing CI on chosen branches gets fixed,
-without them. They are asked only where the rules hand a pull request over.
+Pick a repository they maintain, say which starting subscription/account,
+model, and cycling scope (`Account`, `Provider`, `All`) work on it and how
+careful to be, and leave it running: open pull requests get reviewed against
+`README.md`, `CONTRIBUTING.md` (including `.github/CONTRIBUTING.md`),
+`AGENTS.md`, and custom prompts, fixed where they fall short, and merged or
+closed; watched open issues get triaged strictly for AI-resolvable bugs and
+implemented as pull requests; and failing CI on chosen branches is continuously
+polled across all watched repos and fixed automatically. They are asked only
+where the rules hand a pull request or issue over.
 
 ### Journeys
 
@@ -392,17 +398,21 @@ without them. They are asked only where the rules hand a pull request over.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| Subscription (provider) | Claude | One the person holds an account with; listed from what is signed in. |
-| Account | none named | With none named, the project uses whichever of that provider's accounts is active, so it follows a switch. |
+| Subscription & starting account | Claude (active) | Pick which provider and starting account to run first; with none named, starts on that provider's active account. |
 | Model | none | One that provider's plan offers. A project cannot start without one. |
+| Account cycling | All | `Account` stays on the selected account; `Provider` cycles all ready accounts of the same provider; `All` cycles across Claude, ChatGPT/Codex, and Antigravity (and Grok when held), never passing one provider's model to another. |
 | My instructions | empty | Added after the repository's own; they come last and win. |
+| PR close criteria | empty | Custom prompt criteria for closing pull requests (or recommending closure under `LeaveReview`) alongside `CONTRIBUTING.md` and `AGENTS.md`. |
+| Watch issues (bugs only) | off | Watches open non-PR issues, skips already-handled issues via comments/open PRs, triages strictly for AI-resolvable bugs, and opens a fix PR. |
+| Issue criteria | empty | Custom prompt criteria for which bug issues to implement. |
 | Wait for CI before merging | on | Off: a pull request merges while its checks still run. A check that has already failed stops the merge either way. |
-| Watch CI and fix | off | With the branches the person selects. |
+| Watch CI and fix | off | Continuously polls CI status on all selected branches across all watched repositories (even while PRs run or agent work is held) and opens fix PRs on red branches. |
 | Run in a container | off | Offered only while boat.dev is signed in. |
 | Allow outside code on this Mac | off | Whether an outside contributor's code may run on the Mac for this project. |
 
-Sloperator reads the repository's README, CONTRIBUTING.md and AGENTS.md from
-its default branch, then the person's instructions.
+Sloperator reads the repository's README, CONTRIBUTING.md (including
+`.github/CONTRIBUTING.md`) and AGENTS.md from its default branch, then the
+person's instructions and close/issue criteria.
 
 **Start and stop.**
 
@@ -474,9 +484,10 @@ waits for the person.
 | What | States |
 |---|---|
 | Project | stopped, watching, working, held (no account, out of usage, no GitHub, offline), stalled (shown) |
-| Pull request | found, reviewing, fixing, approved, merging, merged, needs a person (with a reason), closed |
+| Pull request | in progress (found, reviewing, fixing, waiting for author, approved, merging, needs a person), merged (merged by Sloperator or merged externally on GitHub), closed (closed by review with reason or closed on GitHub) |
+| Issue | found, triaging, fixing, proposed (with PR link), skipped (not a bug, already handled, out of scope), needs a person (needs human, out of attempts, no verdict, cannot push, tool-owned only), closed |
 | CI on a pull request | no checks, pending, passing, failing |
-| Watched branch | green, red, fixing, fix proposed, gave up |
+| Watched branch | green, red, fixing, fix proposed, gave up (with live CI status polled continuously across all watched repos) |
 
 Empty and error states: no repositories the active GitHub account may merge
 ("Sign in to a GitHub account that maintains a repository"); no open pull
@@ -485,12 +496,11 @@ why); model no longer offered by the plan (held, with the model named).
 
 ### Out of scope
 
-Triaging and labelling issues; opening issues; releases and changelogs;
+Opening issues; releases and changelogs;
 merging against branch protection or with an admin override; force pushes;
 pushing to a watched or default branch; approving a pull request as a GitHub
 review on the person's behalf where the repository requires a human
-approval; repositories the person cannot merge to; GitLab and other hosts;
-a "propose only" mode (a later setting).
+approval; repositories the person cannot merge to; GitLab and other hosts.
 
 ## Contributor
 
@@ -683,9 +693,10 @@ providers beyond boat.dev; anything that moves money.
 | GitHub | [GitHub accounts](../app/github/index.md) | One sign-in at a time; held accounts and token lapse; the active account; removal and its heir. |
 | Containers | [boat.dev](../app/boat/index.md) | The link; work placed in a box only while signed in; the four sizes, their prices and the sizing rule; the 6 GB default need. |
 | Containers | [box](../app/boat/box.md) | A box's phases; one job at a time; size-checked reuse; monotonic accrued compute cost; the 600-second idle limit; failed starts, abandoned starts and lost boxes. |
-| Maintainer | [project](../app/maintainer/index.md) | Settings and their defaults; start and stop; held and why (including unavailable model); the heartbeat and the two-minute stall. |
-| Maintainer | [pull request](../app/maintainer/pr.md) | Stages; verdicts; guarded, outside, and human changes-requested checks; three attempts with review of the third fix; the merge rules; reasons for handing over. |
-| Maintainer | [CI watch](../app/maintainer/ci.md) | Branch health; fix as a pull request; three attempts; giving up and sending back. |
+| Maintainer | [project](../app/maintainer/index.md) | Settings and their defaults (including `CycleScope`, `watchIssues`, `issuePrompt`, `closePrompt`); start and stop; held and why (including unavailable model); the heartbeat and the two-minute stall. |
+| Maintainer | [pull request](../app/maintainer/pr.md) | Stages (`In Progress` stages, `Merged`, `MergedExternally`, `Closed`); verdicts; review close reasons (`Duplicate`, `Superseded`, `Useless`, `Adversarial`, `OffScope`, `CustomRule`); guarded, outside, and human changes-requested checks; up to ten attempts; the merge rules; reasons for handing over. |
+| Maintainer | [issue](../app/maintainer/issue.md) | Issue watching for real AI-resolvable bugs only; skipping already-handled issues via comments/open PRs; triage verdicts; bounded attempts; proposing a fix pull request; closing and reopening. |
+| Maintainer | [CI watch](../app/maintainer/ci.md) | Branch health; fix as a pull request; up to ten attempts; fresh reset on new commits; giving up and sending back. |
 | Contributor | [queue](../app/contributor/index.md) | On and off; best-paid first; worked dry; revisit; delisting; hold causes, stall heartbeat and the single contribution trace-sharing option. |
 | Contributor | [work item](../app/contributor/item.md) | The four kinds; skipping what is taken; proof before submitting; two attempts; three submission refusals; who opens a pull request. |
 | Traces | [traces](../app/traces/index.md) | Record, keep, clean, link, begin/finish/fail/refuse upload, withhold, share again, discard; nothing leaves uncleaned or with the option off. |
