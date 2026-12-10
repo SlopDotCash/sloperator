@@ -46,6 +46,7 @@ const whys: Record<Why, string> = {
   MergeRefused: "GitHub refused the merge",
   NoVerdict: "its last review ended without a verdict",
   CannotPush: "its fix could not be pushed to the pull request's branch",
+  AuthorOnly: "it needs a change only its author can make, and Sloperator could not make it",
 }
 
 const issueWhys: Record<IssueWhy, string> = {

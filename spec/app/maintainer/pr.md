@@ -27,7 +27,7 @@ type Stage = Unseen | Found | Reviewing | Fixing | WaitingForAuthor | Approved |
 type Ci = NoChecks | Pending | Passing | Failing
 type Verdict = Approve | AskForFix | AskAuthor | Refuse
 type CloseReason = NotClosedByReview | Duplicate | Superseded | Useless | Adversarial | OffScope | CustomRule
-type Why = NoReason | OutOfAttempts | Refused | Guarded | NeedsABox | MergeRefused | NoVerdict | CannotPush
+type Why = NoReason | OutOfAttempts | Refused | Guarded | NeedsABox | MergeRefused | NoVerdict | CannotPush | AuthorOnly
 type Pr = { stage: Stage, ci: Ci, head: int, approvedHead: int, attempts: int, why: Why, outside: bool,
   guarded: bool, changesRequested: bool, mergedCi: Ci, mergedWithoutWaiting: bool,
   mergedGuardedPolicy: M::GuardedPolicy, closedBy: CloseReason, races: int }
@@ -148,6 +148,42 @@ pure val eval_witness_canEdited =
   (("see", false, false), "beginReview", ("judge", AskAuthor, true, M::GuardedInsiders, M::LeaveReview), "edited")
 ```
 
+### A pull request Sloperator opened itself never waits for its author
+
+Sloperator's own pull requests are the ones its project's GitHub account
+opened on a branch Sloperator made for an issue or a failing CI run. When a
+review asks one of them for what only its author can give, Sloperator gives
+it, and that counts as one of its tries: it rewrites the title or description
+on GitHub when the review names a different one, or signs off its own commits
+where they stand, without moving them onto a newer base, and pushes them only
+if nobody pushed to the branch meanwhile. The pull request is reviewed again
+on a later pass, never in the same one. A review that also asks for anything
+else, or names nothing that would change, sends it to the person, saying so;
+so does running out of tries. It never waits for an author who is itself, and
+nobody else's pull request is ever rewritten this way.
+
+```quint
+pure def ownPullRequest(openedByThisAccount: bool, onABranchSloperatorMade: bool): bool =
+  openedByThisAccount and onABranchSloperatorMade
+pure def lawOnlySloperatorsOwnBranchesAreItsOwn(openedByThisAccount: bool, onABranchSloperatorMade: bool): bool =
+  ownPullRequest(openedByThisAccount, onABranchSloperatorMade) iff (openedByThisAccount and onABranchSloperatorMade)
+pure def authorOnlyOutcome(own: bool, canGive: bool): Stage =
+  if (not(own)) WaitingForAuthor else if (canGive) Found else NeedsPerson
+pure def lawOwnPullRequestsNeverWaitForTheirAuthor(own: bool, canGive: bool): bool =
+  own implies authorOnlyOutcome(own, canGive) != WaitingForAuthor
+pure def canAnswerAsAuthor(p: Pr): bool = p.stage == WaitingForAuthor and p.attempts < maxAttempts
+pure def answerAsAuthor(p: Pr): Pr = { ...p, stage: Found, why: NoReason, attempts: p.attempts + 1 }
+pure def stepAnsweringAsAuthorSpendsATry(before: Pr, via: str, after: Pr): bool =
+  via == "answerAsAuthor" implies (after.attempts == before.attempts + 1 and after.stage == Found)
+pure def canGiveUpAsAuthor(p: Pr): bool = p.stage == WaitingForAuthor
+pure def giveUpAsAuthor(p: Pr): Pr = handOver(AuthorOnly, p)
+pure def sometimesAnOwnPullRequestNeedsThePerson(p: Pr): bool = p.stage == NeedsPerson and p.why == AuthorOnly
+pure val eval_witness_canAnswerAsAuthor =
+  (("see", false, false), "beginReview", ("judge", AskAuthor, true, M::GuardedInsiders, M::FixAndMerge), "answerAsAuthor")
+pure val eval_witness_sometimesAnOwnPullRequestNeedsThePerson =
+  (("see", false, false), "beginReview", ("judge", AskAuthor, true, M::GuardedInsiders, M::FixAndMerge), "giveUpAsAuthor")
+```
+
 ### A verdict is posted on a commit once, as GitHub shows it
 
 Sloperator reads the reviews it already left on the pull request. A commit
@@ -223,7 +259,8 @@ goes to the person.
 
 ```quint
 pure def worked(commits: int, p: Pr): Pr =
-  val counted = { ...p, attempts: p.attempts + 1, head: p.head + commits, ci: if (commits > 0) Pending else p.ci }
+  val counted = { ...p, attempts: p.attempts + 1, head: p.head + commits, ci: if (commits > 0) Pending else p.ci,
+    races: if (commits > 0) 0 else p.races }
   if (commits == 0 and counted.attempts >= maxAttempts) handOver(OutOfAttempts, counted) else { ...counted, stage: Found }
 pure def canPushFix(p: Pr): bool = p.stage == Fixing
 pure def pushFix(p: Pr): Pr = worked(1, { ...p, guarded: false })
@@ -495,10 +532,20 @@ pure def alwaysWaitingForThePersonSaysWhy(p: Pr): bool = (p.stage == NeedsPerson
 
 Sent back from `NeedsPerson` or `WaitingForAuthor`, it is reviewed again with
 ten fresh tries. GitHub can close an open pull request at any stage.
+Sloperator sends one back by itself when its base branch advances, if it went
+to the person out of tries or because GitHub refused its merge; never one whose
+merge lost the race for a base that kept moving, since a moving base is what
+refused it. That one stays with the person until they send it back or new
+commits arrive.
 
 ```quint
 pure def canRetry(p: Pr): bool = p.stage == NeedsPerson or p.stage == WaitingForAuthor
 pure def retry(p: Pr): Pr = { ...p, stage: Found, why: NoReason, attempts: 0, races: 0 }
+pure def retriesWhenTheBaseAdvances(p: Pr): bool =
+  p.stage == NeedsPerson and (p.why == OutOfAttempts or (p.why == MergeRefused and p.races < maxMergeRaces))
+pure val racesValues = Set(0, 5, 6)
+pure def lawABaseThatKeptMovingIsNotRetriedByItsMovement(races: int): bool =
+  races >= maxMergeRaces implies not(retriesWhenTheBaseAdvances({ ...initial, stage: NeedsPerson, why: MergeRefused, races: races }))
 pure def canClose(p: Pr): bool = open(p)
 pure def close(p: Pr): Pr = { ...p, stage: Closed, why: NoReason, closedBy: NotClosedByReview }
 ```

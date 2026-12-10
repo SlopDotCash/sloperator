@@ -46,6 +46,7 @@ export const whys: Record<Why, string> = {
   MergeRefused: "GitHub refused the merge",
   NoVerdict: "No verdict",
   CannotPush: "Fix not pushed",
+  AuthorOnly: "Needs an author-only change",
 };
 
 export const healths: Record<Health, Standing> = {

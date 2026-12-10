@@ -8,7 +8,7 @@ import { Machine as WatchMachine, canBeginFix, canDeferFix, canGoGreen, canGoRed
 import type { Event as IssueEvent, Issue as IssueState, TriageVerdict, Why as IssueWhy } from "../gen/app__maintainer__issue.effect.vibe"
 import { Machine as IssueMachine, canAdoptPull, canBeginTriage, canClose as canCloseIssue, canDeferFix as canDeferIssueFix, canFailFix, canGiveUpFix as canGiveUpIssueFix, canLoseTriage, canPropose as canProposeIssue, canReopen as canReopenIssue, canRetry as canRetryIssue, canSee as canSeeIssue, canSkipExisting, canTriage, maxAttempts as maxIssueAttempts, open as isIssueOpen } from "../gen/app__maintainer__issue.effect.vibe"
 import type { CloseReason, Event as PrEvent, Pr, Verdict } from "../gen/app__maintainer__pr.effect.vibe"
-import { Machine as PrMachine, canClose as canClosePr, canDeferMerge, canDeferToAuthor, canEdited, canLoseBox, canMerge, canMergeExternally, canReportChangesRequested, canReportCi, canRetry as canRetryPr, canRetryMerge, maxAttempts, maxMergeRaces, mayRunCode, mayTouchGuarded, open as isOpen, postsAReview, readCi } from "../gen/app__maintainer__pr.effect.vibe"
+import { Machine as PrMachine, canClose as canClosePr, authorOnlyOutcome, canAnswerAsAuthor, canDeferMerge, canDeferToAuthor, canEdited, canLoseBox, canMerge, canMergeExternally, canReportChangesRequested, canReportCi, canRetry as canRetryPr, canRetryMerge, maxAttempts, maxMergeRaces, mayRunCode, mayTouchGuarded, open as isOpen, ownPullRequest, postsAReview, readCi, retriesWhenTheBaseAdvances } from "../gen/app__maintainer__pr.effect.vibe"
 import { type Confinement, type Done, type NoAccount, type OutOfUsage, type ResolvedChoice, ModelUnavailable, confines, resolveChoice, runAgent } from "./agent.vibe"
 import * as Boat from "./boat.vibe"
 import { clean } from "./clean.ts"
@@ -23,7 +23,7 @@ import type { BranchStatus, IssueEntry, ProjectEntry, Provider, PullEntry, World
 export error NoSuchProject { id: string }
 export error NoGitHub
 
-schema Said { verdict: "approve" | "fix" | "author" | "refuse" | "close"; closeReason?: string; reasons?: string[] }
+schema Said { verdict: "approve" | "fix" | "author" | "refuse" | "close"; closeReason?: string; reasons?: string[]; title?: string; body?: string; signoff?: boolean; other?: boolean }
 schema IssueSaid { verdict: "fix_bug" | "not_a_bug" | "needs_human" | "out_of_scope" | "already_handled"; reasons?: string[] }
 
 data Place {
@@ -102,8 +102,10 @@ const verdictWords: Record<Verdict, { readonly noted: string; readonly posted: s
   AskAuthor: { noted: "needs a change only its author can make", posted: "its author needs to change it" },
   Refuse: { noted: "refused", posted: "not for merging" },
 }
-const verdictPosted = (text: string, sha: string): Verdict[] =>
-  (Object.keys(verdictWords) as Verdict[]).filter((verdict) => text.startsWith(`Sloperator reviewed ${sha}: ${verdictWords[verdict].posted}.`))
+const verdictPosted = (text: string, sha: string): Verdict[] => [
+  ...(Object.keys(verdictWords) as Verdict[]).filter((verdict) => text.startsWith(`Sloperator reviewed ${sha}: ${verdictWords[verdict].posted}.`)),
+  ...(text.startsWith(`Sloperator recommends closing this pull request after reviewing ${sha} `) ? ["Refuse" as const] : []),
+]
 const issueVerdicts: Record<"fix_bug" | "not_a_bug" | "needs_human" | "out_of_scope" | "already_handled", TriageVerdict> = {
   fix_bug: "FixBug",
   not_a_bug: "SkipNotABug",
@@ -750,7 +752,7 @@ function asksForAVerdict(closePrompt: string): string {
     `{"verdict":"approve"|"fix"|"author"|"refuse"|"close","closeReason":${closeReasonsSpec},"reasons":["..."]}`,
     '"approve": it can merge as it is and complies with AGENTS.md and CONTRIBUTING.md. If the PR\'s code changes are good and its only failing CI check is caused by base-branch drift (stale base branch), STILL approve it so Sloperator\'s CI grinder merges the base branch, fixes CI, and lands it automatically.',
     '"fix": use this for EVERY fixable code, spec, test, lint, or CI issue — including bugs, spec violations, wrong-file or forbidden-file edits, missing tests, or failing checks. Each reason must be crisp, specific, and actionable (naming the exact file, symbol, or requirement to change) so the author, their coding agent, or Sloperator can fix it immediately. A fix can only change the files on the branch, so put anything else under "author", not "fix".',
-    '"author": the PR needs something only its author can give — a new title or description, a sign-off, or rewritten history (rebase, squash) — that AGENTS.md, CONTRIBUTING.md or the maintainer requires. Never approve such a PR; list what the author must change. Do not ask for a rebase only to catch up with the base branch: Sloperator merges the base branch itself.',
+    '"author": the PR needs something only its author can give — a new title or description, a sign-off, or rewritten history (rebase, squash) — that AGENTS.md, CONTRIBUTING.md or the maintainer requires. Never approve such a PR; list what the author must change. When it is the title or the description, also give the corrected "title" or "body" in the JSON, set "signoff": true when its commits need a sign-off, and set "other": true when it needs anything else only its author can give (a squash or other rewritten history, a linked issue, a form). Do not ask for a rebase only to catch up with the base branch: Sloperator merges the base branch itself.',
     '"refuse": STRICTLY reserved for genuine non-technical owner policy, legal, licensing, or product-scope decisions that cannot be resolved by code edits and should remain open for the maintainer to judge. NEVER use "refuse" for fixable code bugs or missing tests — use "fix" instead.',
     closeRule,
   ].join("\n")
@@ -869,10 +871,11 @@ effect function whyWithHint(handle: string, repo: string, error: { readonly _tag
 }
 
 effect function postReview(id: string, handle: string, number: number, sha: string, body: string) {
-  Repo.review(handle, id, number, sha, body) catch effect (error) => {
+  return Repo.review(handle, id, number, sha, body) |> Effect.as(%, true) catch effect (error) => {
     if (!(error instanceof GitHubRefused) && !(error instanceof HostFailed)) throw error
     const detail = try whyWithHint(handle, id, error)
     try note(id, `#${number}: review was not posted to GitHub. ${detail}`, "Bad")
+    return false
   }
 }
 
@@ -981,6 +984,7 @@ effect function handed(id: string, number: number, after: Pr, boxless: string = 
     MergeRefused: detail !== "" ? `GitHub refused the merge (${detail})` : "GitHub refused the merge",
     NoVerdict: "its last review ended without a verdict",
     CannotPush: detail !== "" ? `its fix could not be pushed (${detail})` : "its fix could not be pushed to the pull request's branch",
+    AuthorOnly: detail !== "" ? `its review asks for a change only its author can make, which Sloperator could not make (${detail})` : "its review asks for a change only its author can make, which Sloperator could not make",
   }
   try note(id, `#${number} needs you: ${why[after.why]}`, "Bad")
 }
@@ -1070,6 +1074,13 @@ effect function reviewed(id: string, entry: ProjectEntry, now: Project, pull: Re
     })
     const reasons = (said.reasons ?? []).map((reason) => publishable(reason).trim()).filter((reason) => reason !== "")
     const why = reasons.join(" ")
+    const left = Repo.reviewsLeft(entry.handle, id, pull.number, pull.sha) |> Effect.map(%, (found): readonly string[] | undefined => found) catch () => undefined
+    if (left === undefined) {
+      try note(id, `#${pull.number}: its reviews on GitHub could not be read, so nothing was posted or decided; it is reviewed again next pass`, "Bad")
+      try setPullBackoff(id, pull.number, pull.sha)
+      return false
+    }
+    const postedVerdicts = left.flatMap((text) => verdictPosted(text, short(pull.sha)))
     const existingGuarded = (try entryOf(id)).pulls.find((held) => held.number === pull.number)?.guardedFiles ?? []
     try keep(id, pulled(pull, pull.sha, why, existingGuarded))
     const rawCloseReason = said.verdict === "close" ? (said.closeReason ?? "").toLowerCase().trim().replace(/[\s-]+/g, "_") : ""
@@ -1081,10 +1092,9 @@ effect function reviewed(id: string, entry: ProjectEntry, now: Project, pull: Re
         const recommendNote = `Recommend closing (${label})${why !== "" ? `: ${why}` : ""}`
         try keep(id, pulled(pull, pull.sha, recommendNote, existingGuarded))
         const recommendBody = `Sloperator recommends closing this pull request after reviewing ${short(pull.sha)} (${label}).${closeReasonsList}`
-        const recommendedBefore = (Repo.reviewsLeft(entry.handle, id, pull.number, pull.sha) catch () => [] as readonly string[])
-          .some((text) => text.startsWith(`Sloperator recommends closing this pull request after reviewing ${short(pull.sha)} (${label}).`))
-        if (!recommendedBefore) try postReview(id, entry.handle, pull.number, pull.sha, recommendBody)
-        try note(id, `#${pull.number}: recommended closing (${label})${recommendedBefore ? `, as already said on ${short(pull.sha)}` : ""}. ${why}`)
+        const posts = postsAReview(postedVerdicts, "Refuse")
+        const recommended = posts ? try postReview(id, entry.handle, pull.number, pull.sha, recommendBody) : false
+        try note(id, `#${pull.number}: recommended closing (${label})${posts ? (recommended ? "" : ", but the recommendation could not be posted") : `, as already said on ${short(pull.sha)}`}. ${why}`)
         const after = try pr(id, pull.number, { type: "judge", verdict: "Refuse", mayRun: false, guardedPolicy: now.guardedPolicy, handlingMode: now.handlingMode })
         try handed(id, pull.number, after)
         return true
@@ -1110,15 +1120,66 @@ effect function reviewed(id: string, entry: ProjectEntry, now: Project, pull: Re
       : ""
     const heading = `Sloperator reviewed ${short(pull.sha)}: ${verdictWords[verdict].posted}.`
     const body = `${heading}${listedReasons}${forkNote}`
-    const left = Repo.reviewsLeft(entry.handle, id, pull.number, pull.sha) catch () => [] as readonly string[]
-    const posted = postsAReview(left.flatMap((text) => verdictPosted(text, short(pull.sha))), verdict)
-    if (posted) try postReview(id, entry.handle, pull.number, pull.sha, body)
+    const posts = postsAReview(postedVerdicts, verdict)
+    const posted = posts ? try postReview(id, entry.handle, pull.number, pull.sha, body) : false
     const after = try pr(id, pull.number, { type: "judge", verdict, mayRun: boxless === "" && pushable, guardedPolicy: now.guardedPolicy, handlingMode: now.handlingMode })
-    if (after.stage === "WaitingForAuthor") try note(id, `#${pull.number}: ${posted ? "review posted" : `the same review is already on ${short(pull.sha)}`}; waiting for author to push updates${!pushable && now.handlingMode === "FixAndMerge" ? ` (maintainer edits disabled on ${pull.branch})` : ""}`)
-    else if (!posted) try note(id, `#${pull.number}: the same review is already on ${short(pull.sha)}, so none was posted again`)
+    const own = ownPullRequest(Repo.sameName(pull.author, entry.handle), !pull.fork && /^sloperator\/fix-(?:ci|issue)-/.test(pull.branch))
+    if (verdict === "AskAuthor" && after.stage === "WaitingForAuthor" && own) return try answeredAsAuthor(id, entry, pull, said)
+    if (after.stage === "WaitingForAuthor") try note(id, `#${pull.number}: ${posted ? "review posted" : posts ? "the review could not be posted" : `the same review is already on ${short(pull.sha)}`}; waiting for author to push updates${!pushable && now.handlingMode === "FixAndMerge" ? ` (maintainer edits disabled on ${pull.branch})` : ""}`)
+    else if (!posts) try note(id, `#${pull.number}: the same review is already on ${short(pull.sha)}, so none was posted again`)
     try handed(id, pull.number, after, boxless)
     return true
   }, ignore(clearTask(id, taskKey)))
+}
+
+effect function gaveUpAsAuthor(id: string, number: number, why: string) {
+  try note(id, `#${number}: Sloperator opened it, so it does not wait for its author: ${why}`, "Bad")
+  try handed(id, number, try pr(id, number, { type: "giveUpAsAuthor" }), "", why)
+  return false
+}
+
+// spec/app/maintainer/pr.md, "A pull request Sloperator opened itself never waits for its author"
+effect function answeredAsAuthor(id: string, entry: ProjectEntry, pull: Repo.Pull, said: Said) {
+  const title = publishable(said.title ?? "").split("\n")[0]?.trim() ?? ""
+  const body = publishable(said.body ?? "").trim()
+  const newTitle = title !== "" && title !== pull.title.trim() ? title : ""
+  const newBody = body !== "" && body !== pull.body.trim() ? body : ""
+  const signoff = said.signoff === true
+  if (said.other === true) return try gaveUpAsAuthor(id, pull.number, "the review also asks for a change Sloperator cannot make for its own pull request")
+  if (authorOnlyOutcome(true, newTitle !== "" || newBody !== "" || signoff) !== "Found") {
+    return try gaveUpAsAuthor(id, pull.number, "the review asks for a change only an author can make, and named none that would change anything")
+  }
+  if (!canAnswerAsAuthor(try pullNow(id, pull.number))) return try gaveUpAsAuthor(id, pull.number, `its ${maxAttempts} tries were used`)
+  if (newTitle !== "" || newBody !== "") {
+    const failed = Repo.editPull(entry.handle, id, pull.number, { ...(newTitle !== "" ? { title: newTitle } : {}), ...(newBody !== "" ? { body: newBody } : {}) }) |> Effect.as(%, "") catch effect (error) => {
+      if (!(error instanceof GitHubRefused) && !(error instanceof HostFailed)) throw error
+      return try whyWithHint(entry.handle, id, error)
+    }
+    if (failed !== "") return try gaveUpAsAuthor(id, pull.number, `its ${newTitle !== "" ? "title" : "description"} could not be changed: ${failed}`)
+    const known = (try entryOf(id)).pulls.find((held) => held.number === pull.number)
+    if (known) try keep(id, { ...known, title: newTitle !== "" ? newTitle : known.title, body: newBody !== "" ? newBody : known.body })
+    try note(id, `#${pull.number}: Sloperator opened it, so it rewrote its ${[newTitle !== "" ? "title" : "", newBody !== "" ? "description" : ""].filter((part) => part !== "").join(" and ")} as the review asked`, "Good")
+  }
+  if (signoff) {
+    const slot = `pr-${pull.number}`
+    const signed = effect {
+      const { pullSha } = try Repo.fetchPullRefs(entry.handle, "maintainer", id, pull.number, pull.base, entry.base)
+      const wt = try Repo.openWorktree(entry.handle, "maintainer", id, slot, pullSha, pull.branch)
+      return try ensuring(effect {
+        try Repo.signOff(entry.handle, wt.dir, pull.base)
+        try Repo.pushOver(entry.handle, wt.dir, id, pull.branch, pullSha)
+        return ""
+      }, ignore(Repo.closeWorktree(entry.handle, "maintainer", id, slot)))
+    } catch effect (error) => {
+      if (error._tag !== "GitFailed" && !(error instanceof HostFailed) && !(error instanceof GitHubRefused)) throw error
+      return "why" in error && typeof error.why === "string" ? publishable(error.why) : error._tag
+    }
+    if (signed !== "") return try gaveUpAsAuthor(id, pull.number, `its commits could not be signed off: ${signed}`)
+    try note(id, `#${pull.number}: Sloperator opened it, so it signed off its commits and pushed them`, "Good")
+  }
+  try pr(id, pull.number, { type: "answerAsAuthor" })
+  try note(id, `#${pull.number}: it is reviewed again on the next pass`)
+  return false
 }
 
 effect function current(id: string, entry: ProjectEntry, number: number, sha: string, stage: Pr["stage"]) {
@@ -1430,7 +1491,7 @@ effect function merged(id: string, entry: ProjectEntry, now: Project, pull: Repo
   const flight = flightOf(world)
   const prKey = prKeyOf(id, pull.number)
   const sha = try reviewedSha(id, pull.number)
-  const cachedCi = passInfo?.sha === sha ? passInfo.ci : undefined
+  const cachedCi = passInfo?.ci
   const cachedReq = passInfo?.changesRequested
   if (passInfo) {
     passInfo.ci = undefined
@@ -2287,7 +2348,7 @@ effect function round(id: string, probeModelHold: boolean = false) {
       const existing = (try entryOf(id)).pulls.find((held) => held.number === pull.number)
       const refusalText = existing?.refusal || existing?.said || ""
       const retryableMergeRefusal = state.why === "MergeRefused" && (!policyMergeRefusalPattern.test(refusalText) || staleOrConflictRefusalPattern.test(refusalText))
-      if (state.why === "OutOfAttempts" || retryableMergeRefusal) {
+      if (retriesWhenTheBaseAdvances(state) && (state.why === "OutOfAttempts" || retryableMergeRefusal)) {
         const nextBaseSha = advancedBases.get(pull.base) ?? ""
         try pr(id, pull.number, { type: "retry" })
         try sync(() => clearPullFlight(flight, id, pull.number))

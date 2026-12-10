@@ -592,6 +592,8 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
         if (typeof sent === "object" && sent !== null && "state" in sent && (sent.state === "closed" || sent.state === "open")) {
           if (pull.state !== "merged") pull.state = sent.state;
         }
+        if (typeof sent === "object" && sent !== null && "title" in sent && typeof sent.title === "string") pull.title = sent.title;
+        if (typeof sent === "object" && sent !== null && "body" in sent && typeof sent.body === "string") pull.body = sent.body;
         return answered(shownAlone(repo, pull, now));
       }
       if (ask.headers?.accept === "application/vnd.github.diff") return { status: 200, body: diffForPull(pull) };
@@ -654,6 +656,11 @@ function pullForSha(repo: SimRepo, sha: string): SimPull | undefined {
 }
 
 function gitMergeBase(copy: SimCopy, repo: SimRepo, rest: readonly string[], now: number) {
+  if (rest[0] === "HEAD" && rest.length === 2) {
+    const other = resolvedStart(copy, repo, rest[1] ?? "", now);
+    if (!other) return fatal(`Not a valid object name ${rest[1] ?? ""}`);
+    return ran(`${copy.lineage.filter((sha) => other.lineage.includes(sha)).at(-1) ?? other.head}\n`);
+  }
   if (rest[0] !== "--is-ancestor") return fatal(`unsupported merge-base args ${rest.join(" ")}`);
   const ancestorRef = rest[1] ?? "";
   const descendantRef = rest[2] ?? "HEAD";
@@ -882,12 +889,21 @@ export function git(github: SimGitHub, state: SimRepos): Part {
           return ran();
         case "merge-base":
           return gitMergeBase(copy, repo, rest, now);
+        case "rebase": {
+          if (!rest.includes("--signoff")) return fatal(`unsupported rebase args ${rest.join(" ")}`);
+          copy.head = mint(state);
+          copy.lineage = [...copy.lineage, copy.head];
+          if (copy.branch !== "") copy.branches[copy.branch] = { head: copy.head, lineage: [...copy.lineage] };
+          return ran();
+        }
         case "merge":
           return gitMerge(state, copy, repo, rest, now);
         case "push": {
-          const to = named(rest[0] ?? "");
-          const refspec = rest[1] ?? "";
-          const forced = refspec.startsWith("+") || rest.includes("--force");
+          const lease = rest.find((word) => word.startsWith("--force-with-lease="))?.split(":").at(-1);
+          const words = rest.filter((word) => !word.startsWith("--force-with-lease"));
+          const to = named(words[0] ?? "");
+          const refspec = words[1] ?? "";
+          const forced = refspec.startsWith("+") || rest.includes("--force") || lease !== undefined;
           const plain = refspec.replace(/^\+/, "");
           const paired = /^([^:]+):refs\/heads\/(.+)$/.exec(plain);
           const src = paired?.[1] ?? "HEAD";
@@ -907,6 +923,7 @@ export function git(github: SimGitHub, state: SimRepos): Part {
           const mayPush = (found: SimRepo | undefined) => login !== undefined && (found?.may[login] === "admin" || found?.may[login] === "push");
           if (!(mayPush(target) || (pull?.held.canModify && mayPush(pull.home)))) return fatal(`unable to access 'https://github.com/${to}.git/': The requested URL returned error: 403`);
           const there = latest(pull ? pull.held.pushes : target?.branches[branch] ?? [], now);
+          if (lease !== undefined && there && there.sha !== lease) return ran("", 1, ` ! [rejected]        ${src} -> ${branch} (stale info)\nerror: failed to push some refs to 'https://github.com/${to}.git'`);
           if (there && !forced && !source.lineage.includes(there.sha)) return ran("", 1, ` ! [rejected]        ${src} -> ${branch} (non-fast-forward)\nerror: failed to push some refs to 'https://github.com/${to}.git'`);
           const pushed: SimCommit = {
             sha: source.head, at: now, fate: pull && !pull.held.fixable ? (there?.fate ?? "fail") : "pass", parents: [...source.lineage],

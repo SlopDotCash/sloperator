@@ -494,6 +494,21 @@ export effect function review(handle: string, repo: string, number: number, sha:
   try github(handle, "POST", `/repos/${repo}/pulls/${number}/reviews`, { commit_id: sha, event: "COMMENT", body })
 }
 
+export effect function editPull(handle: string, repo: string, number: number, change: { readonly title?: string; readonly body?: string }) {
+  try validRepo(repo)
+  try github(handle, "PATCH", `/repos/${repo}/pulls/${number}`, change)
+}
+
+export effect function signOff(handle: string, dir: string, baseBranch: string) {
+  const from = try git(handle, dir, ["merge-base", "HEAD", `origin/${baseBranch}`], diffSeconds)
+  try git(handle, dir, ["rebase", "--signoff", "--rebase-merges", from], gitSeconds)
+}
+
+export effect function pushOver(handle: string, dir: string, to: string, branch: string, expected: string) {
+  if (!isValidRepo(to)) throw new GitFailed({ what: "git push", why: `invalid repository ${to}` })
+  try git(handle, dir, ["push", `--force-with-lease=refs/heads/${branch}:${expected}`, remote(to), `HEAD:refs/heads/${branch}`])
+}
+
 export effect function closePull(handle: string, repo: string, number: number) {
   try validRepo(repo)
   try github(handle, "PATCH", `/repos/${repo}/pulls/${number}`, { state: "closed" })
