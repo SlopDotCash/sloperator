@@ -836,3 +836,10 @@ page. The Worker checks that decision as well as direct access to `/demo`.
 A cold reload can briefly leave the browser without a button. The explorer
 now waits while the page mounts and requires navigation within five seconds.
 The production demo does not expose the exploration reader.
+
+The final integration run exposed one development-only mismatch. The CLI
+hot-update journey waited for the simulation module to be accepted by
+`main.tsx`. That boundary moved into `runtime.tsx` when the landing page
+became independent. The test now fetches both modules and checks the exact
+new accept path, retained field identity, focus, typed text and changed
+tool availability. The focused browser run passed after the correction.
