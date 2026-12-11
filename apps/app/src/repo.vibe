@@ -499,9 +499,39 @@ export effect function editPull(handle: string, repo: string, number: number, ch
   try github(handle, "PATCH", `/repos/${repo}/pulls/${number}`, change)
 }
 
+export function signedOffMessage(message: string, trailer: string): string {
+  const text = message.trimEnd()
+  if (text.split("\n").some((line) => line.trim() === trailer)) return message
+  const last = text.split(/\n\s*\n/).at(-1) ?? ""
+  const trailers = last.split("\n").every((line) => /^[A-Za-z][A-Za-z-]*: /.test(line.trim()))
+  return `${text}${trailers && text !== "" ? "\n" : "\n\n"}${trailer}\n`
+}
+
 export effect function signOff(handle: string, dir: string, baseBranch: string) {
+  const trailer = `Signed-off-by: ${handle} <${handle}@users.noreply.github.com>`
   const from = try git(handle, dir, ["merge-base", "HEAD", `origin/${baseBranch}`], diffSeconds)
-  try git(handle, dir, ["rebase", "--signoff", "--rebase-merges", from], gitSeconds)
+  const listed = try git(handle, dir, ["rev-list", "--reverse", "--topo-order", "--parents", `${from}..HEAD`], diffSeconds)
+  const rows = listed.split("\n").map((line) => line.trim().split(/\s+/)).filter((row) => (row[0] ?? "") !== "")
+  const mapped = new Map<string, string>()
+  let signed = 0
+  for (const [sha = "", ...parents] of rows) {
+    const message = try git(handle, dir, ["log", "-1", "--format=%B", sha], diffSeconds)
+    const after = signedOffMessage(message, trailer)
+    const newParents = parents.map((parent) => mapped.get(parent) ?? parent)
+    if (after === message && newParents.every((parent, index) => parent === parents[index])) {
+      mapped.set(sha, sha)
+      continue
+    }
+    if (after !== message) signed += 1
+    const tree = try git(handle, dir, ["rev-parse", `${sha}^{tree}`], diffSeconds)
+    const made = try git(handle, dir, ["commit-tree", tree, ...newParents.flatMap((parent) => ["-p", parent]), "-m", after], diffSeconds)
+    mapped.set(sha, made)
+  }
+  const last = rows.at(-1)?.[0] ?? ""
+  const head = mapped.get(last) ?? last
+  if (signed === 0 || head === last) return false
+  try git(handle, dir, ["reset", "--hard", head], diffSeconds)
+  return true
 }
 
 export effect function pushOver(handle: string, dir: string, to: string, branch: string, expected: string) {

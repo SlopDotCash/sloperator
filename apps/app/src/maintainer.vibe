@@ -133,6 +133,8 @@ const closeReasonLabels: Record<CloseReason, string> = {
   CustomRule: "matches custom close criteria",
 }
 const short = (sha: string) => sha.slice(0, 7)
+const madeBySloperator = (branch: string) => /^sloperator\/fix-(?:ci|issue)-/.test(branch)
+const onlyItsAuthorCanRewrite = /\b(?:squash|rebase|rewrite (?:the )?(?:commit )?history|force-push|interactive rebase|CLA)\b/i
 const asksForATitle = 'End your reply with one line of JSON and nothing after it: {"title":"..."}, the title of the pull request for this fix, written the way AGENTS.md and CONTRIBUTING.md ask pull request titles to be written.'
 const publishable = (text: string) => clean(text).slice(0, 2000)
 const titled = (text: string, fallback: string) => {
@@ -1123,7 +1125,7 @@ effect function reviewed(id: string, entry: ProjectEntry, now: Project, pull: Re
     const posts = postsAReview(postedVerdicts, verdict)
     const posted = posts ? try postReview(id, entry.handle, pull.number, pull.sha, body) : false
     const after = try pr(id, pull.number, { type: "judge", verdict, mayRun: boxless === "" && pushable, guardedPolicy: now.guardedPolicy, handlingMode: now.handlingMode })
-    const own = ownPullRequest(Repo.sameName(pull.author, entry.handle), !pull.fork && /^sloperator\/fix-(?:ci|issue)-/.test(pull.branch))
+    const own = ownPullRequest(Repo.sameName(pull.author, entry.handle), madeBySloperator(pull.branch), pull.fork)
     if (verdict === "AskAuthor" && after.stage === "WaitingForAuthor" && own) return try answeredAsAuthor(id, entry, pull, said)
     if (after.stage === "WaitingForAuthor") try note(id, `#${pull.number}: ${posted ? "review posted" : posts ? "the review could not be posted" : `the same review is already on ${short(pull.sha)}`}; waiting for author to push updates${!pushable && now.handlingMode === "FixAndMerge" ? ` (maintainer edits disabled on ${pull.branch})` : ""}`)
     else if (!posts) try note(id, `#${pull.number}: the same review is already on ${short(pull.sha)}, so none was posted again`)
@@ -1145,7 +1147,9 @@ effect function answeredAsAuthor(id: string, entry: ProjectEntry, pull: Repo.Pul
   const newTitle = title !== "" && title !== pull.title.trim() ? title : ""
   const newBody = body !== "" && body !== pull.body.trim() ? body : ""
   const signoff = said.signoff === true
-  if (said.other === true) return try gaveUpAsAuthor(id, pull.number, "the review also asks for a change Sloperator cannot make for its own pull request")
+  if (said.other === true || (said.reasons ?? []).some((reason) => onlyItsAuthorCanRewrite.test(reason))) {
+    return try gaveUpAsAuthor(id, pull.number, "the review also asks for a change Sloperator cannot make for its own pull request")
+  }
   if (authorOnlyOutcome(true, newTitle !== "" || newBody !== "" || signoff) !== "Found") {
     return try gaveUpAsAuthor(id, pull.number, "the review asks for a change only an author can make, and named none that would change anything")
   }
@@ -1164,16 +1168,22 @@ effect function answeredAsAuthor(id: string, entry: ProjectEntry, pull: Repo.Pul
     const slot = `pr-${pull.number}`
     const signed = effect {
       const { pullSha } = try Repo.fetchPullRefs(entry.handle, "maintainer", id, pull.number, pull.base, entry.base)
-      const wt = try Repo.openWorktree(entry.handle, "maintainer", id, slot, pullSha, pull.branch)
+      if (pullSha !== pull.sha) return "moved"
+      const wt = try Repo.openWorktree(entry.handle, "maintainer", id, slot, pull.sha, pull.branch)
       return try ensuring(effect {
-        try Repo.signOff(entry.handle, wt.dir, pull.base)
-        try Repo.pushOver(entry.handle, wt.dir, id, pull.branch, pullSha)
+        if (!(try Repo.signOff(entry.handle, wt.dir, pull.base))) return "unchanged"
+        try Repo.pushOver(entry.handle, wt.dir, id, pull.branch, pull.sha)
         return ""
       }, ignore(Repo.closeWorktree(entry.handle, "maintainer", id, slot)))
     } catch effect (error) => {
       if (error._tag !== "GitFailed" && !(error instanceof HostFailed) && !(error instanceof GitHubRefused)) throw error
       return "why" in error && typeof error.why === "string" ? publishable(error.why) : error._tag
     }
+    if (signed === "moved") {
+      try note(id, `#${pull.number}: new commits arrived before its sign-off; they are reviewed first`)
+      return false
+    }
+    if (signed === "unchanged") return try gaveUpAsAuthor(id, pull.number, "the review asks for a sign-off, but every commit already carries it")
     if (signed !== "") return try gaveUpAsAuthor(id, pull.number, `its commits could not be signed off: ${signed}`)
     try note(id, `#${pull.number}: Sloperator opened it, so it signed off its commits and pushed them`, "Good")
   }

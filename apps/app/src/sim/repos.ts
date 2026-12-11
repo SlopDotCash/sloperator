@@ -144,6 +144,8 @@ export interface SimRepos {
   readonly repos: Map<string, SimRepo>;
   readonly copies: Map<string, SimCopy>;
   readonly said: SimSaid[];
+  readonly messages: Map<string, string>;
+  readonly parentsOf: Map<string, string[]>;
 }
 
 export function mint(state: SimRepos): string {
@@ -179,7 +181,7 @@ export function simRepo(state: SimRepos, repo: Partial<SimRepo> & Pick<SimRepo, 
 }
 
 export function simRepos(): SimRepos {
-  const state: SimRepos = { origin: undefined, minted: 0, limited: false, repos: new Map(), copies: new Map(), said: [] };
+  const state: SimRepos = { origin: undefined, minted: 0, limited: false, repos: new Map(), copies: new Map(), said: [], messages: new Map(), parentsOf: new Map() };
   const engine = simRepo(state, {
     id: "ada-lovelace/difference-engine",
     may: { "ada-lovelace": "admin", "ada-at-work": "push" },
@@ -670,6 +672,56 @@ function gitMergeBase(copy: SimCopy, repo: SimRepo, rest: readonly string[], now
   return ran("", descendantLineage.includes(ancestor.head) ? 0 : 1);
 }
 
+function gitCommit(state: SimRepos, copy: SimCopy, rest: readonly string[]) {
+  if (!copy.dirty) return ran("nothing to commit, working tree clean\n", 1);
+  const before = copy.head;
+  copy.head = mint(state);
+  state.parentsOf.set(copy.head, [before]);
+  state.messages.set(copy.head, rest[rest.indexOf("-m") + 1] ?? "");
+  copy.lineage = [...copy.lineage, copy.head];
+  if (copy.branch !== "") copy.branches[copy.branch] = { head: copy.head, lineage: [...copy.lineage] };
+  copy.dirty = false;
+  return ran();
+}
+
+function gitRevList(state: SimRepos, copy: SimCopy, repo: SimRepo, rest: readonly string[]) {
+  const range = rest.find((word) => word.includes("..")) ?? "";
+  const from = range.split("..")[0] ?? "";
+  const onBranches = new Set(Object.values(repo.branches).flatMap((commits) => commits.map((commit) => commit.sha)));
+  const order: string[] = [];
+  const seen = new Set<string>();
+  const visit = (sha: string) => {
+    if (seen.has(sha) || sha === from || onBranches.has(sha)) return;
+    seen.add(sha);
+    for (const parent of state.parentsOf.get(sha) ?? []) visit(parent);
+    order.push(sha);
+  };
+  visit(copy.head);
+  const rows = order.map((sha) => [sha, ...(state.parentsOf.get(sha) ?? [])].join(" "));
+  return ran(rows.length === 0 ? "" : `${rows.join("\n")}\n`);
+}
+
+function gitCommitTree(state: SimRepos, rest: readonly string[]) {
+  const parents = rest.flatMap((word, index) => (rest[index - 1] === "-p" ? [word] : []));
+  const sha = mint(state);
+  state.parentsOf.set(sha, parents);
+  state.messages.set(sha, rest[rest.indexOf("-m") + 1] ?? "");
+  return ran(`${sha}\n`);
+}
+
+function gitResetHard(state: SimRepos, copy: SimCopy, sha: string) {
+  const kept = new Set<string>();
+  const walk = (at: string) => {
+    if (kept.has(at)) return;
+    kept.add(at);
+    for (const parent of state.parentsOf.get(at) ?? []) walk(parent);
+  };
+  walk(sha);
+  copy.head = sha;
+  copy.lineage = [...copy.lineage.filter((each) => kept.has(each) || !state.parentsOf.has(each)), ...[...kept].filter((each) => !copy.lineage.includes(each)).reverse()];
+  if (copy.branch !== "") copy.branches[copy.branch] = { head: copy.head, lineage: [...copy.lineage] };
+}
+
 function gitMerge(state: SimRepos, copy: SimCopy, repo: SimRepo, rest: readonly string[], now: number) {
   if (rest.includes("--abort")) {
     copy.merging = false;
@@ -684,6 +736,8 @@ function gitMerge(state: SimRepos, copy: SimCopy, repo: SimRepo, rest: readonly 
     return ran("CONFLICT (content): Merge conflict in src/mill.ts\nAutomatic merge failed; fix conflicts and then commit the result.\n", 1);
   }
   const sha = mint(state);
+  state.parentsOf.set(sha, [copy.head, target.head]);
+  state.messages.set(sha, `Merge ${ref}`);
   copy.head = sha;
   copy.lineage = [...new Set([...copy.lineage, ...target.lineage, sha])];
   if (copy.branch !== "") copy.branches[copy.branch] = { head: copy.head, lineage: [...copy.lineage] };
@@ -726,6 +780,7 @@ export function git(github: SimGitHub, state: SimRepos): Part {
           if (target === "HEAD") return ran(`${copy.head}\n`);
           if (target === "--is-inside-work-tree") return ran("true\n");
           if (target === "FETCH_HEAD") return ran(`${copy.fetched}\n`);
+          if (target.endsWith("^{tree}")) return ran(`tree-${target.slice(0, -"^{tree}".length)}\n`);
           const found = copy.branches[target] ?? copy.branches[target.replace(/^refs\/heads\//, "")];
           return found ? ran(`${found.head}\n`) : ran("true\n");
         }
@@ -824,6 +879,7 @@ export function git(github: SimGitHub, state: SimRepos): Part {
           return fatal(`unknown worktree command ${sub}`);
         }
         case "log": {
+          if (rest.includes("--format=%B")) return ran(`${state.messages.get(rest.at(-1) ?? "") ?? ""}\n`);
           const range = rest.at(-1) ?? "";
           const sha = range.includes("..") ? (range.split("..").at(-1) ?? "") : range;
           const pull = pullForSha(repo, sha);
@@ -844,6 +900,9 @@ export function git(github: SimGitHub, state: SimRepos): Part {
           return ran(diffForPull(pull));
         }
         case "reset":
+          if (rest[0] === "--hard" && /^[0-9a-f]{7,40}$/.test(rest[1] ?? "")) gitResetHard(state, copy, rest[1] ?? "");
+          copy.dirty = false;
+          return ran();
         case "clean":
           copy.dirty = false;
           return ran();
@@ -881,21 +940,13 @@ export function git(github: SimGitHub, state: SimRepos): Part {
         case "add": return ran();
         case "status": return ran(copy.dirty ? " M src/columns.ts\n" : "");
         case "commit":
-          if (!copy.dirty) return ran("nothing to commit, working tree clean\n", 1);
-          copy.head = mint(state);
-          copy.lineage = [...copy.lineage, copy.head];
-          if (copy.branch !== "") copy.branches[copy.branch] = { head: copy.head, lineage: [...copy.lineage] };
-          copy.dirty = false;
-          return ran();
+          return gitCommit(state, copy, rest);
+        case "rev-list":
+          return gitRevList(state, copy, repo, rest);
+        case "commit-tree":
+          return gitCommitTree(state, rest);
         case "merge-base":
           return gitMergeBase(copy, repo, rest, now);
-        case "rebase": {
-          if (!rest.includes("--signoff")) return fatal(`unsupported rebase args ${rest.join(" ")}`);
-          copy.head = mint(state);
-          copy.lineage = [...copy.lineage, copy.head];
-          if (copy.branch !== "") copy.branches[copy.branch] = { head: copy.head, lineage: [...copy.lineage] };
-          return ran();
-        }
         case "merge":
           return gitMerge(state, copy, repo, rest, now);
         case "push": {
