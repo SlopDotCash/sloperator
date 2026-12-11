@@ -1,0 +1,73 @@
+name: Verify macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      check:
+        description: Check Apple submission status or launch the public download
+        type: choice
+        required: true
+        options: [submission, download]
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  submission:
+    if: github.event_name == 'workflow_dispatch' && inputs.check == 'submission'
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check recent Sloperator submissions without resubmitting
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          xcrun notarytool history --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --output-format json |
+            jq -er '[.history[] | select(.name | test("^Sloperator.*[.](zip|dmg)$"; "i"))]
+              | sort_by(.createdDate) | reverse | .[:5][] | [.createdDate, .name, .status] | @tsv'
+
+  launch:
+    if: inputs.check == 'download' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the public installer
+        env:
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$TEAM"
+          curl -fsSL --retry 3 "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/latest" -o latest.json
+          tag=$(jq -er '.tag_name' latest.json)
+          dmg="Sloperator-${tag#v}-universal.dmg"
+          digest=$(jq -er --arg dmg "$dmg" '.assets[] | select(.name == $dmg) | .digest' latest.json)
+          curl -fsSL --retry 3 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/Sloperator.dmg" -o Sloperator.dmg
+          echo "${digest#sha256:}  Sloperator.dmg" | shasum -a 256 -c -
+          codesign --verify --strict Sloperator.dmg
+          spctl --assess --type open --context context:primary-signature --verbose=2 Sloperator.dmg
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$RUNNER_TEMP/image" Sloperator.dmg
+          trap 'hdiutil detach "$RUNNER_TEMP/image"' EXIT
+          app="$RUNNER_TEMP/Sloperator.app"
+          ditto "$RUNNER_TEMP/image/Sloperator.app" "$app"
+          codesign --verify --deep --strict "$app"
+          codesign -dvv "$app" 2>&1 | grep -Fx "TeamIdentifier=$TEAM"
+          spctl --assess --type execute --verbose=2 "$app"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = cash.slop.sloperator
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "${tag#v}"
+          echo "Verified $tag ($digest)"
+      - name: Launch Sloperator on a clean Mac
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/Sloperator.app"
+          exe=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
+          "$app/Contents/MacOS/$exe" &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
+          sleep 20
+          kill -0 "$pid"
+          lsof -a -p "$pid" -U | grep -F '/tmp/cash_slop_sloperator_si.sock'
