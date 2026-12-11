@@ -3261,7 +3261,7 @@ it.effect('CI fixer blocks pushing or opening a PR when only tool-owned files li
   }
 })
 
-it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview waits for author without nagging NeedsPerson and auto-merges on push (including after CI failure or merge conflict), FixAndMerge auto-fixes insiders while parking unfixable guarded outside PRs in WaitingForAuthor, and a PR needing a change only its author can make waits for the author in both modes, is never approved, and is reviewed again once its title is edited, while a PR Sloperator opened itself gets its description rewritten or its commits signed off by Sloperator, one try per pass, or goes to the person, never waiting on itself, and nobody else's sloperator/ branch is touched (spec/app/maintainer/pr.md, "A pull request Sloperator opened itself never waits for its author"; spec/app/maintainer/index.md, "The person chooses whether Sloperator fixes pull requests itself or leaves a review for the author"; spec/app/maintainer/pr.md, "A change only its author can make waits for the author, and is never approved"; spec/app/maintainer/pr.md, "An approval is for the commits that were reviewed, and guarded pull requests follow the project's guarded-file policy"; spec/app/maintainer/pr.md, "An approved pull request whose CI fails is fixed like any other"; spec/app/maintainer/pr.md, "A merge conflict on an approved pull request is resolved as a fix")`, () => effect {
+it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview waits for author without nagging NeedsPerson and auto-merges on push (including after CI failure or merge conflict), FixAndMerge auto-fixes insiders while parking unfixable guarded outside PRs in WaitingForAuthor, and a PR needing a change only its author can make waits for the author in both modes, is never approved, and is reviewed again once its title is edited, while a PR Sloperator opened itself gets its description rewritten or its commits signed off by Sloperator, one try per pass, keeping its base merges and never overwriting a push made during or after its review, or goes to the person (already signed off, or asked to squash), never waiting on itself, and nobody else's PR, fork or non-fix branch is touched (spec/app/maintainer/pr.md, "A pull request Sloperator opened itself never waits for its author"; spec/app/maintainer/index.md, "The person chooses whether Sloperator fixes pull requests itself or leaves a review for the author"; spec/app/maintainer/pr.md, "A change only its author can make waits for the author, and is never approved"; spec/app/maintainer/pr.md, "An approval is for the commits that were reviewed, and guarded pull requests follow the project's guarded-file policy"; spec/app/maintainer/pr.md, "An approved pull request whose CI fails is fixed like any other"; spec/app/maintainer/pr.md, "A merge conflict on an approved pull request is resolved as a fix")`, () => effect {
   const leaked = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
   const { sim, layer } = following([
     { number: 201, title: "Outside fix in LeaveReview", author: "outside-dev", association: "CONTRIBUTOR", headRepo: "outside-dev/engine", branch: "fix-me", rounds: ["fix", "approve"] },
@@ -3372,29 +3372,76 @@ it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview wa
     { number: 306, title: "fix: CI on develop", author: "ada-lovelace", branch: "sloperator/fix-ci-develop-4", rounds: ["author"] },
     { number: 307, title: "fix: carry the tens (#8)", author: "ada-lovelace", branch: "sloperator/fix-issue-8", rounds: ["author", "author", "author", "author"] },
     { number: 308, title: "fix: an idea", branch: "sloperator/fix-issue-9", rounds: ["author", "approve"] },
-  ], (_, world) => { world.vendors.spends.Claude = { session: 0, long: 0 } })
+    { number: 309, title: "fix: try an idea", author: "ada-lovelace", branch: "sloperator/try-idea", rounds: ["author", "approve"] },
+    { number: 310, title: "fix: from a fork", author: "ada-lovelace", headRepo: "ada-lovelace/engine-fork", branch: "sloperator/fix-issue-10", rounds: ["author", "approve"] },
+    { number: 311, title: "fix: CI on main again", author: "ada-lovelace", branch: "sloperator/fix-ci-main-11", rounds: ["author", "approve"] },
+    { number: 312, title: "fix: CI on main, signed", author: "ada-lovelace", branch: "sloperator/fix-ci-main-12", rounds: ["author"] },
+    { number: 313, title: "fix: CI on main, squashed", author: "ada-lovelace", branch: "sloperator/fix-ci-main-13", rounds: ["author"] },
+    { number: 314, title: "fix: CI on main once more", author: "ada-lovelace", branch: "sloperator/fix-ci-main-14", rounds: ["author", "approve"] },
+  ], (found, world) => {
+    world.vendors.spends.Claude = { session: 0, long: 0 }
+    const base = found.branches.main?.at(-1)?.sha ?? ""
+    const p305 = found.pulls.find((held) => held.number === 305)
+    if (p305) {
+      const first = mint(world.repos)
+      const merged = mint(world.repos)
+      p305.pushes = [{ sha: first, at: -20, fate: "pass" }, { sha: merged, at: -10, fate: "pass" }]
+      world.repos.parentsOf.set(first, [base])
+      world.repos.parentsOf.set(merged, [first, base])
+      world.repos.messages.set(first, "Fix CI on main")
+      world.repos.messages.set(merged, "Merge main into the fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
+    }
+    const p312 = found.pulls.find((held) => held.number === 312)
+    const signedSha = p312?.pushes.at(-1)?.sha ?? ""
+    world.repos.parentsOf.set(signedSha, [base])
+    world.repos.messages.set(signedSha, "Fix CI on main\n\nSigned-off-by: ada-lovelace <ada-lovelace@users.noreply.github.com>")
+  })
+  const trailer = "Signed-off-by: ada-lovelace <ada-lovelace@users.noreply.github.com>"
+  let pushedMeanwhile = ""
+  spawning(fixAndMerge.sim, (command) => {
+    if (pushedMeanwhile === "" && command.program === "git" && command.args.includes("commit-tree") && command.args.some((arg) => arg.includes("pr-311"))) {
+      const p311 = simPullOf(fixAndMerge.sim, 311)
+      pushedMeanwhile = mint(fixAndMerge.sim.repos)
+      p311?.pushes.push({ sha: pushedMeanwhile, at: 1, fate: "pass" })
+    }
+    return undefined
+  })
   const asOwnAuthor: Record<number, object> = {
     304: { verdict: "author", reasons: ["The description must say which issue it fixes."], body: "Fixes #7\n\nCounts the carries." },
     305: { verdict: "author", reasons: ["Every commit needs a DCO sign-off."], signoff: true },
     306: { verdict: "author", reasons: ["Retitle it and squash the history into one commit."], title: "fix: CI on develop is green", other: true },
     307: { verdict: "author", reasons: ["The description must say which issue it fixes."], body: "Fixes #8" },
     308: { verdict: "author", reasons: ["The description must say which issue it fixes."], body: "Fixes #9" },
+    309: { verdict: "author", reasons: ["The description must say which issue it fixes."], body: "Fixes #11" },
+    310: { verdict: "author", reasons: ["The description must say which issue it fixes."], body: "Fixes #10" },
+    311: { verdict: "author", reasons: ["Every commit needs a DCO sign-off."], signoff: true },
+    312: { verdict: "author", reasons: ["Every commit needs a DCO sign-off."], signoff: true },
+    313: { verdict: "author", reasons: ["Squash these commits into one before merging."], title: "fix: CI on main is green" },
+    314: { verdict: "author", reasons: ["Every commit needs a DCO sign-off."], signoff: true },
   }
   const askedOwnAuthor = new Set<number>()
-  for (const number of [304, 305, 306, 307, 308]) {
+  for (const number of [304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314]) {
     replying(fixAndMerge.sim, `Review pull request #${number} of`, () => {
       if (number !== 307 && askedOwnAuthor.has(number)) return undefined
       askedOwnAuthor.add(number)
       return `It needs its author.\n\n${JSON.stringify(asOwnAuthor[number])}`
     })
   }
+  let pushedAfterReview = ""
+  spawning(fixAndMerge.sim, (command) => {
+    if (pushedAfterReview === "" && askedOwnAuthor.has(314) && command.program === "git" && command.args.includes("fetch") && command.args.some((arg) => arg.includes("pull/314/head"))) {
+      pushedAfterReview = mint(fixAndMerge.sim.repos)
+      simPullOf(fixAndMerge.sim, 314)?.pushes.push({ sha: pushedAfterReview, at: 1, fate: "pass" })
+    }
+    return undefined
+  })
   provide fixAndMerge.layer {
     try begun()
     try Maintainer.setWaitForCi(id, false)
     try Maintainer.tick()
     const mode = (try Maintainer.projectNow(id)).handlingMode
     const states = [try pull(301), try pull(302), try pull(303), fate(fixAndMerge.sim, 303)]
-    const needs = (try needsNow()).filter((need) => need.area === "Maintainer" && !need.text.includes("#306"))
+    const needs = (try needsNow()).filter((need) => need.area === "Maintainer" && /#30[123]\b/.test(need.text))
     try later("31 seconds")
     try later("31 seconds")
     for (let pass = 0; pass < 3; pass += 1) try later("31 seconds")
@@ -3404,6 +3451,20 @@ it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview wa
       try pull(306), fate(fixAndMerge.sim, 306), simPullOf(fixAndMerge.sim, 306)?.title,
       try pull(307), fate(fixAndMerge.sim, 307), simPullOf(fixAndMerge.sim, 307)?.body,
       try pull(308), fate(fixAndMerge.sim, 308), simPullOf(fixAndMerge.sim, 308)?.body,
+      try pull(309), simPullOf(fixAndMerge.sim, 309)?.body,
+      try pull(310), simPullOf(fixAndMerge.sim, 310)?.body,
+      try pull(311), (simPullOf(fixAndMerge.sim, 311)?.pushes ?? []).map((commit) => commit.sha === pushedMeanwhile ? "theirs" : "first"),
+      try pull(312), fate(fixAndMerge.sim, 312),
+      try pull(313), simPullOf(fixAndMerge.sim, 313)?.title,
+      try pull(314), (simPullOf(fixAndMerge.sim, 314)?.pushes ?? []).map((commit) => commit.sha === pushedAfterReview ? "theirs" : "first"),
+    ]
+    const signedHead = simPullOf(fixAndMerge.sim, 305)?.pushes.at(-1)?.sha ?? ""
+    const signedParents = fixAndMerge.sim.repos.parentsOf.get(signedHead) ?? []
+    const keptBase = fixAndMerge.sim.repos.repos.get(id)?.branches.main?.some((commit) => commit.sha === signedParents[1]) === true
+    const signedHistory = [
+      signedParents.length, keptBase,
+      [signedHead, signedParents[0] ?? ""].map((sha) => (fixAndMerge.sim.repos.messages.get(sha) ?? "").split("\n").filter((line) => line === trailer).length),
+      (fixAndMerge.sim.repos.messages.get(signedHead) ?? "").endsWith("Co-Authored-By: Claude <noreply@anthropic.com>\n" + trailer + "\n"),
     ]
     const review302 = posted(fixAndMerge.sim, 302)[0] ?? ""
     try Effect.try(() => assert.deepStrictEqual(
@@ -3413,6 +3474,7 @@ it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview wa
         needs,
         review302.includes("- .github/workflows/ci.yml has no test that fails without the fix."),
         ownPulls,
+        signedHistory,
       ],
       [
         "FixAndMerge",
@@ -3426,11 +3488,18 @@ it.effect(`Outside PR reviews post full cleaned bulleted reasons, LeaveReview wa
         true,
         [
           "Merged Passing head 0 approved 0 attempts 1 NoReason", "merged after 2 reviews and 1 pushes", "Fixes #7\n\nCounts the carries.",
-          "Merged Pending head 1 approved 1 attempts 1 NoReason", "merged after 2 reviews and 2 pushes",
+          "Merged Pending head 1 approved 1 attempts 1 NoReason", "merged after 2 reviews and 3 pushes",
           "NeedsPerson NoChecks head 0 approved -1 attempts 0 AuthorOnly", "open after 1 reviews and 1 pushes", "fix: CI on develop",
           "NeedsPerson NoChecks head 0 approved -1 attempts 1 AuthorOnly", "open after 2 reviews and 1 pushes", "Fixes #8",
           "WaitingForAuthor NoChecks head 0 approved -1 attempts 0 NoReason", "open after 1 reviews and 1 pushes", "",
+          "WaitingForAuthor NoChecks head 0 approved -1 attempts 0 NoReason", "",
+          "WaitingForAuthor NoChecks head 0 approved -1 attempts 0 NoReason", "",
+          "Merged Passing head 1 approved 1 attempts 0 NoReason", ["first", "theirs"],
+          "NeedsPerson NoChecks head 0 approved -1 attempts 0 AuthorOnly", "open after 1 reviews and 1 pushes",
+          "NeedsPerson NoChecks head 0 approved -1 attempts 0 AuthorOnly", "fix: CI on main, squashed",
+          "Merged Passing head 1 approved 1 attempts 0 NoReason", ["first", "theirs"],
         ],
+        [2, true, [1, 1], true],
       ],
     ))
   }

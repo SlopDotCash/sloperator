@@ -151,7 +151,8 @@ pure val eval_witness_canEdited =
 ### A pull request Sloperator opened itself never waits for its author
 
 Sloperator's own pull requests are the ones its project's GitHub account
-opened on a branch Sloperator made for an issue or a failing CI run. When a
+opened, from the repository itself and not a fork, on a branch Sloperator
+made for an issue or a failing CI run. When a
 review asks one of them for what only its author can give, Sloperator gives
 it, and that counts as one of its tries: it rewrites the title or description
 on GitHub when the review names a different one, or signs off its own commits
@@ -163,10 +164,11 @@ so does running out of tries. It never waits for an author who is itself, and
 nobody else's pull request is ever rewritten this way.
 
 ```quint
-pure def ownPullRequest(openedByThisAccount: bool, onABranchSloperatorMade: bool): bool =
-  openedByThisAccount and onABranchSloperatorMade
-pure def lawOnlySloperatorsOwnBranchesAreItsOwn(openedByThisAccount: bool, onABranchSloperatorMade: bool): bool =
-  ownPullRequest(openedByThisAccount, onABranchSloperatorMade) iff (openedByThisAccount and onABranchSloperatorMade)
+pure def ownPullRequest(openedByThisAccount: bool, onABranchSloperatorMade: bool, fromAFork: bool): bool =
+  openedByThisAccount and onABranchSloperatorMade and not(fromAFork)
+pure def lawNobodyElsesPullRequestIsItsOwn(openedByThisAccount: bool, onABranchSloperatorMade: bool, fromAFork: bool): bool =
+  (not(openedByThisAccount) or not(onABranchSloperatorMade) or fromAFork) implies
+    not(ownPullRequest(openedByThisAccount, onABranchSloperatorMade, fromAFork))
 pure def authorOnlyOutcome(own: bool, canGive: bool): Stage =
   if (not(own)) WaitingForAuthor else if (canGive) Found else NeedsPerson
 pure def lawOwnPullRequestsNeverWaitForTheirAuthor(own: bool, canGive: bool): bool =
