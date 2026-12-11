@@ -526,9 +526,11 @@ function claudeReading(out: string, now: number): Reading | undefined {
   }
 }
 
-function agyReading(output: AgyUsageOutput): Reading | undefined {
-  if (output.status !== "SUCCESS") return undefined
-  const groups = output.command?.data?.groups ?? []
+function isGeminiGroup(group: AgyGroup): boolean {
+  return /gemini/i.test(group.name ?? "") || (group.buckets ?? []).some((bucket) => /gemini/i.test(bucket.id ?? ""))
+}
+
+function readAgyGroups(groups: readonly AgyGroup[]): Reading | undefined {
   let session: number | undefined = undefined
   let sessionReset = 0
   let long: number | undefined = undefined
@@ -537,7 +539,8 @@ function agyReading(output: AgyUsageOutput): Reading | undefined {
   for (const group of groups) {
     for (const bucket of group.buckets ?? []) {
       if (bucket.disabled || typeof bucket.remaining_fraction !== "number" || !Number.isFinite(bucket.remaining_fraction)) continue
-      const used = Math.round((1 - bucket.remaining_fraction) * 100)
+      const remaining = Math.min(1, Math.max(0, bucket.remaining_fraction))
+      const used = Math.round((1 - remaining) * 100)
       const resets = dated(bucket.reset_time ?? "")
       if (bucket.window === "5h") {
         if (session === undefined || used > session || (used === session && resets > sessionReset)) {
@@ -559,6 +562,17 @@ function agyReading(output: AgyUsageOutput): Reading | undefined {
     ...(session !== undefined ? { session, sessionReset } : {}),
     ...(long !== undefined ? { long, longReset, longDays } : {}),
   }
+}
+
+function agyReading(output: AgyUsageOutput): Reading | undefined {
+  if (output.status !== "SUCCESS") return undefined
+  const groups = output.command?.data?.groups ?? []
+  const geminiGroups = groups.filter(isGeminiGroup)
+  if (geminiGroups.length > 0) {
+    const reading = readAgyGroups(geminiGroups)
+    if (reading !== undefined) return reading
+  }
+  return readAgyGroups(groups)
 }
 
 effect function reported(entry: AccountEntry) {
