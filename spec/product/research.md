@@ -777,3 +777,30 @@ sets overlap. The simulated services allow interrupting a merge, replacing
 a head or revoking consent at deterministic points. They give no evidence
 that a particular live account has the permissions to perform these
 operations. A remote request already accepted cannot be recalled.
+
+### Second review of 92421f4
+
+For the second pass a different reviewer followed each engine area from
+its model predicate to the last external write. The key question was what
+could change between reads even when the first check succeeded. The file
+locations below refer to the first implementation commit. The four built
+prototype pages also loaded in Chromium without script exceptions. The
+first-run page stayed empty while the other entries populated accounts,
+three followed repositories and a funded queue asynchronously.
+
+| Area | Failure at the first implementation checkpoint | Required behavior and regression |
+|---|---|---|
+| Merge identity | A PR can be retargeted without a push. The directory lacks the reviewed base and `maintainer.vibe` around 1528 and 1680 only compares the base to the latest listing. | Bind approval to the target and source head, including crash recovery. Retarget a pending approval to a branch with a guarded diff and require fresh review. |
+| Review and fix | A running agent can outlive a change to mode, guarded policy, draft status or project hold. See `maintainer.vibe` around 1067–1227 and 1365–1383. A manual close also treats an unavailable read as open and a merged PR as closed. | Recheck authority at the write boundary. Drop a stale verdict or patch. Confirm a desktop close as in the terminal and reconcile the live outcome. |
+| CI | In `repo.vibe` around 378 an active workflow can mask an independent failure. With waiting disabled that can allow a merge. A run requiring approval also looks like ordinary pending work. In `maintainer.vibe` around 551–603 an unreadable proposal or absent checks can erase a failing branch's repair budget. | Exercise concurrent independent checks and genuine reruns separately. Identify required manual approval without expanding automation authority. Preserve attempts through missing evidence on a proposed fix until the outcome is known. |
+| Issues | Triage in `maintainer.vibe` around 2047 can post a conclusion about an edited or closed issue, or one the project stopped watching. | Change the issue or setting during the agent call and require a fresh snapshot before accepting the verdict or publishing. |
+| Contribution | `contributor.vibe` around 377–418 can reuse a project's inventory for a replacement repository. A paginated proof read and an agent's assertion that a test ran leave room for obsolete or unsupported evidence around 641–719. | Exercise repository replacement, missing or negative evidence and a changed PR. Require current identity, target and body before editing a PR. Bind evidence to the work actually observed. |
+| Disk and consent | `traces.vibe` around 412–441 marks discard before unlink and treats any read error as empty during recovery. The loop can also expire one grant twice. | Inject disk failures, retain recoverable content and allow retry. Keep a single expiration path. A granted or disabled queue should not ask again while an upload waits. |
+| Usage and identity | `accounts.vibe` around 371 and 868 loses the distinction between a past reset and no known reset. In `github.vibe` around 398–451 a late 401 or CLI refresh can affect a replacement sign-in. `world.ts` around 410–504 protects child records more consistently than roots. | Try staggered reset times, a late rejection after replacement, removal during refresh and damaged membership records. Preserve recoverable storage and rebuild from readable records. |
+| Interface | `ask.tsx` can move to index −1 while the list is loading. A late `TracesArea.tsx` read can replace another prompt. Expanding all retained traces mounts an unbounded set of rows. | Move during loading and then select the first result. Tie a read to the same prompt through cancellation. Keep older rows accessible on demand. |
+
+GitHub can still change after a final GET. A merge can pin a commit and
+a review can name a commit. A description update cannot make intervening
+human edits impossible. Keep the final read as close to the write as
+possible and refuse to act on an incomplete response. The controlled
+journeys exercise known orderings, not every network interleaving.
