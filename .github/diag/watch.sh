@@ -26,6 +26,18 @@ for n in $(seq 1 "$ROUNDS"); do
     hung=1
     echo "::error::round $n hung after $LIMIT s"
     ps -axo pid,ppid,etime,state,%cpu,command | grep -E 'vibelang|spec|turbo|node' | grep -v grep | cut -c1-300 | tee "$DIAG/ps-$n.txt"
+    lsof -U -n > "$DIAG/lsof-unix-$n.txt" 2>&1
+    for v in $(pgrep -f "bin/vibelang.real"); do
+      parent=$(ps -o ppid= -p "$v" | tr -d ' ')
+      sample "$parent" 3 -file "$DIAG/sample-parent-$n-$parent.txt" >/dev/null 2>&1
+      lsof -n -p "$parent" > "$DIAG/lsof-parent-$n-$parent.txt" 2>&1
+      for peer in $(lsof -n -a -p "$v" -d 0 | awk 'NR>1 {print $NF}' | sed 's/^->//'); do
+        echo "== stdin of $v: peer $peer is held by:"; grep -F "$peer" "$DIAG/lsof-unix-$n.txt"
+        self=$(lsof -n -a -p "$v" -d 0 | awk 'NR>1 {print $(NF-1)}')
+        echo "== and its own end $self appears in:"; grep -F "$self" "$DIAG/lsof-unix-$n.txt"
+      done | tee "$DIAG/holders-$n.txt"
+      echo "== parent $parent sample (top)"; grep -E "uv_run|kevent|spawn|SpawnSync|uv__|write|read" "$DIAG/sample-parent-$n-$parent.txt" | head -40
+    done
     for v in $(pgrep -f "bin/vibelang"); do
       sample "$v" 3 -file "$DIAG/sample-$n-$v.txt" >/dev/null 2>&1
       lsof -p "$v" > "$DIAG/lsof-$n-$v.txt" 2>&1
