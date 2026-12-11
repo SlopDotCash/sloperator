@@ -230,17 +230,20 @@ jobs:
           printf '%s\n' "$dmg_info" | grep -q 'Timestamp=' || { echo "::error::Sloperator.dmg is missing a secure timestamp"; exit 1; }
 
           if [ "$NOTARY_MODE" = api-key ]; then
-            xcrun notarytool submit release/Sloperator.dmg \
-              --key "$API_KEY_PATH" \
-              --key-id "$API_KEY" \
-              --issuer "$API_ISSUER" \
-              --wait
+            notary_auth=(--key "$API_KEY_PATH" --key-id "$API_KEY" --issuer "$API_ISSUER")
           else
-            xcrun notarytool submit release/Sloperator.dmg \
-              --apple-id "$APPLE_ID" \
-              --password "$APPLE_PASSWORD" \
-              --team-id "$APPLE_TEAM_ID" \
-              --wait
+            notary_auth=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+          fi
+          notary_json="$(xcrun notarytool submit release/Sloperator.dmg "${notary_auth[@]}" --output-format json --wait)"
+          printf '%s\n' "$notary_json"
+          notary_status="$(printf '%s' "$notary_json" | jq -r '.status // empty')"
+          notary_id="$(printf '%s' "$notary_json" | jq -r '.id // empty')"
+          if [ "$notary_status" != Accepted ]; then
+            echo "::error::Apple notarization for Sloperator.dmg did not succeed (status: ${notary_status:-unknown}, id: ${notary_id:-none})"
+            if [ -n "$notary_id" ]; then
+              xcrun notarytool log "$notary_id" "${notary_auth[@]}" || true
+            fi
+            exit 1
           fi
 
           xcrun stapler staple release/Sloperator.dmg
@@ -259,17 +262,20 @@ jobs:
           if [ -n "$API_KEY_PATH" ]; then
             rm -f "$API_KEY_PATH"
           fi
-      - run: cp release/Sloperator.dmg "release/Sloperator-${{ steps.version.outputs.version }}-universal.dmg"
+      - run: |
+          cp release/Sloperator.dmg "release/Sloperator-${{ steps.version.outputs.version }}-universal.dmg"
+          cmp -s release/Sloperator.dmg "release/Sloperator-${{ steps.version.outputs.version }}-universal.dmg"
+          (cd release && shasum -a 256 Sloperator.dmg "Sloperator-${{ steps.version.outputs.version }}-universal.dmg" > SHA256SUMS-macos.txt && cat SHA256SUMS-macos.txt)
       - uses: actions/upload-artifact@v7
         with:
           name: Sloperator-${{ steps.version.outputs.version }}-universal
-          path: release/*.dmg
+          path: release/*
           if-no-files-found: error
       - if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "$GITHUB_REF_NAME" release/*.dmg --clobber
+          gh release upload "$GITHUB_REF_NAME" release/* --clobber
 
   linux:
     needs: prepare
