@@ -1,13 +1,15 @@
 // spec/app/contributor/index.md, "Story: Contribute where it pays most"; spec/app/contributor/item.md, "Story: Do everything there is to do"; spec/app/traces/index.md, "Story: Store my traces in slop.cash"
 import { Alert, Button, Checkbox, Dialog, DialogContent, DialogTitle, EmptyState, Input, Label, Select, Textarea, cn } from "@repo/ui";
-import { ChevronDown, ChevronRight, CircleDollarSign } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleDollarSign, X } from "lucide-react";
 import { useState } from "react";
 import { useMachine as useBoat } from "../../gen/app__boat.react.ts";
 import { useMachine as useQueue } from "../../gen/app__contributor.react.ts";
 import type { Queue } from "../../gen/app__contributor.ts";
 import { useMachine as useItem } from "../../gen/app__contributor__item.react.ts";
 import { maxAttempts } from "../../gen/app__contributor__item.ts";
+import { defaultModel } from "../../gen/app__maintainer.ts";
 import { useMachine as useTrace } from "../../gen/app__traces.react.ts";
+import * as Accounts from "../accounts.vibe";
 import * as Contributor from "../contributor.vibe";
 import * as Traces from "../traces.vibe";
 import type { FundedEntry, ItemEntry, TraceEntry } from "../world.ts";
@@ -138,7 +140,7 @@ function TraceRow({ entry, opening, onOpen, onAskRemove }: TraceRowProps) {
             {choices.share && <Button variant="outline" size="sm" disabled={disabled} aria-label={`Share the trace of ${ref} with slop.cash`} onClick={() => void act(Traces.share(entry.id))}>Share</Button>}
             {choices.remove && (
               <Tip text="Remove cleaned trace from this computer" align="end">
-                <Button variant="ghost" size="sm" disabled={disabled} aria-label={`Remove the trace of ${ref} from this computer`} onClick={() => onAskRemove(entry, state.stage === "Stored")}>Remove</Button>
+                <Button variant="ghost" size="sm" className="w-8 px-0" disabled={disabled} aria-label={`Remove the trace of ${ref} from this computer`} onClick={() => onAskRemove(entry, state.stage === "Stored")}><X size={16} aria-hidden="true" /></Button>
               </Tip>
             )}
           </div>
@@ -227,8 +229,8 @@ function RecentTraces({ traces, waitingCount }: { traces: readonly TraceEntry[];
               : "Deletes the cleaned trace file from this computer."}
           </p>
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setRemoving(undefined)}>Keep</Button>
-            <Button variant="destructive" onClick={() => void confirmRemove()}>Remove from this computer</Button>
+            <Button variant="ghost" onClick={() => setRemoving(undefined)}>Cancel</Button>
+            <Button variant="destructive" onClick={() => void confirmRemove()}>Confirm</Button>
           </div>
         </DialogContent>
       </Dialog>
@@ -247,6 +249,7 @@ function SettingsForm({ acting, queueTraces, waitingCount }: { acting: Acting; q
   const removed = settings.account !== "" && !accounts.some((account) => account.id === settings.account);
   const changed = model.trim() !== settings.model || prompt !== settings.prompt;
   const boatSignedIn = boat?.link === "SignedIn";
+  const starter = accounts.find((account) => account.id === settings.account)?.provider ?? Accounts.cycleProviders.find((provider) => accounts.some((account) => account.provider === provider)) ?? "Claude";
   const sharing = settings.traces && queueTraces;
   return (
     <form aria-label="Contributor settings" className="grid grid-cols-1 gap-x-4 gap-y-4 rounded-lg border border-border bg-card p-5 sm:grid-cols-2" onSubmit={(event) => { event.preventDefault(); void act(Contributor.configure({ model: model.trim(), prompt })); }}>
@@ -286,7 +289,7 @@ function SettingsForm({ acting, queueTraces, waitingCount }: { acting: Acting; q
         </div>
         <div className="flex min-w-40 flex-1 flex-col gap-1.5">
           <Label htmlFor="contributor-model" className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">Model</Label>
-          <Input id="contributor-model" className="font-mono" value={model} placeholder="CLI default" onChange={(event) => setModel(event.target.value)} />
+          <Input id="contributor-model" className="font-mono" value={model} placeholder={`${defaultModel(starter)} (default)`} onChange={(event) => setModel(event.target.value)} />
         </div>
       </div>
       <div className="flex flex-col gap-1.5 sm:col-span-2">
@@ -307,8 +310,7 @@ function SettingsForm({ acting, queueTraces, waitingCount }: { acting: Acting; q
           disabled={busy}
           onCheckedChange={(checked) => void act(Contributor.configure({ traces: checked === true }))}
         />
-        <Label htmlFor="contributor-traces">Store contribution traces in slop.cash, private and for good</Label>
-        <span className="text-xs text-muted-foreground">A qualifying trace doubles the Points of its pull request. Nothing is sold. Stored traces cannot be deleted from slop.cash.</span>
+        <Label htmlFor="contributor-traces">Store contribution traces</Label>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4 sm:col-span-2">
         <div>
@@ -325,12 +327,7 @@ function ContributorHeaderBeat({ state, held, fallbackAt }: { state: Queue; held
   const lastStep = state.beat > 0 ? state.beat : fallbackAt;
   if (lastStep <= 0) return null;
   const running = contributorShown(state, held, now, fallbackAt);
-  return (
-    <span className="inline-flex items-center gap-2 font-mono text-xs text-muted-foreground tabular-nums">
-      <Dot tone={running.tone} label={running.said} align="end" />
-      <time aria-label="Last step">{clock(lastStep)}</time>
-    </span>
-  );
+  return <Dot tone={running.tone} label={running.said} align="end" />;
 }
 
 function ContributorStatusBanner({ state, held, fallbackAt, next, hasFunded }: { state: Queue; held: string; fallbackAt: number; next: number; hasFunded: boolean }) {

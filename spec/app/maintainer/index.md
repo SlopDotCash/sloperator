@@ -19,8 +19,8 @@ Why: [PRD, Maintainer](../../product/prd.md#maintainer).
 ### A project is its settings and what its loop is doing
 
 Sloperator offers only repositories where the active GitHub account may
-merge. A project starts unfollowed and stopped, with no model or
-instructions of its own, no custom close or issue criteria, not watching
+merge. A project starts unfollowed and stopped, with no instructions of its
+own, no custom close or issue criteria, not watching
 issues, and no branch watched: cycling across all signed-in providers when an
 account runs out, waiting for CI before it merges, not fixing CI, working on
 this Mac, never running an outsider's code here, fixing and merging pull
@@ -28,7 +28,8 @@ requests that need changes automatically when allowed, letting insiders'
 guarded-file changes be auto-fixed and merged while holding outsiders'
 guarded-file changes for the person, and running up to ten pull-request, issue
 and CI jobs in parallel. A maintainer run's trace always stays on this Mac,
-cleaned ([Traces](../traces/index.md)). Following it changes nothing else.
+cleaned ([Traces](../traces/index.md)). Following it gives it its provider's
+default model and changes nothing else.
 
 ```quint
 import index as A from "../accounts/index"
@@ -63,8 +64,15 @@ pure val parallelValues = Set(1, 4, 10)
 pure val atValues = Set(5, 60, 300)
 pure val holdValues = Set(NotHeld, NoAccount, OutOfUsage, ModelUnavailable)
 
+pure def defaultModel(provider: A::Provider): str =
+  if (provider == A::Claude) "opus"
+  else if (provider == A::ChatGPT) "gpt-6.2-sol"
+  else if (provider == A::Grok) "grok-4.7"
+  else "gemini-4-neon-high"
+
 pure def canFollow(p: Project): bool = not(p.followed)
-pure def follow(p: Project): Project = { ...p, followed: true }
+pure def follow(p: Project): Project =
+  { ...p, followed: true, model: if (p.model == "") defaultModel(p.provider) else p.model }
 ```
 
 ### The person chooses the subscription and the model for each project
@@ -72,7 +80,10 @@ pure def follow(p: Project): Project = { ...p, followed: true }
 The provider is one they hold an account with, and the model one that
 provider's plan offers; Sloperator lists both from what is signed in. With no
 account named, the project starts on whichever of that provider's accounts is
-active, so it follows a switch.
+active, so it follows a switch. Until the person chooses, each provider has a
+default model: the latest Opus on Claude (`opus`), Sol 6.2 on ChatGPT
+(`gpt-6.2-sol`), Grok 4.7 on Grok Build (`grok-4.7`) and Neon on Antigravity
+(`gemini-4-neon-high`). Contributing with no model chosen uses the same ones.
 
 ```quint
 pure def canSetAgent(p: Project, provider: A::Provider, account: str, model: str): bool = p.followed and model != ""
@@ -87,8 +98,8 @@ how far Sloperator cycles: `CycleAccount` stays on the selected account only;
 `CycleProvider` cycles through every ready account of the same provider;
 `CycleAll` (the default) cycles through the starting provider's ready accounts
 first and then ready accounts across the other providers (Claude, ChatGPT,
-Antigravity, and Grok when held), never passing one provider's model name to
-another provider.
+Antigravity, and Grok when held), each on its own default model, never passing
+one provider's model name to another provider.
 
 ```quint
 pure def canSetCycleScope(p: Project, scope: CycleScope): bool =

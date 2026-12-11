@@ -14,6 +14,7 @@ export default {
     "**/generated/**",
     "**/storybook-static/**",
     "**/target/**",
+    "prototype/**",
   ],
   rules: {
     "at-rule-no-unknown": [true, { ignoreAtRules: ["source"] }],

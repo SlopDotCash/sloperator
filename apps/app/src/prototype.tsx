@@ -1,0 +1,23 @@
+import { Layer, ManagedRuntime } from "effect";
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { atWork } from "./atwork.vibe";
+import { World } from "./engine.vibe";
+import { simulatedHost } from "./host.sim.vibe";
+import { run } from "./loop.vibe";
+import "./main.css";
+import { simulation } from "./sim/index.ts";
+import { memoryStorage } from "./sim/storage.ts";
+import { App } from "./ui/App.tsx";
+import { Here } from "./ui/here.ts";
+import { views } from "./ui/route.ts";
+import { worldOver } from "./world.ts";
+
+const mount = document.getElementById("root");
+if (!mount) throw new Error("Missing #root element");
+const start = views.find((view) => view === mount.dataset.start);
+const world = worldOver(memoryStorage());
+const engine = ManagedRuntime.make(Layer.mergeAll(Layer.succeed(World, world), simulatedHost(simulation(), 300)));
+engine.runFork(run());
+if (start) engine.runFork(atWork());
+createRoot(mount).render(<StrictMode><Here value={{ world, engine, simulated: true }}><App start={start} /></Here></StrictMode>);

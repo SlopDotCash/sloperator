@@ -206,7 +206,7 @@ it('Asks what to do when the active account runs out and switching is off, and s
 
 it('Connects boat.dev and shows its sizes and boxes (spec/app/boat/index.md, "Story: Connect boat.dev"; spec/app/boat/index.md, "Story: Give each job a machine that fits it"; spec/app/boat/box.md, "Story: Run a job off my Mac")', async () => {
   const tui = start();
-  await tui.sees("b connect boat.dev", 3000).catch(async () => { await tui.focusOn("boat.dev"); });
+  await tui.sees("b sign in", 3000).catch(async () => { await tui.focusOn("boat.dev"); });
   await tui.focusOn("boat.dev");
   await tui.press("b");
   await tui.time("3 seconds");

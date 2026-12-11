@@ -65,8 +65,8 @@ export function ContributorArea({ height, active }: { height: number; active: bo
   });
   rows.push({
     id: "settings/model",
-    line: <Text>  Model <Text color="cyan">{settings.model === "" ? "the account's default" : settings.model}</Text></Text>,
-    enter: { key: "enter", label: "change", run: () => asker.ask({ kind: "Typing", label: "Model (empty for the account's default)", initial: settings.model, done: (model) => void act(Contributor.configure({ model: model.trim() })) }) },
+    line: <Text>  Model <Text color="cyan">{settings.model === "" ? "the provider's default" : settings.model}</Text></Text>,
+    enter: { key: "enter", label: "change", run: () => asker.ask({ kind: "Typing", label: "Model (empty for the provider's default)", initial: settings.model, done: (model) => void act(Contributor.configure({ model: model.trim() })) }) },
   });
   rows.push({
     id: "settings/prompt",
@@ -85,7 +85,7 @@ export function ContributorArea({ height, active }: { height: number; active: bo
   const sharing = settings.traces && state.traces;
   rows.push({
     id: "settings/traces",
-    line: <Text>  <Text color={sharing ? "green" : "gray"}>{sharing ? "[x]" : "[ ]"}</Text> Store contribution traces in slop.cash, private and for good{waitingCount > 0 ? <Text color="yellow"> · {waitingCount} waiting (4 shows them)</Text> : null}</Text>,
+    line: <Text>  <Text color={sharing ? "green" : "gray"}>{sharing ? "[x]" : "[ ]"}</Text> Store contribution traces{waitingCount > 0 ? <Text color="yellow"> · {waitingCount} waiting (4 shows them)</Text> : null}</Text>,
     actions: busy ? [] : [{ key: " ", label: sharing ? "stop storing traces" : "store traces", run: () => void act(Contributor.configure({ traces: !sharing })) }],
   });
   rows.push(...slopRows);

@@ -489,17 +489,16 @@ describe("project CLI", () => {
       const browser = await chromium.launch();
       try {
         const page = await browser.newPage();
-        await page.goto(url);
-        await page.getByRole("button", { name: /try interactive demo/i }).first().click();
-        const ghPath = () => page.getByText(/^gh version .*\/bin\/gh$/).textContent();
-        await expect.poll(ghPath, { timeout: 10_000 }).toContain("/usr/local/bin/gh");
+        await page.goto(new URL("/demo", url).href);
+        const boat = page.getByRole("button", { name: /^(Sign in to boat\.dev|Install boat)$/ });
+        await expect.poll(() => boat.textContent(), { timeout: 10_000 }).toBe("Sign In");
         await page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name: "Contributor" }).click();
         await page.getByLabel("Model").fill("claude-opus-4-6");
         await page.evaluate(() => Object.assign(window, { typedInto: document.activeElement }));
         const host = path.join(app, "src/host.sim.vibe");
         const rewired = nextHmrMessage(socket, (message) => message.type === "full-reload" || message.updates?.some((update) => update.path === "/src/main.tsx") === true);
         const applied = page.waitForEvent("console", (message) => message.text().includes("hot updated: /src/host.sim.vibe via /src/main.tsx"));
-        fs.writeFileSync(host, fs.readFileSync(host, "utf8").replace('return known ? `/usr/local/bin/${program}` : ""', 'return known ? `/opt/sloperated/bin/${program}` : ""'));
+        fs.writeFileSync(host, fs.readFileSync(host, "utf8").replace('return known ? `/usr/local/bin/${program}` : ""', 'return known && program !== "boat" ? `/usr/local/bin/${program}` : ""'));
         expect((await rewired).updates?.filter((update) => update.path.endsWith(".tsx")).map((update) => `${update.path} takes ${update.acceptedPath ?? ""}`).sort())
           .toEqual(["/src/main.tsx takes /src/host.sim.vibe"]);
         await applied;
@@ -508,7 +507,7 @@ describe("project CLI", () => {
           return { kept: "typedInto" in window && window.typedInto === field, typed: field?.value, focused: document.activeElement === field };
         })).toEqual({ kept: true, typed: "claude-opus-4-6", focused: true });
         await page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name: "Accounts" }).click();
-        await expect.poll(ghPath, { timeout: 10_000 }).toContain("/opt/sloperated/bin/gh");
+        await expect.poll(() => boat.textContent(), { timeout: 10_000 }).toBe("Install boat");
       } finally {
         await browser.close();
       }

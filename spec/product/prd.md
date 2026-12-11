@@ -42,7 +42,7 @@ no server of Sloperator's own.
 
 | The brief says | What is true | What Sloperator does |
 |---|---|---|
-| "Trace contributors earn a share of any data sales." | slop.cash retired trace data sales on 30 Nov 2026. Under its trace contract v4 no trace is exported or sold. A qualifying trace instead doubles the author's Points for the pull request it belongs to. | Contributor's trace option label says "doubles the Points of its pull request" and says nothing about sales. |
+| "Trace contributors earn a share of any data sales." | slop.cash retired trace data sales on 30 Nov 2026. Under its trace contract v4 no trace is exported or sold. A qualifying trace instead doubles the author's Points for the pull request it belongs to. | Contributor's trace option says nothing about sales. |
 | Traces are stored in slop.cash by default, for everything. | slop.cash accepts a trace only for a contributor run that opened exactly one pull request. It has no trace path for maintainer work. | A single trace storage option lives on Contributor and is on by default. A maintainer run's trace, and a contribution that opened no pull request, stay on the Mac, cleaned and ready. |
 | Usage is "5-hour and weekly" for every provider. | Claude, ChatGPT and Antigravity have a five-hour and weekly window, though some plans (such as ChatGPT Pro or Antigravity Free/Plus) have no five-hour limit. Grok Build has one pool per week or month. | Each account shows the windows its provider reports, hiding the five-hour bar when a plan has none, and naming the long window by its length: Weekly, Daily or Monthly. |
 | Automatic switching between accounts. | No vendor permits rotating accounts to outrun limits in writing, and OpenAI's terms (rate-limit circumvention) and Anthropic's usage policy (multiple accounts bypassing guardrails) speak against it ([research, risks](./research.md#11-risks-and-terms-of-service)). VibeCloud (hosted multi-tenant cloud) disables silent rotation for this reason; Sloperator runs locally on one person's own Mac with their own subscriptions. | It is built as asked and on by default on this Mac; every switch is shown, logged and notified, and can be turned off per provider. The owner accepts the account-suspension risk. |
@@ -69,7 +69,7 @@ shows the older XEmbed tray icon) closing the window quits instead, and a window
 menu's Quit (Ctrl+Q) always quits. The same
 engine runs in a browser on a simulated host, with fake vendor CLIs, GitHub,
 boat and slop.cash at the process and HTTP boundary: that build is the
-prototype, the test double, and what app.slop.cash serves.
+prototype Studio shows, the test double, and what app.slop.cash serves.
 
 ## Screens
 
@@ -93,9 +93,9 @@ the menu bar; the loops go on.
 
 | Sidebar item | What it shows |
 |---|---|
-| **Accounts** | Split directly into three inline sections (no "Add account" modal): **GitHub** (accounts held, active mark, lapsed warnings, sign-in via `app.slop.cash` OAuth callback or `gh` import, make active, remove, and inline `gh`/`git` CLI status with one-click install), **LLM providers** (Claude, ChatGPT, Grok Build, Antigravity — each with inline CLI status/auto-install, one-click use of an existing local CLI sign-in on this Mac, inline add/sign-in, automatic switching toggle, five-hour and long-window usage bars with reset times, expiry, make active, sign in again, remove), and **boat.dev** (connection status, connect/cancel/sign out, inline `boat` CLI status/auto-install, plan machine sizes/prices, and active boxes with phase, idle time, up time, estimated cost, and stop). |
+| **Accounts** | Three sections, where each product has a single **Sign In** button, and each provider and boat.dev its logo: **GitHub** (accounts held, active mark, lapsed warnings, a Sign In dialog offering the `app.slop.cash` browser sign-in or an account `gh` is signed in to, make active, remove, and an **Install git** button only while `git` is missing), **LLM providers** (Claude, ChatGPT, Grok Build, Antigravity — each with a green **Installed** tag once its CLI is found, and an **Install** button in place of Sign In until it is; a Sign In dialog offering the sign-in already on this Mac or the browser; automatic switching toggle, five-hour and long-window usage bars with reset times, expiry, make active, sign in again, remove), and **boat.dev** (a green **Installed** or red **Not installed** tag, an **Install boat** button in place of Sign In until it is installed, sign in/cancel/sign out, plan machine sizes/prices, and active boxes with phase, idle time, up time, estimated cost, and stop). |
 | **Maintainer** | The followed repositories with live dot status indicators (with hover tooltips for status and open/working/approved/waiting counts). Follow a repository. Selecting one opens its project detail. |
-| **Contributor** | The on/off switch; the funded projects in pool order with each one's pool, and whether it has work left or is worked dry; the project in hand; its inventory of work items by kind and stage; contributor settings including the single consolidated option to store contribution traces in slop.cash; a compact recent traces list (open cleaned file, withhold, share again, discard from Mac); and an inline slop.cash approval prompt shown only when traces wait to be uploaded. |
+| **Contributor** | The on/off switch; the funded projects in pool order with each one's pool, and whether it has work left or is worked dry; the project in hand; its inventory of work items by kind and stage; contributor settings including the single option to store contribution traces; a compact recent traces list (open cleaned file, withhold, share again, discard from Mac); and an inline slop.cash approval prompt shown only when traces wait to be uploaded. |
 
 ### Project detail
 
@@ -110,7 +110,7 @@ The same layout for a maintainer project and a contributor project.
 
 Every loop shows that it is running.
 
-- **Heartbeat.** Each pass of a loop marks the time. The screen shows the time of the last mark. After two minutes without one, the project is shown as **stalled**, with the time of the last mark, and never as watching or working.
+- **Heartbeat.** Each pass of a loop marks the time. A project shows the time of the last mark. After two minutes without one, the project is shown as **stalled**, with the time of the last mark, and never as watching or working.
 - **Phase.** A loop is stopped, watching, working or held. Working names the one thing in hand. Held always names its cause: no account signed in with the provider, every account out of usage, no GitHub account, or no network.
 - **Per-project log.** Every state change is written to the project's log before the action it leads to, so the log is never behind what happened. A line carries the time, the subject (a pull request, a branch, a work item, a box), what happened and why. The agent's own messages and tool calls for a run are read from that run's trace on the Mac and can be opened from the log line.
 - **What a log line never contains:** a token, or an environment value.
@@ -120,7 +120,7 @@ Every loop shows that it is running.
 ## First run
 
 1. The person opens Sloperator. The main window opens on **Accounts**, showing three clear sections: **GitHub**, **LLM providers**, and **boat.dev** (optional).
-2. Each section automatically checks its required CLI(s) (`gh`/`git`, `claude`/`codex`/`grok`/`agy`, `boat`). When a CLI is missing, an **Install** button appears right next to the provider/section; clicking it runs the installation automatically, streams status live, and reports the result and installed path.
+2. Each section automatically checks its required CLI(s) (`git`, `claude`/`codex`/`grok`/`agy`, `boat`). When a provider's or boat's CLI is missing, an **Install** button stands in place of its **Sign In**; a missing `git` adds an **Install git** button to the GitHub section. Clicking it runs the installation, streams status live, and says why when it fails.
 3. Once a GitHub account and an LLM provider account are added, the person switches to **Maintainer** to follow a repository or **Contributor** to turn contributing on. Nothing runs until a project is started or the contributor is turned on.
 
 ## Accounts
@@ -160,8 +160,8 @@ Usage is a whole percent of a window as the provider reports it, or unknown.
 
 **Add an account.**
 
-1. In the **LLM providers** section of **Accounts**, the person picks a provider's inline add action (no modal). If that provider's CLI is missing, an **Install** button appears next to it to install the CLI automatically and report where it was installed.
-2. Sloperator makes the account's directory and runs the provider's own sign-in command in it. The provider's page opens in the browser; where the provider gives a code to paste back, Sloperator shows an inline field for it.
+1. In the **LLM providers** section of **Accounts**, the person picks a provider's **Sign In**. If that provider's CLI is missing, an **Install** button stands in its place and installs the CLI. Sign In opens a dialog offering the sign-in already on this Mac, where there is one, and the browser.
+2. Sloperator makes the account's directory and runs the provider's own sign-in command in it. The provider's page opens in the browser; where the provider gives a code to paste back, the dialog shows a field for it. Closing the dialog leaves the sign-in going; Sign In opens it again.
 3. The person signs in on the provider's page.
 4. The account appears, signed in, with a dash in each window: nothing is known about its usage yet.
 5. The first account of a provider becomes the active one. So does one added while automatic switching is on and work waits on a spent account: the waiting work moves to it at once.
@@ -209,7 +209,7 @@ Usage is a whole percent of a window as the provider reports it, or unknown.
 
 **Remove.**
 
-1. The person picks an account and "Remove".
+1. The person picks the X on an account's row, then **Confirm**.
 2. Its usage is forgotten, its directory deleted, and the provider's CLI is asked to sign out there.
 3. If it was active, another becomes active, a ready one first. With none left there is no active account, and work for that provider waits for a sign-in.
 
@@ -221,8 +221,8 @@ Usage is a whole percent of a window as the provider reports it, or unknown.
 | Account | ready (signed in with room), spent (ran out or lapsed) |
 | Roster, per provider | no accounts; active with room; active spent and asking; active spent, question dismissed |
 
-Empty and error states: no accounts; CLI not installed (inline Install button
-with live progress and result/path report); usage unknown (dash); provider
+Empty and error states: no accounts; CLI not installed (an Install button in
+place of Sign In, with live progress); usage unknown (dash); provider
 unreachable (last reading kept, with its age); sign-in abandoned (nothing
 added).
 
@@ -251,15 +251,15 @@ every fork or pull request the contributor opens use the active account.
 
 **Add an account.**
 
-1. In the **GitHub** section of **Accounts**, the person picks "Sign in with GitHub" (no manual OAuth client ID is needed).
+1. In the **GitHub** section of **Accounts**, the person picks **Sign In** and, in its dialog, the browser (no manual OAuth client ID is needed).
 2. Sloperator starts a 5-minute OAuth flow on `app.slop.cash` and opens the authorization page in the browser.
 3. The person approves on github.com and is redirected to `app.slop.cash`'s callback, which exchanges the code once and hands the token back to Sloperator on its next poll.
 4. The account GitHub says it is appears in the list, named by its login. The token goes to the macOS Keychain, never into Sloperator's record. The first account added becomes active.
 5. One sign-in runs at a time. The person can abandon it; a flow that ran out or was refused is abandoned the same way.
 6. Signing in again to an account already held only replaces its token.
 
-**Import from gh.** Where the `gh` command is signed in, "Import from gh"
-lists its accounts; picking one records that account and reads its token via
+**Import from gh.** Where the `gh` command is signed in, the Sign In dialog
+lists its accounts too; picking one records that account and reads its token via
 `gh auth token --user <login>` when needed, with no code to enter. Sloperator
 never changes which account `gh` itself uses.
 
@@ -267,7 +267,7 @@ never changes which account `gh` itself uses.
 after that is done under it; a turn already running finishes under the
 account it started with.
 
-**Remove.** The person picks an account and "Remove"; its token is deleted
+**Remove.** The person picks the X on an account's row, then **Confirm**; its token is deleted
 from the Keychain. If it was active, the account added first among those left
 becomes active. With none left there is no active account, and work that
 needs GitHub waits: projects show "Held: no GitHub account".
@@ -299,7 +299,7 @@ instead of on the Mac, sized to the job, and see what it costs.
 
 **Sign in to boat.**
 
-1. In the **boat.dev** section of **Accounts**, the person picks "Connect boat.dev". If the `boat` command is missing, an inline **Install boat** button runs the installer automatically and reports where it was installed.
+1. In the **boat.dev** section of **Accounts**, the person picks **Sign In**. If the `boat` command is missing, an **Install boat** button stands in its place and runs the installer.
 2. Sloperator runs boat's own sign-in command; boat's page opens in the browser.
 3. The person signs in there. Sloperator never holds a boat token.
 4. The boat.dev section shows who is signed in, the plan's sizes, and active boxes. "Run in a container" is now offered in project settings.
@@ -357,8 +357,7 @@ drop. The job is not lost: it is placed again as a new job.
 | Box | none, starting, idle, busy, stopping |
 | Placement | on this Mac, in a box |
 
-Empty and error states: boat not installed; signed out ("Connect boat.dev to
-run work off this Mac"); no boxes yet; start failed (reason from boat);
+Empty and error states: boat not installed; signed out; no boxes yet; start failed (reason from boat);
 box lost.
 
 ### Out of scope
@@ -402,7 +401,7 @@ where the rules hand a pull request or issue over.
 | Setting | Default | Meaning |
 |---|---|---|
 | Subscription & starting account | Claude (active) | Pick which provider and starting account to run first; with none named, starts on that provider's active account. |
-| Model | none | One that provider's plan offers. A project cannot start without one. |
+| Model | the provider's default | One that provider's plan offers. The defaults are `opus` on Claude, `gpt-6.2-sol` on ChatGPT, `grok-4.7` on Grok Build and `gemini-4-neon-high` on Antigravity. |
 | Account cycling | All | `Account` stays on the selected account; `Provider` cycles all ready accounts of the same provider; `All` cycles across Claude, ChatGPT/Codex, and Antigravity (and Grok when held), never passing one provider's model to another. |
 | My instructions | empty | Added after the repository's own; they come last and win. |
 | PR close criteria | empty | Custom prompt criteria for closing pull requests (or recommending closure under `LeaveReview`) alongside `CONTRIBUTING.md` and `AGENTS.md`. |
@@ -494,8 +493,7 @@ waits for the person.
 
 Empty and error states: no repositories the active GitHub account may merge
 ("Sign in to a GitHub account that maintains a repository"); no open pull
-requests ("Watching. Nothing to do."); no model chosen (Start disabled, with
-why); model no longer offered by the plan (held, with the model named).
+requests ("Watching. Nothing to do."); model no longer offered by the plan (held, with the model named).
 
 ### Out of scope
 
@@ -615,7 +613,7 @@ person discards that copy. Discarding never touches what slop.cash holds.
 ### What storing one means
 
 - Storing in slop.cash is controlled by the single option on **Contributor**, **on until the person turns it off**.
-- slop.cash keeps a stored trace private and **for good**: it has no way to delete one. The option's label says so.
+- slop.cash keeps a stored trace private and **for good**: it has no way to delete one.
 - A stored trace that qualifies **doubles the Points** of the pull request it belongs to. Nothing is sold and no share of sales is paid; that part of the original brief is no longer true ([above](#where-the-brief-and-reality-differ)).
 - slop.cash takes a trace only for a run that opened exactly one pull request. A maintainer's run, and a contribution that opened none (a review, added proof, dropped work), stay on this Mac, cleaned and ready.
 
@@ -647,7 +645,7 @@ The pull request is never touched by that.
 
 1. The person turns the option off for a project.
 2. Everything not yet stored stays on this Mac; a trace already cleaned goes back to kept.
-3. Nothing leaves with the option off. A trace already stored cannot be taken back, and the screen says so.
+3. Nothing leaves with the option off. A trace already stored cannot be taken back.
 4. A withheld trace that has not been stored can be shared again; it is then cleaned and stored like any other.
 
 **Discarding.** The person can remove the copy on this Mac of a trace that
@@ -674,7 +672,10 @@ uncleaned trace; approving the slop.cash sign-in on the person's behalf.
 
 ## The web build
 
-app.slop.cash serves the same UI with the same engine on a simulated host:
+app.slop.cash opens on a page that says what Sloperator does, shows its
+Accounts, Maintainer and Contributor screens in turn, and downloads it for
+macOS, Arch and Debian. At /demo, which nothing links to, it serves the same
+UI with the same engine on a simulated host:
 made-up accounts, repositories, boxes and funded projects, with usage that
 climbs, accounts that run out and switch, pull requests that move through
 their stages and logs that scroll. It is a demonstration. It signs in to

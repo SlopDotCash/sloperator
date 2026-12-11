@@ -110,7 +110,7 @@ function settingsRows({ id, state, accounts, asker, acting, can, boatOffered }: 
           const [named = "", account = ""] = picked.split(":");
           const provider = Accounts.cycleProviders.find((each) => each === named);
           if (!provider || (provider === state.provider && account === state.account)) return;
-          save(provider, account, provider === state.provider && state.model !== "" ? state.model : Words.models[provider][0] ?? "");
+          save(provider, account, provider === state.provider && state.model !== "" ? state.model : ProjectSpec.defaultModel(provider));
         } }) },
         { key: "c", label: "cycle across", run: () => asker.ask({ kind: "Choosing", title: "When an account runs out, cycle across", options: Words.cycleOptions.map((option) => ({ id: option.value, label: option.label, detail: option.tip })), empty: "", pick: (picked) => { const scope = Words.cycleOptions.find((option) => option.value === picked)?.value; if (scope && scope !== state.cycleScope) void acting.act(Maintainer.setCycleScope(id, scope)); } }) },
         { key: "m", label: "model", run: () => chooseModel(state.provider, state.account) },

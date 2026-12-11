@@ -22,7 +22,7 @@ function cliRow(program: Cli, tools: CliTools, emphasized: boolean): Row {
   } else if (!entry.checked || entry.phase === "checking") {
     line = <Text><Said tone="Idle">◌</Said> {program} checking…</Text>;
   } else if (installed) {
-    line = <Text><Dot tone="Ok" /> {program} <Text color="gray">{entry.cli.version !== "" ? `${entry.cli.version} · ${entry.cli.path}` : entry.cli.path}</Text></Text>;
+    line = <Text><Dot tone="Ok" /> {program} <Text color="green">installed</Text></Text>;
     actions.push({ key: "c", label: `check ${program} again`, run: () => { void tools.check(program); } });
   } else {
     const failed = entry.phase === "failed";
@@ -252,10 +252,10 @@ export function AccountsArea({ height, active }: { height: number; active: boole
     await boatSigning.act(Boat.signIn());
   };
   const boatActions: Action[] = [];
-  if (boat.can({ type: "startSignIn" }) && !boatSigning.busy && tools.state.boat.phase !== "installing") boatActions.push({ key: "b", label: "connect boat.dev", run: () => void connect() });
+  if (boat.can({ type: "startSignIn" }) && !boatSigning.busy && tools.state.boat.phase !== "installing") boatActions.push({ key: "b", label: "sign in", run: () => void connect() });
   if (boat.can({ type: "abandonSignIn" })) boatActions.push({ key: "x", label: "cancel", run: () => void boatActing.act(Boat.abandonSignIn()) });
   if (boat.can({ type: "signOut" })) boatActions.push({ key: "O", label: "sign out", run: () => void boatActing.act(Boat.signOut()) });
-  rows.push({ id: "boat", line: <Text><Text bold>boat.dev</Text> <Text color="gray">· {signedIn ? boatEntry.who || "connected" : link.link === "SigningIn" ? "signing in…" : "optional: run builds, tests and outside code in cloud containers"}</Text></Text>, actions: boatActions });
+  rows.push({ id: "boat", line: <Text><Text bold>boat.dev</Text> <Text color="gray">{signedIn ? `· ${boatEntry.who || "connected"}` : link.link === "SigningIn" ? "· signing in…" : ""}</Text></Text>, actions: boatActions });
   rows.push(cliRow("boat", tools, needsCli.includes("boat") || boatEntry.missing));
   rows.push(...failureRow("boat", boatSigning.failed || boatActing.failed, boatSigning.failed ? boatSigning.why : boatActing.why));
   if (link.link === "SigningIn") {

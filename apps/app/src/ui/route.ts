@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from "react";
 
+export const views = ["Accounts", "Maintainer", "Contributor"] as const;
+export type View = (typeof views)[number];
+
 const listeners = new Set<() => void>();
 
 function notify(): void {

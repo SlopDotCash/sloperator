@@ -6,7 +6,7 @@ import { Machine as Item, canFind, makesCode, maxAttempts, maxRefusals, todo } f
 import type { Item as ItemState } from "../gen/app__contributor__item.effect.vibe"
 import { Machine as GitHubAccounts, usable as githubUsable } from "../gen/app__github.effect.vibe"
 import { placeFor } from "../gen/app__boat.effect.vibe"
-import { CannotConfine, confines, resolveChoice, runAgent, type Confinement, type Done } from "./agent.vibe"
+import { CannotConfine, ModelUnavailable, confines, resolveChoice, runAgent, type Confinement, type Done } from "./agent.vibe"
 import * as Boat from "./boat.vibe"
 import { clean } from "./clean.ts"
 import { World, edit, lastObject, listed, note, seconds, within } from "./engine.vibe"
@@ -114,6 +114,7 @@ const causes: Record<string, string> = {
 function causeOf(error: { readonly _tag: string; readonly why?: unknown }): string {
   if (error instanceof HostFailed) return reasonOf(error) === "Offline" ? "No network" : error.why
   if (error instanceof GitHubRefused) return error.status === 401 ? "GitHub no longer accepts the account's sign-in" : describeGitHubRefusal(error.status, error.body)
+  if (error instanceof ModelUnavailable) return `Model ${error.model} is not available: choose another`
   if (error._tag === "Held" && typeof error.why === "string") return error.why
   return causes[error._tag] ?? "Something went wrong"
 }
