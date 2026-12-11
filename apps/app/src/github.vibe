@@ -549,6 +549,7 @@ export effect function takeFromThisMac(handle: string) {
   }, (exit) => effect {
     if (Exit.isFailure(exit)) try ignore(send({ type: "abandonSignIn" }))
   })
+  return handle
 }
 
 export effect function choose(handle: string) {

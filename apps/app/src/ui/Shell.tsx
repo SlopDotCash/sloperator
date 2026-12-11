@@ -5,7 +5,7 @@ import { navigateTo, useIsDemoRoute } from "./route.ts";
 
 function BrowserShell() {
   const demo = useIsDemoRoute();
-  return demo ? <App onExitDemo={() => navigateTo("/")} /> : <LandingPage onTryDemo={() => navigateTo("/demo")} />;
+  return demo ? <App onExitDemo={() => navigateTo("/")} /> : <LandingPage />;
 }
 
 export function Shell() {

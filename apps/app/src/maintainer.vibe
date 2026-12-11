@@ -67,6 +67,7 @@ interface Flight {
   readonly issueBackoff: Map<string, BackoffEntry>
   readonly transientSkips: Map<string, { readonly sha: string; readonly count: number }>
   readonly modelHold: Map<string, ModelHoldEntry>
+  readonly modelMissing: Map<string, string>
   readonly expectedChecks: Map<string, { readonly sha: string; readonly count: number }>
   readonly mergeableDefer: Map<string, { readonly sha: string; readonly count: number }>
   readonly approvedRuns: Set<string>
@@ -162,6 +163,7 @@ function flightOf(world: WorldShape) {
     issueBackoff: new Map(),
     transientSkips: new Map(),
     modelHold: new Map(),
+    modelMissing: new Map(),
     expectedChecks: new Map(),
     mergeableDefer: new Map(),
     approvedRuns: new Set(),
@@ -2417,7 +2419,10 @@ effect function attempted(id: string, flight: Flight, at: number, probeModelHold
     return "NotHeld" as Hold
   } catch effect (error) => {
     if (error instanceof HostFailed && reasonOf(error) === "Offline") return "Offline" as Hold
-    if (error instanceof ModelUnavailable) return "ModelUnavailable" as Hold
+    if (error instanceof ModelUnavailable) {
+      try sync(() => { flight.modelMissing.set(id, error.model) })
+      return "ModelUnavailable" as Hold
+    }
     if (error._tag === "NoAccount" || error._tag === "OutOfUsage" || error._tag === "NoGitHub") return error._tag
     if (error instanceof GitHubRefused && error.status === 401) return "NoGitHub" as Hold
     if (error instanceof GitHubRefused && isRateLimitRefusal(error.status, error.body)) {
@@ -2488,7 +2493,7 @@ effect function pass(id: string, flight: Flight) {
     OutOfUsage: outOfUsageText,
     NoGitHub: "its GitHub account is not signed in",
     Offline: "the network is unreachable",
-    ModelUnavailable: `model ${last.model} is not available`,
+    ModelUnavailable: `model ${flight.modelMissing.get(id) ?? last.model} is not available`,
   }
   try doing(id, "", 0)
   try note(id, `Held: ${words[cause]}`, "Bad")

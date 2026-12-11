@@ -1,0 +1,16 @@
+import * as Accounts from "./accounts.vibe"
+import * as Boat from "./boat.vibe"
+import * as Contributor from "./contributor.vibe"
+import * as GitHub from "./github.vibe"
+import * as Maintainer from "./maintainer.vibe"
+
+export effect function atWork() {
+  try GitHub.takeFromThisMac("ada-lovelace")
+  for (const provider of Accounts.localProviders) try ignore(Accounts.takeLocal(provider))
+  try ignore(Boat.signIn())
+  for (const repo of try Maintainer.candidates()) {
+    const id = try Maintainer.follow(repo)
+    try Maintainer.start(id)
+  }
+  try Contributor.setOn(true)
+}

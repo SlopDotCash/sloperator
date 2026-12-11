@@ -1,6 +1,6 @@
 // spec/app/accounts/roster.md, "Story: Keep working when an account runs out"; spec/app/maintainer/index.md, "The person chooses how accounts cycle when one runs out"; spec/app/maintainer/pr.md, "A fix runs the code, so an outsider's code is fixed only in a container or with the person's leave"
 import { room } from "../gen/app__accounts.effect.vibe"
-import { type CycleScope, mayCycleAcrossProviders, mayCycleWithinProvider } from "../gen/app__maintainer.effect.vibe"
+import { type CycleScope, defaultModel, mayCycleAcrossProviders, mayCycleWithinProvider } from "../gen/app__maintainer.effect.vibe"
 import * as Accounts from "./accounts.vibe"
 import { World, listed, note, parsed, seconds } from "./engine.vibe"
 import { Host, HostFailed } from "./host.vibe"
@@ -350,7 +350,7 @@ effect function rankedForProvider(entries: readonly AccountEntry[], provider: Pr
   return preferred ? [preferred, ...rest] : rest
 }
 
-export effect function resolveChoice(plan: ChoicePlan, tried: readonly string[] = []): ResolvedChoice!(NoAccount | OutOfUsage | HostFailed)!(World | Host) {
+effect function choiceOf(plan: ChoicePlan, tried: readonly string[] = []): ResolvedChoice!(NoAccount | OutOfUsage | HostFailed)!(World | Host) {
   const entries = (try listed()).accounts
   const namedEntry = plan.account !== "" ? entries.find((held) => held.id === plan.account) : undefined
   const startProvider = plan.provider ?? namedEntry?.provider
@@ -444,6 +444,11 @@ export effect function resolveChoice(plan: ChoicePlan, tried: readonly string[] 
   throw new OutOfUsage({ account: firstSeen.id })
 }
 
+export effect function resolveChoice(plan: ChoicePlan, tried: readonly string[] = []) {
+  const found = try choiceOf(plan, tried)
+  return found.model === "" ? { ...found, model: defaultModel(found.provider) } : found
+}
+
 const inner = <A, E extends { readonly _tag: string }, R>(program: A!E!R) =>
   mapError(program, (error) => (error instanceof HostFailed ? error : new AgentFailed({ why: error._tag })))
 
@@ -512,7 +517,7 @@ effect function attempt(job: Job, tried: readonly string[]): Turn!(NoAccount | O
   if (outcome._tag === "NoModel") throw new ModelUnavailable({ model: effectiveJob.model || model, why: outcome.why })
   if (outcome._tag === "Broke") throw new AgentFailed({ why: outcome.why })
   if (outcome._tag === "Finished") {
-    const ranModel = effectiveJob.model || model || (entry.provider === "ChatGPT" ? try rolledOutModel(entry, lines) : "")
+    const ranModel = model || (entry.provider === "ChatGPT" ? try rolledOutModel(entry, lines) : "") || effectiveJob.model
     return { provider: entry.provider, account: entry.id, model: ranModel, text: outcome.text, transcript: ran.out, events: lines.map(parsed).filter((event) => event !== undefined) }
   }
   const causeLabel = outcome._tag === "SignedOut" ? "needs signing in again" : "ran out"

@@ -172,7 +172,7 @@ test("serves built SPA, security headers, fallback route, and JS assets inside l
           bodyIncludes: ['id="root"'],
         },
         {
-          path: "/screenshot.png",
+          path: "/screenshots/accounts.png",
           expectedStatus: 200,
           expectedHeaders: {
             "content-type": "image/png",

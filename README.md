@@ -2,7 +2,7 @@
 
 A menu-bar app for macOS and Linux that keeps AI coding work going on its own:
 
-- **Accounts**: manages three sections in one pane — **GitHub** accounts (signed in via the `app.slop.cash` OAuth callback or imported from `gh`; each followed repository keeps its account while new follows and contributor work use the active one), **LLM providers** (Claude, ChatGPT/Codex, Antigravity and Grok Build subscriptions with each provider's usage windows and reset times, one-click local account detection, and configurable per-project cycling across the current account, same provider, or all providers), and **boat.dev** (connection, machine sizes, and active boxes with idle stop and estimated compute cost) — along with inline CLI status checks and automatic Install buttons.
+- **Accounts**: manages three sections in one pane — **GitHub** accounts (signed in via the `app.slop.cash` OAuth callback or imported from `gh`; each followed repository keeps its account while new follows and contributor work use the active one), **LLM providers** (Claude, ChatGPT/Codex, Antigravity and Grok Build subscriptions with each provider's usage windows and reset times, one-click local account detection, and configurable per-project cycling across the current account, same provider, or all providers), and **boat.dev** (connection, machine sizes, and active boxes with idle stop and estimated compute cost) — each with one Sign In button, or an Install button while its CLI is missing.
 - **Maintainer**: follows repositories and reviews, fixes, merges, or closes pull requests against `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, and custom instructions/close criteria (tracked distinctly as **In Progress**, **Merged**, and **Closed**), watches open issues to triage and implement AI-resolvable bugs as pull requests, and continuously polls and repairs failing CI across all watched branches and repositories, with a clean tag-free status-dot UI and live logs.
 - **Contributor**: works on funded [slop.cash](https://slop.cash) projects, highest pool first, and controls trace storage (every agent run is kept cleaned on this Mac; contribution runs that open a single pull request are stored in slop.cash unless turned off, while maintainer runs stay on this Mac).
 
@@ -18,6 +18,8 @@ pnpm dev
 ```
 
 `pnpm dev` serves the app on http://localhost:5173 and Studio (the spec) on http://localhost:4321. In a browser the app runs against a simulated world: made-up accounts, repositories and boxes, a banner says so, and nothing signs in or leaves the browser. That build is also the demonstration at app.slop.cash.
+
+Studio's **Prototypes** tab shows the same app, without the banner: a first run, and each area already at work. Those pages (`prototype/`, not committed) are built from `apps/app` by the command that builds the app, and rebuilt on every save under `pnpm dev`, so they cannot differ from it. Notes left on them in Studio go to `prototype/.notes.json`: apply each to `apps/app/src` and the spec, then remove it.
 
 `pnpm check` verifies spec, proofs, types, tests and the explored pages; `pnpm quick` runs types, tests and lint only.
 
@@ -35,7 +37,19 @@ Data lives in `~/Library/Application Support/Sloperator`, secrets in the Keychai
 
 ### Linux
 
-Runs on x86-64 Linux with WebKitGTK 4.1 (Ubuntu 22.04+, Debian 12+, Fedora 39+, Arch). Each release ships `Sloperator-<version>-x86_64.AppImage`, `Sloperator-<version>-amd64.deb` and `Sloperator-<version>-x86_64.rpm`. Secrets go to the Secret Service (GNOME Keyring, KWallet or any `org.freedesktop.secrets` provider must be running) under `cash.slop.sloperator`; data lives in `$XDG_DATA_HOME/Sloperator` (`~/.local/share/Sloperator`). The tray icon needs a StatusNotifier/AppIndicator host (GNOME needs the AppIndicator extension). Closing the window hides it to the tray when a StatusNotifier host is registered and quits otherwise (an XEmbed-only tray, such as i3bar or XFCE without SNI, counts as none), and **Sloperator → Quit Sloperator** (Ctrl+Q) always quits. PTY sign-ins use util-linux `script`, and links open with `xdg-open`.
+Runs on x86-64 Linux with WebKitGTK 4.1 (Ubuntu 22.04+, Debian 12+, Fedora 39+, Arch). Each release ships `Sloperator-<version>-x86_64.pkg.tar.zst` with its `PKGBUILD`, `Sloperator-<version>-amd64.deb`, `Sloperator-<version>-x86_64.rpm` and `Sloperator-<version>-x86_64.AppImage`. Secrets go to the Secret Service (GNOME Keyring, KWallet or any `org.freedesktop.secrets` provider must be running) under `cash.slop.sloperator`; data lives in `$XDG_DATA_HOME/Sloperator` (`~/.local/share/Sloperator`). The tray icon needs a StatusNotifier/AppIndicator host (GNOME needs the AppIndicator extension). Closing the window hides it to the tray when a StatusNotifier host is registered and quits otherwise (an XEmbed-only tray, such as i3bar or XFCE without SNI, counts as none), and **Sloperator → Quit Sloperator** (Ctrl+Q) always quits. PTY sign-ins use util-linux `script`, and links open with `xdg-open`.
+
+Download it from [app.slop.cash](https://app.slop.cash) or the [newest release](https://github.com/SlopDotCash/sloperator/releases). On Omarchy or Arch:
+
+```sh
+sudo pacman -U ./Sloperator-x86_64.pkg.tar.zst
+```
+
+On Debian or Ubuntu:
+
+```sh
+sudo apt install ./Sloperator-amd64.deb
+```
 
 Building locally needs Rust (stable) and the WebKitGTK toolchain:
 
@@ -46,7 +60,7 @@ pnpm desktop:build:linux  # desktop/target/release/bundle/{appimage,deb,rpm}
 
 ## Release
 
-Set `version` in `desktop/Cargo.toml` (and the other files the workflow checks), commit, and push the tag `v<version>`. `.github/workflows/release.yml` builds the Linux AppImage, .deb and .rpm on Ubuntu (no Apple secrets needed) and the universal DMG on macOS; for the DMG it signs both `Sloperator.app` and the DMG with Developer ID + Hardened Runtime, notarizes and staples both with Apple, verifies them with `codesign`, `xcrun stapler validate`, and `spctl --assess`, and attaches everything to a draft release that a `prepare` job creates for the tag. A final `publish` job publishes it once either platform succeeded and marks it Latest only when the DMG is attached and the tag is the highest version, so `releases/latest/download/Sloperator.dmg` always resolves. The macOS job of a tagged release fails fast if signing or notarization secrets are missing (an unsigned test build is only allowed via `workflow_dispatch` with `allow_unsigned=true`).
+Set `version` in `desktop/Cargo.toml` (and the other files the workflow checks), commit on a branch, push the tag `v<version>`, and merge the branch once the release is out, because app.slop.cash links its Arch and Debian packages. `.github/workflows/release.yml` builds the Linux AppImage, .deb and .rpm on Ubuntu (no Apple secrets needed), repackages the .deb for Arch with `desktop/arch/PKGBUILD`, installs and opens both packages in Debian 12 and Arch containers, and builds the universal DMG on macOS; for the DMG it signs both `Sloperator.app` and the DMG with Developer ID + Hardened Runtime, notarizes and staples both with Apple, verifies them with `codesign`, `xcrun stapler validate`, and `spctl --assess`, and attaches everything to a draft release that a `prepare` job creates for the tag. A final `publish` job publishes it once either platform succeeded and marks it Latest only when the DMG is attached and the tag is the highest version, so `releases/latest/download/Sloperator.dmg` always resolves. The macOS job of a tagged release fails fast if signing or notarization secrets are missing (an unsigned test build is only allowed via `workflow_dispatch` with `allow_unsigned=true`).
 
 Required GitHub repository secrets for CI releases:
 
@@ -62,8 +76,8 @@ desktop/sign-and-notarize.sh --check          # verify local cert & notary crede
 APPLE_API_ISSUER=<uuid> pnpm desktop:release  # or NOTARY_PROFILE=<name> / APPLE_ID+APPLE_PASSWORD
 ```
 
-## Deploy the demonstration
+## Deploy app.slop.cash
 
 `.github/workflows/deploy.yml` builds the web app and deploys it to Cloudflare (`alchemy.run.ts`) at app.slop.cash on every push to `main`, when `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set. By hand: `pnpm exec turbo run build --filter=@repo/app`, then `pnpm run deploy` (`pnpm deploy:plan` previews it).
 
-The desktop app uses the existing Slop Identity service for its Slop session. To enable browser sign-in for GitHub repository access, register a SlopDotCash-owned OAuth app with home page `https://app.slop.cash` and callback `https://app.slop.cash/api/github/callback`. Save the client ID as the Actions variable `SLOP_GITHUB_OAUTH_CLIENT_ID` and the client secret as the Actions secret `SLOP_GITHUB_OAUTH_CLIENT_SECRET`, then run `deploy` on `main`. Alchemy installs the values as Worker secret bindings. **Accounts → GitHub → Use … from gh** also imports an existing local GitHub sign-in.
+The desktop app uses the existing Slop Identity service for its Slop session. To enable browser sign-in for GitHub repository access, register a SlopDotCash-owned OAuth app with home page `https://app.slop.cash` and callback `https://app.slop.cash/api/github/callback`. Save the client ID as the Actions variable `SLOP_GITHUB_OAUTH_CLIENT_ID` and the client secret as the Actions secret `SLOP_GITHUB_OAUTH_CLIENT_SECRET`, then run `deploy` on `main`. Alchemy installs the values as Worker secret bindings. **Accounts → GitHub → Sign In → Use … from gh** also imports an existing local GitHub sign-in.

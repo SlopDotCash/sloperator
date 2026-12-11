@@ -5,14 +5,12 @@ import { useMachine as useQueue } from "../../gen/app__contributor.react.ts";
 import { AccountsScreen } from "./AccountsScreen.tsx";
 import { Boundary, Dot, Out } from "./bits.tsx";
 import { ContributorScreen } from "./ContributorScreen.tsx";
-import { dmgDownload, releases, useDirectory, useSloperator } from "./here.ts";
+import { dmgDownload, useDirectory, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
 import { MaintainerScreen } from "./MaintainerScreen.tsx";
+import { type View, views } from "./route.ts";
 import { SlopMark, SlopWordmark } from "./SlopMark.tsx";
 import { projectsBusy, useProjectPhases } from "./words.ts";
-
-const views = ["Accounts", "Maintainer", "Contributor"] as const;
-export type View = (typeof views)[number];
 
 const viewIcon: Record<View, LucideIcon> = {
   Accounts: KeyRound,
@@ -52,16 +50,17 @@ function Shown({ view, project, onPickProject }: { view: View; project: string; 
 }
 
 export interface AppProps {
+  start?: View;
   onExitDemo?: () => void;
 }
 
-export function App({ onExitDemo }: AppProps = {}) {
-  const [view, setView] = useState<View>("Accounts");
+export function App({ start = "Accounts", onExitDemo }: AppProps = {}) {
+  const [view, setView] = useState<View>(start);
   const [project, setProject] = useState("");
   const [dismissedUnreadable, setDismissedUnreadable] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [dismissedAppLogCount, setDismissedAppLogCount] = useState(0);
-  const { simulated, world } = useSloperator();
+  const { world } = useSloperator();
   const needs = useDirectory((directory) => directory.needs);
   const appLogs = useDirectory((directory) => directory.logs.app);
   const appLogCount = appLogs?.length ?? 0;
@@ -75,21 +74,19 @@ export function App({ onExitDemo }: AppProps = {}) {
 
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
-      {simulated && (
+      {onExitDemo && (
         <p role="status" className="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-border bg-muted px-4 py-2 text-center text-xs font-medium text-muted-foreground">
           <span>A demonstration: it signs in to nothing, runs nothing and stores nothing.</span>
           <Out href={dmgDownload} className="font-bold text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:text-primary">
             Download for macOS
           </Out>
-          {onExitDemo && (
-            <button
-              type="button"
-              onClick={onExitDemo}
-              className="rounded-sm font-medium text-muted-foreground underline decoration-border-strong underline-offset-4 transition-colors duration-fast ease-standard outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              Back to overview
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onExitDemo}
+            className="rounded-sm font-medium text-muted-foreground underline decoration-border-strong underline-offset-4 transition-colors duration-fast ease-standard outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Back to overview
+          </button>
         </p>
       )}
       {world.directory.unreadable && !dismissedUnreadable && (
@@ -149,8 +146,8 @@ export function App({ onExitDemo }: AppProps = {}) {
               );
             })}
           </nav>
-          <footer className="flex flex-col gap-2 border-t border-border px-4 py-3 text-xs text-muted-foreground">
-            {appLogCount > 0 && (
+          {appLogCount > 0 && (
+            <footer className="flex flex-col gap-2 border-t border-border px-4 py-3 text-xs text-muted-foreground">
               <button
                 type="button"
                 aria-expanded={diagnosticsOpen}
@@ -167,11 +164,8 @@ export function App({ onExitDemo }: AppProps = {}) {
                   {diagnosticsOpen ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronUp size={12} aria-hidden="true" />}
                 </span>
               </button>
-            )}
-            <Out href={releases} className="text-xs font-normal text-muted-foreground no-underline hover:text-foreground">
-              Latest version
-            </Out>
-          </footer>
+            </footer>
+          )}
         </aside>
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background text-foreground">
           <main className="min-h-0 flex-1 overflow-y-auto">

@@ -22,6 +22,19 @@
   }
 }
 
+@keyframes swap {
+  0%,
+  37%,
+  100% {
+    opacity: 0;
+  }
+
+  4%,
+  33.333% {
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

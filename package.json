@@ -7,7 +7,7 @@
   },
   "packageManager": "pnpm@10.24.0",
   "scripts": {
-    "dev": "turbo run dev //#studio --continue=always",
+    "dev": "turbo run dev prototype //#studio --continue=always",
     "start": "turbo run dev --continue=always",
     "dev:cf": "ALCHEMY_FAST_DISTILLED=1 alchemy dev",
     "studio": "spec studio --open",
@@ -64,7 +64,7 @@
     "vibelang": "catalog:",
     "vibelang-runtime": "catalog:",
     "vibelang-vite": "catalog:",
-    "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.4.2/vibestack-0.4.2.tgz",
+    "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.4.3/vibestack-0.4.3.tgz",
     "vite": "catalog:",
     "vitest": "catalog:"
   }

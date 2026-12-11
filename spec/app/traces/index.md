@@ -6,9 +6,9 @@ its trace on this Mac, where the project's log view reads it, until the
 person discards that copy. Storing contribution traces in slop.cash is controlled
 by the contributor's trace option ([Contributor](../contributor/index.md)), on
 until the person turns it off. slop.cash keeps a stored trace
-private and for good: it has no way to delete one, and the option's label
-says so. A stored trace that qualifies doubles the Points of the pull
-request it belongs to. Why: [PRD, Traces](../../product/prd.md#traces).
+private and for good: it has no way to delete one. A stored trace that
+qualifies doubles the Points of the pull request it belongs to. Why:
+[PRD, Traces](../../product/prd.md#traces).
 
 ## Story: Store my traces in slop.cash
 

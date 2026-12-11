@@ -82,13 +82,22 @@
       "outputs": [".cache/eslint"]
     },
     "//#lint:css": {
-      "inputs": ["**/*.css", "!.claude/**", "!.muse/worktrees/**", "!.worktrees/**", "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,.alchemy,.wrangler,generated,storybook-static}/**", "!**/.DS_Store", "!{apps,packages}/**/gen/**", "stylelint.config.js", "package.json", "pnpm-workspace.yaml"],
+      "inputs": ["**/*.css", "!prototype/**", "!.claude/**", "!.muse/worktrees/**", "!.worktrees/**", "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,.alchemy,.wrangler,generated,storybook-static}/**", "!**/.DS_Store", "!{apps,packages}/**/gen/**", "stylelint.config.js", "package.json", "pnpm-workspace.yaml"],
       "outputs": [".cache/stylelint"]
     },
     "dev": {
       "dependsOn": ["gen", "//#gen", "^build"],
       "cache": false,
       "persistent": true
+    },
+    "prototype": {
+      "dependsOn": ["gen", "//#gen", "^build"],
+      "cache": false,
+      "persistent": true
+    },
+    "@repo/app#build": {
+      "dependsOn": ["gen", "//#gen", "^build"],
+      "outputs": ["dist/**", "$TURBO_ROOT$/prototype/**", "!$TURBO_ROOT$/prototype/.notes.json"]
     },
     "//#studio": {
       "cache": false,

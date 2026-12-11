@@ -1042,7 +1042,7 @@ const transcript = jsonl([
 const contribution = { project: "asi", repo: "SlopDotCash/asi", pull: 7, url: "https://github.com/SlopDotCash/asi/pull/7", node: "PR_kwDOSlop7", kind: "Contributor" as const, provider: "Claude", model: "claude-fable-5", account: "claude-00000001", checkout: root, startCommit: started, endCommit: ended, transcript, share: true }
 
 const exported = [
-  { format: "slop-session-v1", source: "client-file", client: "sloperator", detectedClient: "claude-code", clientVersion: "0.1.7", provider: "Claude", model: "claude-fable-5", repository: "SlopDotCash/asi", startCommit: started, endCommit: ended, startedAt: at(1), endedAt: at(9), cleaner: "slop-session-cleaner-1", licence: "MIT", repoFilesKept: true, contentGuard: "capped", counts: { OUTSIDE_REPO: 1, SOURCE: 4, CREDENTIAL: 3, EMAIL: 1 }, rules: "https://slop.cash/protocol/private-trace-v4.md" },
+  { format: "slop-session-v1", source: "client-file", client: "sloperator", detectedClient: "claude-code", clientVersion: "0.1.8", provider: "Claude", model: "claude-fable-5", repository: "SlopDotCash/asi", startCommit: started, endCommit: ended, startedAt: at(1), endedAt: at(9), cleaner: "slop-session-cleaner-1", licence: "MIT", repoFilesKept: true, contentGuard: "capped", counts: { OUTSIDE_REPO: 1, SOURCE: 4, CREDENTIAL: 3, EMAIL: 1 }, rules: "https://slop.cash/protocol/private-trace-v4.md" },
   { t: at(1), kind: "user", text: "Fix #41: retry the planner when a tool call times out" },
   { t: at(2), kind: "assistant", text: "I will reproduce it in src/planner.ts first." },
   { t: at(2), kind: "assistant", text: "[REDACTED:OUTSIDE_REPO]" },
@@ -1358,7 +1358,7 @@ it.effect('Contributor runs end to end into eligible slop.cash session exports a
       ],
       [
         true,
-        [true, "session_export", "eligible", "claude-sonnet-4-6", "client-file", "claude-code", "MIT", true, "on"],
+        [true, "session_export", "eligible", "opus", "client-file", "claude-code", "MIT", true, "on"],
         [
           ["ChatGPT", "Stored", "session_export", "eligible", "client-file", "codex", "MIT", true, "on"],
           ["Grok", "Stored", "session_export", "eligible", "agent-written", null, "MIT", true, "on"],
@@ -4491,11 +4491,13 @@ it.effect('Cross-provider account cycling obeys CycleAccount, CycleProvider, and
       legacyStorage.setItem("directory", JSON.stringify({ contributor: { account: "claude-old", model: "sonnet", prompt: "", boxed: false, traces: true, held: "", at: 0, next: 0 } }))
       legacyStorage.setItem("project/legacy/pinned", JSON.stringify({ followed: true, phase: "Stopped", hold: "NotHeld", provider: "Claude", account: "claude-old", model: "sonnet", prompt: "", waitForCi: true, fixCi: false, branches: [], inBox: false, runsOutsideCode: false, parallel: 10, beat: 0 }))
       legacyStorage.setItem("project/legacy/open", JSON.stringify({ followed: true, phase: "Stopped", hold: "NotHeld", provider: "Claude", account: "", model: "sonnet", prompt: "", waitForCi: true, fixCi: false, branches: [], inBox: false, runsOutsideCode: false, parallel: 10, beat: 0 }))
+      legacyStorage.setItem("project/legacy/unset", JSON.stringify({ followed: true, phase: "Stopped", hold: "NotHeld", provider: "Grok", account: "", model: "", cycleScope: "CycleAll", prompt: "", closePrompt: "", watchIssues: false, issuePrompt: "", guardedPolicy: "GuardedInsiders", handlingMode: "FixAndMerge", waitForCi: true, fixCi: false, branches: [], inBox: false, runsOutsideCode: false, parallel: 10, beat: 0 }))
     })
     const migratedWorld = try sync(() => worldOver(legacyStorage))
     const migratedContributorScope = try sync(() => migratedWorld.directory.get().contributor.cycleScope)
     const migratedPinned = try within(try sync(() => migratedWorld.project("legacy/pinned")), effect { return try (try ProjectMachine).get() })
     const migratedOpen = try within(try sync(() => migratedWorld.project("legacy/open")), effect { return try (try ProjectMachine).get() })
+    const migratedUnset = try within(try sync(() => migratedWorld.project("legacy/unset")), effect { return try (try ProjectMachine).get() })
 
     try Effect.try(() => assert.deepStrictEqual(
       [
@@ -4506,7 +4508,7 @@ it.effect('Cross-provider account cycling obeys CycleAccount, CycleProvider, and
         [hopped.provider, hopped.account, hopped.text],
         callsAfterMultiHop.slice(callsAfterProvider.length),
         [outsidePrState.stage, outsidePrState.why, outsideHold],
-        [migratedContributorScope, migratedPinned.cycleScope, migratedOpen.cycleScope, migratedOpen.watchIssues, migratedOpen.closePrompt, migratedOpen.issuePrompt],
+        [migratedContributorScope, migratedPinned.cycleScope, migratedOpen.cycleScope, migratedOpen.watchIssues, migratedOpen.closePrompt, migratedOpen.issuePrompt, migratedOpen.model, migratedUnset.model],
       ],
       [
         "Held OutOfUsage",
@@ -4514,9 +4516,9 @@ it.effect('Cross-provider account cycling obeys CycleAccount, CycleProvider, and
         "Held OutOfUsage",
         ["claude:sonnet", "claude:sonnet"],
         ["Antigravity", a1, "Multi-hop done."],
-        ["codex:default", "agy:default"],
+        ["codex:gpt-6.2-sol", "agy:gemini-4-neon-high"],
         ["Fixing", "NoReason", "Held OutOfUsage"],
-        ["CycleAccount", "CycleAccount", "CycleAll", false, "", ""],
+        ["CycleAccount", "CycleAccount", "CycleAll", false, "", "", "sonnet", "grok-4.7"],
       ],
     ))
   }

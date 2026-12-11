@@ -1,0 +1,23 @@
+pkgname=sloperator-bin
+pkgver=0.1.8
+pkgrel=1
+pkgdesc="Operate AI coding subscriptions, GitHub accounts and maintainer loops"
+arch=(x86_64)
+url="https://github.com/SlopDotCash/sloperator"
+license=(custom)
+depends=(cairo gdk-pixbuf2 glib2 gtk3 hicolor-icon-theme libayatana-appindicator libsoup3 util-linux webkit2gtk-4.1 xdg-utils)
+optdepends=(
+  "gnome-keyring: keeps sign-ins when no other Secret Service provider runs"
+  "git: clone and push repositories"
+  "github-cli: import existing GitHub accounts"
+)
+provides=(sloperator)
+conflicts=(sloperator)
+options=(!strip !debug)
+source=("$url/releases/download/v$pkgver/Sloperator-$pkgver-amd64.deb")
+sha256sums=(SKIP)
+
+package() {
+  bsdtar -xf data.tar.* -C "$pkgdir"
+  chmod -R u+rwX,go+rX,go-w "$pkgdir"
+}

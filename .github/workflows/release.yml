@@ -331,6 +331,84 @@ jobs:
         run: |
           gh release upload "$GITHUB_REF_NAME" release/* --clobber
 
+  debian:
+    needs: linux
+    if: ${{ !cancelled() && needs.linux.result == 'success' }}
+    runs-on: ubuntu-latest
+    container: debian:12
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: Sloperator-*-linux
+          merge-multiple: true
+          path: bundles
+      - run: |
+          apt-get update
+          apt-get install -y ./bundles/Sloperator-amd64.deb xvfb xauth dbus
+          if ldd /usr/bin/sloperator | grep 'not found'; then
+            echo "::error::sloperator is missing libraries on this system"
+            exit 1
+          fi
+          code=0
+          dbus-run-session -- xvfb-run -a timeout 20 sloperator || code=$?
+          if [ "$code" != 124 ]; then
+            echo "::error::sloperator did not stay open (exit $code)"
+            exit 1
+          fi
+
+  arch:
+    needs: linux
+    if: ${{ !cancelled() && needs.linux.result == 'success' }}
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 30
+    steps:
+      - run: pacman -Syu --noconfirm --needed git github-cli xorg-server-xvfb xorg-xauth
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: Sloperator-*-linux
+          merge-multiple: true
+          path: bundles
+      - run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' desktop/Cargo.toml | head -n 1)"
+          mkdir -p build release
+          cp "bundles/Sloperator-$version-amd64.deb" build/
+          sum="$(sha256sum "build/Sloperator-$version-amd64.deb" | cut -d ' ' -f 1)"
+          sed -e "s/^pkgver=.*/pkgver=$version/" -e "s/^sha256sums=.*/sha256sums=($sum)/" desktop/arch/PKGBUILD > build/PKGBUILD
+          useradd -m builder
+          chown -R builder build
+          cd build
+          runuser -u builder -- makepkg --nodeps
+          cp "sloperator-bin-$version-1-x86_64.pkg.tar.zst" "../release/Sloperator-$version-x86_64.pkg.tar.zst"
+          cp "sloperator-bin-$version-1-x86_64.pkg.tar.zst" ../release/Sloperator-x86_64.pkg.tar.zst
+          cp PKGBUILD ../release/PKGBUILD
+          cd ../release
+          sha256sum * > SHA256SUMS-arch.txt
+          cat SHA256SUMS-arch.txt
+          pacman -U --noconfirm Sloperator-x86_64.pkg.tar.zst
+          if ldd /usr/bin/sloperator | grep 'not found'; then
+            echo "::error::sloperator is missing libraries on this system"
+            exit 1
+          fi
+          code=0
+          dbus-run-session -- xvfb-run -a timeout 20 sloperator || code=$?
+          if [ "$code" != 124 ]; then
+            echo "::error::sloperator did not stay open (exit $code)"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Sloperator-arch
+          path: release/*
+          if-no-files-found: error
+      - if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$GITHUB_REF_NAME" release/* --clobber
+
   terminal:
     needs: prepare
     if: ${{ !cancelled() && needs.prepare.result != 'failure' }}
@@ -369,7 +447,7 @@ jobs:
         run: gh release upload "$GITHUB_REF_NAME" release/* --clobber
 
   publish:
-    needs: [macos, linux, terminal]
+    needs: [macos, linux, debian, arch, terminal]
     if: ${{ !cancelled() && github.ref_type == 'tag' && (needs.macos.result == 'success' || needs.linux.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -379,8 +457,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
           MACOS: ${{ needs.macos.result }}
           LINUX: ${{ needs.linux.result }}
+          DEBIAN: ${{ needs.debian.result }}
+          ARCH: ${{ needs.arch.result }}
           TERMINAL: ${{ needs.terminal.result }}
         run: |
+          if [ "$LINUX" = success ] && [ "$ARCH" != success ]; then
+            echo "::error::$GITHUB_REF_NAME stays a draft: app.slop.cash links its Arch package, and the arch job did not make one (arch job: $ARCH)"
+            exit 1
+          fi
           latest=false
           if [ "$MACOS" = success ]; then
             highest="$({ gh release list --exclude-drafts --limit 200 --json tagName --jq '.[].tagName'; echo "$GITHUB_REF_NAME"; } | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
@@ -392,6 +476,9 @@ jobs:
           fi
           if [ "$LINUX" != success ]; then
             echo "::warning::publishing $GITHUB_REF_NAME without the Linux bundles (linux job: $LINUX)"
+          fi
+          if [ "$DEBIAN" != success ]; then
+            echo "::warning::the .deb of $GITHUB_REF_NAME did not install and open on Debian 12 (debian job: $DEBIAN)"
           fi
           if [ "$TERMINAL" != success ]; then
             echo "::warning::publishing $GITHUB_REF_NAME without the terminal app (terminal job: $TERMINAL)"

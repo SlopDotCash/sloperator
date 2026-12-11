@@ -109,6 +109,7 @@ type Loose = Record<string, unknown>;
 const isLoose = (found: unknown): found is Loose => typeof found === "object" && found !== null && !Array.isArray(found);
 const over = (blank: object, found: unknown): Loose => ({ ...blank, ...(isLoose(found) ? found : {}) });
 
+const isProvider = Schema.is(Provider);
 const migratedProvider = (value: unknown): unknown => (value === "Gemini" ? "Antigravity" : value);
 const asCycleScope = (value: unknown, fallback: CycleScope): CycleScope =>
   value === "CycleAccount" || value === "CycleProvider" || value === "CycleAll" ? value : fallback;
@@ -463,7 +464,16 @@ export function worldOver(storage: Storage): World {
       ...("issuePrompt" in withProvider ? {} : { issuePrompt: "" }),
       ...("guardedPolicy" in withProvider ? {} : { guardedPolicy: "GuardedInsiders" }),
       ...("handlingMode" in withProvider ? {} : { handlingMode: "FixAndMerge" }),
+      ...(withProvider.followed === true && withProvider.model === "" && isProvider(withProvider.provider) ? { model: Project.defaultModel(withProvider.provider) } : {}),
     };
+  };
+  const withModel = {
+    stored: Project.stored,
+    initial: Project.initial,
+    parseState: (found: unknown) => {
+      const state = Project.parseState(found);
+      return state?.followed && state.model === "" ? undefined : state;
+    },
   };
   const ciSeed = (loose: Loose): Loose => (
     loose.health === "GaveUp" && typeof loose.attempts === "number" && loose.attempts < Ci.maxAttempts
@@ -489,7 +499,7 @@ export function worldOver(storage: Storage): World {
     roster: rosterFor,
     account: (id) => cell(`account/${id}`, Account, providerSeed),
     box: (id) => cell(`box/${id}`, Box, boxSeed),
-    project: (id) => cell(`project/${id}`, Project, projectSeed),
+    project: (id) => cell(`project/${id}`, withModel, projectSeed),
     pull: (project, number) => cell(`pull/${project}/${number}`, Pr, undefined, true),
     issue: (project, number) => cell(`issue/${project}/${number}`, Issue, undefined, true),
     ci: (project, branch) => cell(`ci/${project}/${branch}`, Ci, ciSeed, true),

@@ -9,7 +9,7 @@ import { costCents } from "../../gen/app__boat__box.ts";
 import { useMachine as useBox } from "../../gen/app__boat__box.react.ts";
 import { useMachine as useGitHub } from "../../gen/app__github.react.ts";
 import { useMachine as useProject } from "../../gen/app__maintainer.react.ts";
-import { type Project, maxParallel, minParallel, shown } from "../../gen/app__maintainer.ts";
+import { type Project, defaultModel, maxParallel, minParallel, shown } from "../../gen/app__maintainer.ts";
 import { useMachine as useWatch } from "../../gen/app__maintainer__ci.react.ts";
 import { maxAttempts as maxCiAttempts } from "../../gen/app__maintainer__ci.ts";
 import { useMachine as useIssue } from "../../gen/app__maintainer__issue.react.ts";
@@ -25,7 +25,7 @@ import type { BranchStatus, IssueEntry, ProjectEntry, ProposedPull, Provider, Pu
 import { Dot, Failed, Out, Row, Screen, Tip, type TipSide } from "./bits.tsx";
 import { type Acting, dollars, lasting, projectTold, providerNames, pullStageMeta, useAct, useDirectory, useLocalGitHub, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
-import { checks, cycleOptions, cycleShort, guardedPolicies, guardedPolicyLabels, handlingModeLabels, handlingModeShort, handlingModes, isMergedStage, models, orgPolicyUrl, shownAs, useIssueStages, usePullStages, pullView, branchView, issueView, projectTabs, projectCounts, changesRequestedOnGitHub, startProviders, placementHere, settingsOpenAtFirst, watchingCi, containerOffered, showsBranches } from "./words.ts";
+import { checks, cycleOptions, guardedPolicies, guardedPolicyLabels, handlingModeLabels, handlingModes, isMergedStage, models, orgPolicyUrl, shownAs, useIssueStages, usePullStages, pullView, branchView, issueView, projectTabs, projectCounts, changesRequestedOnGitHub, startProviders, placementHere, settingsOpenAtFirst, watchingCi, containerOffered, showsBranches } from "./words.ts";
 
 const customModelValue = "__custom__";
 function ProjectRowStatus({ entry, state, open }: { entry: ProjectEntry; state: Project; open: (id: string) => void }) {
@@ -424,7 +424,7 @@ function Agent({ id, project, acting }: { id: string; project: Project; acting: 
   const accounts = useDirectory((directory) => directory.accounts);
   const [provider, setProvider] = useState(project.provider);
   const [account, setAccount] = useState(project.account);
-  const [model, setModel] = useState(project.model);
+  const [model, setModel] = useState(() => project.model || defaultModel(project.provider));
   const presets = models[provider];
   const [custom, setCustom] = useState(() => project.model !== "" && !models[project.provider].includes(project.model));
   const providersToList = startProviders(project.provider, provider, accounts);
@@ -450,7 +450,7 @@ function Agent({ id, project, acting }: { id: string; project: Project; acting: 
             setProvider(nextProvider);
             setAccount(nextAccount);
             if (providerChanged) {
-              setModel(models[nextProvider][0] ?? "");
+              setModel(defaultModel(nextProvider));
               setCustom(false);
             }
           }}
@@ -508,7 +508,6 @@ function Agent({ id, project, acting }: { id: string; project: Project; acting: 
             setModel(event.target.value);
           }}
         >
-          <option value="">Choose a model</option>
           {presets.map((each) => <option key={each} value={each}>{each}</option>)}
           <option value={customModelValue}>Custom…</option>
         </Select>
@@ -540,12 +539,12 @@ function PromptField({
   const [draft, setDraft] = useState(value);
   const fieldId = useId();
   return (
-    <div className="flex h-full flex-col gap-1.5">
+    <div className="flex flex-col gap-1.5">
       <div className="flex min-h-6 items-center justify-between gap-2">
         <Label htmlFor={fieldId} className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">{label}</Label>
         {draft !== value && <Button size="sm" disabled={busy} onClick={() => onSave(draft)}>Save</Button>}
       </div>
-      <Textarea id={fieldId} value={draft} rows={2} placeholder={placeholder} className="min-h-16 flex-1 text-xs" onChange={(event) => setDraft(event.target.value)} />
+      <Textarea id={fieldId} value={draft} rows={3} placeholder={placeholder} className="text-xs" onChange={(event) => setDraft(event.target.value)} />
     </div>
   );
 }
@@ -629,14 +628,6 @@ function ProjectSettings({
   const { id } = entry;
   const settingsOpen = settingsToggled ?? settingsOpenAtFirst(state);
   const watchingActive = watchingCi(state);
-  const settingsSummary = [
-    providerNames[state.provider],
-    state.model || "no model",
-    cycleShort[state.cycleScope],
-    handlingModeShort[state.handlingMode],
-    state.watchIssues ? "issues" : "",
-    `${state.parallel} ${state.parallel === 1 ? "job" : "jobs"}`,
-  ].filter((part) => part !== "").join(" · ");
   const watchInput = branch.trim();
   const defaultSuggested = !state.branches.includes(entry.base);
   const candidateBranches = (watchInput !== "" ? watchInput.split(",") : defaultSuggested ? [entry.base] : [])
@@ -654,19 +645,18 @@ function ProjectSettings({
         type="button"
         aria-expanded={settingsOpen}
         onClick={() => setSettingsToggled(!settingsOpen)}
-        className="flex items-center justify-between gap-3 rounded-lg px-4 py-2.5 text-left transition-colors duration-fast ease-standard outline-none hover:bg-surface-raised/40 focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex items-center rounded-lg px-4 py-2.5 text-left transition-colors duration-fast ease-standard outline-none hover:bg-surface-raised/40 focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold tracking-widest text-muted-foreground uppercase">
           {settingsOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
           <SlidersHorizontal size={14} aria-hidden="true" />
           <span>Settings</span>
         </span>
-        {!settingsOpen && <span className="min-w-0 truncate font-mono text-xs text-muted-foreground tabular-nums">{settingsSummary}</span>}
       </button>
       {settingsOpen && (
         <div className="flex max-h-[50vh] flex-col gap-4 overflow-y-auto border-t border-border p-5">
           <Agent key={`${state.provider}/${state.account}/${state.model}`} id={id} project={state} acting={acting} />
-          <div className={cn("grid grid-cols-1 gap-3", state.watchIssues || state.issuePrompt !== "" ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
+          <div className="flex flex-col gap-3">
             <PromptField
               key={`prompt:${state.prompt}`}
               label="My instructions"
@@ -740,7 +730,6 @@ function ProjectSettings({
                   <option key={policy} value={policy}>{guardedPolicyLabels[policy]}</option>
                 ))}
               </Select>
-              <span className="text-xs text-muted-foreground">AGENTS.md, CONTRIBUTING.md, workflows, and agent settings</span>
             </div>
             <div className="flex items-center gap-2.5 sm:col-span-2">
               <Label htmlFor={parallelId} className="text-sm">Parallel jobs</Label>
@@ -755,7 +744,6 @@ function ProjectSettings({
                   <option key={count} value={String(count)}>{count}</option>
                 ))}
               </Select>
-              <span className="text-xs text-muted-foreground">Concurrent PR reviews, fixes, merges, issues, and CI branch fixes</span>
             </div>
           </div>
         </div>
