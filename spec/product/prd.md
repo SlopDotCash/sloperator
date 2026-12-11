@@ -451,10 +451,10 @@ stopped, each account switch. See [Status and logs](#status-and-logs).
 
 1. **Found.** Sloperator sees an open pull request. It marks whether the author is outside the repository's collaborators, and whether the change touches the files Sloperator and CI take their orders from (AGENTS.md, CONTRIBUTING.md, workflows, agent settings): such a pull request is **guarded**.
 2. **Reviewing.** The agent reads the change against the repository's rules and the person's instructions. The review never runs the change's code. The reviewer can approve, request a fix, ask the author, recommend closure or refuse. A missing verdict spends one of ten attempts. An author-only request waits for the author. Sloperator can answer supported requests on its own PRs within the attempt limit. Requests requiring manual history changes go to the person.
-3. **Approved.** The approval is for the commits that were reviewed, and no others.
+3. **Approved.** The approval covers the reviewed head and target branch. A new head or target requires another review.
 4. **Fixing.** When policy permits, the agent prepares a fix and Sloperator pushes it for another review. Even the tenth fix can pass review and merge. If fixing is unavailable, Sloperator leaves instructions for the author or asks the person for a decision. A fix that itself changes the guarded files makes the pull request guarded.
-5. **CI.** CI reports on the newest commits: no checks, pending, passing or failing. An approved pull request whose CI fails is fixed like any other, within the same ten attempts.
-6. **Merging.** Sloperator itself asks GitHub to merge, for the exact commits that were approved, when: the pull request is approved for its newest commits; its guarded-file policy allows the change; no human reviewer's latest review requests changes; CI is not failing; and CI is not pending, unless "wait for CI" is off.
+5. **CI.** CI reports no checks, pending, passing or failing for the newest commits. An independent failure takes precedence over unrelated work in progress. A workflow waiting for human approval on GitHub blocks merging even when waiting for routine checks is disabled. The log links to the pull request. An approved pull request whose CI fails is fixed like any other, within the same ten attempts.
+6. **Merging.** Sloperator rechecks the approved head and target, active project policy, guarded files, requested changes and CI. When all permit the merge, it sends the reviewed head to GitHub. Turning off "wait for CI" allows ordinary pending checks.
 7. **Merged**, once GitHub says so.
 
 New commits from anyone else void the approval and start the review again.
@@ -553,7 +553,7 @@ counts as zero, after every priced one.
 
 1. Before doing anything in a project, Sloperator takes a full inventory on a local checkout: the code, the issues and the pull requests.
 2. What is wanted comes from the maintainer's own words on slop.cash first, then the repository's AGENTS.md, CONTRIBUTING.md and README.md.
-3. The Contributor screen lists every item found, with its kind and stage.
+3. The Contributor screen lists every item found, with its kind and stage. Inventory runs have a local trace. A failed checkout pauses work on that repository while other projects can continue.
 
 **Item kinds.**
 
@@ -561,7 +561,7 @@ counts as zero, after every priced one.
 |---|---|---|
 | Gap | A bug or missing piece Sloperator reproduced itself. | One pull request, with its evidence in the description. |
 | Issue | An open issue an agent can do. | One pull request, with its evidence in the description. |
-| Review | Someone else's pull request, checked out and tested locally. | A review posted on it. No pull request. |
+| Review | Someone else's pull request, tested in a container at the reviewed head. | A review posted on it. No pull request. |
 | Proof | The evidence slop.cash asks for, missing from one of the person's own pull requests. | The evidence added to that pull request. No new one. |
 
 **Never duplicate.**
@@ -572,7 +572,7 @@ counts as zero, after every priced one.
 
 **Evidence.**
 
-1. Nothing is submitted without proof.
+1. Sloperator checks the transcript for the commands and results behind a submission. For a fix tested in a box, a successful copy of the changes to that box must separate the failing and passing runs.
 2. For code, proof is the failure reproduced on the base branch and the repository's required tests passing on the fix. For a review, it is the pull request checked out and tested.
 3. A piece of work that cannot be proved is tried once more, then **dropped** (two attempts). Sloperator never invents work. Proved work that GitHub refuses to take (the fork, the push, the pull request, the review) is submitted three times in all, then dropped with that reason, and the next item is taken.
 4. A pull request's description carries the evidence in the form slop.cash asks for: change types, test results, proof of change, and the logs, screenshots or benchmarks its type calls for.
@@ -662,7 +662,7 @@ The pull request is never touched by that.
 
 **Discarding.** The person can remove the copy on this Mac of a trace that
 is kept, stored or refused; one waiting to be stored is withheld first. A
-stored trace stays in slop.cash, and the control says "from this Mac".
+stored trace stays in slop.cash, and the control says "from this computer". If local removal fails, the copy remains available for another attempt.
 
 ### States
 

@@ -98,7 +98,7 @@ export const handlingModeShort: Record<HandlingMode, string> = {
 export const cycleOptions: readonly { readonly value: CycleScope; readonly label: string; readonly tip: string }[] = [
   { value: "CycleAccount", label: "Account", tip: "Stay on the selected account only" },
   { value: "CycleProvider", label: "Provider", tip: "Cycle active accounts from this provider" },
-  { value: "CycleAll", label: "All", tip: "Cycle active accounts across Claude, ChatGPT, and Antigravity" },
+  { value: "CycleAll", label: "All", tip: "Cycle active accounts across Claude, ChatGPT, Antigravity and Grok" },
 ];
 
 export const cycleShort: Record<CycleScope, string> = {
@@ -277,8 +277,8 @@ export function useWaitingTraces(traces: readonly TraceEntry[]): number {
   const { world } = useSloperator();
   const [store] = useState(() => createIncrementalStore<string, boolean>());
   useSyncExternalStore(store.subscribeLifecycle, store.lifecycleSnapshot, store.lifecycleSnapshot);
-  const { sharing } = useTraceConsent();
-  const idsKey = sharing ? traces.filter((entry) => entry.kind === "Contributor").map((entry) => entry.id).join("\0") : "";
+  const { sharing, granted } = useTraceConsent();
+  const idsKey = sharing && !granted ? traces.filter((entry) => entry.kind === "Contributor").map((entry) => entry.id).join("\0") : "";
   const subscribe = useCallback((notify: () => void) => store.subscribe(notify, () => {
     const ids = idsKey === "" ? [] : idsKey.split("\0");
     store.sync(

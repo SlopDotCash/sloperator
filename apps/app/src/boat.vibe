@@ -26,6 +26,8 @@ schema Pending { url?: string; userCode?: string; instruction?: string }
 type There = "On" | "Off" | "Moving" | "Gone" | "SignedOut" | "Unknown"
 
 interface Here {
+  signingOut: boolean
+  acquiring: number
   refreshedAt: number
   signing: Fiber.Fiber<unknown, unknown> | undefined
   readonly starting: Set<string>
@@ -61,7 +63,7 @@ const memory = new WeakMap<WorldShape, Here>()
 effect function here() {
   const world = try World
   return try sync(() => {
-    const found: Here = memory.get(world) ?? { refreshedAt: -refreshEvery, signing: undefined, starting: new Set<string>(), liveBusy: new Set<string>(), claimed: new Set<string>(), poolLocks: new Map<string, Semaphore.Semaphore>(), probed: new Map<string, number>() }
+    const found: Here = memory.get(world) ?? { signingOut: false, acquiring: 0, refreshedAt: -refreshEvery, signing: undefined, starting: new Set<string>(), liveBusy: new Set<string>(), claimed: new Set<string>(), poolLocks: new Map<string, Semaphore.Semaphore>(), probed: new Map<string, number>() }
     memory.set(world, found)
     return found
   })
@@ -206,6 +208,21 @@ export effect function abandonSignIn() {
 
 export effect function signOut() {
   const memo = try here()
+  return try Effect.acquireUseRelease(
+    sync(() => {
+      if (memo.signingOut || memo.acquiring > 0 || memo.claimed.size > 0 || memo.starting.size > 0 || memo.signing !== undefined) return false
+      memo.signingOut = true
+      return true
+    }),
+    (allowed) => effect {
+      if (!allowed) throw new BoatRefused({ why: "boat.dev is busy: sign out when current work finishes" })
+      try disconnect(memo)
+    },
+    (allowed) => sync(() => { if (allowed) memo.signingOut = false }),
+  )
+}
+
+effect function disconnect(memo: Here) {
   const boxes = (try listed()).boxes
   for (const entry of boxes) {
     const found = try boxNow(entry.id)
@@ -341,7 +358,19 @@ effect function taken(id: string, needGb: number) {
 }
 
 export effect function ensureBox(id: string, needGb: number): string!(NoBox | HostFailed)!(World | Host) {
-  return taken(id, needGb) catch effect (error) => match (error) {
+  const memo = try here()
+  return Effect.acquireUseRelease(
+    sync(() => {
+      if (memo.signingOut) return false
+      memo.acquiring += 1
+      return true
+    }),
+    (allowed) => effect {
+      if (!allowed) throw new NoBox({ why: "boat.dev is signing out" })
+      return try taken(id, needGb)
+    },
+    (allowed) => sync(() => { if (allowed) memo.acquiring -= 1 }),
+  ) catch effect (error) => match (error) {
     when Rejected: throw new NoBox({ why: "the box changed under the job" });
     when BoatRefused: throw new NoBox({ why: error.why });
     default: throw error;
@@ -504,6 +533,7 @@ effect function unseen(id: string, name: string) {
 
 export effect function tick() {
   const memo = try here()
+  if (memo.signingOut) return
   const now = try seconds()
   if (now - memo.refreshedAt >= refreshEvery) {
     const refreshed = refresh() |> Effect.as(%, true) catch () => false

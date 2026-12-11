@@ -681,6 +681,7 @@ const isKind = (value: unknown): value is Kind => typeof value === "string" && a
 
 function readAgentLog(lines: readonly string[]): Step[] {
   const events: Step[] = [];
+  const calls = new Map<string, Call>();
   for (const r of parseLines(lines)) {
     if (!r || !isKind(r.kind)) continue;
     const e: Step = { kind: r.kind };
@@ -691,8 +692,12 @@ function readAgentLog(lines: readonly string[]): Step[] {
       if (typeof r.tool !== "string" || !toolName.test(r.tool)) continue;
       e.tool = r.tool;
       if (r.args !== undefined) e.args = r.args;
+      if (typeof r.callId === "string") calls.set(r.callId, { name: r.tool, input: r.args });
     } else if (r.kind === "tool_result") {
       if (typeof r.tool === "string" && toolName.test(r.tool)) e.tool = r.tool;
+      const call = typeof r.callId === "string" ? calls.get(r.callId) : undefined;
+      if (call && call.name === e.tool) e.call = call;
+      if (r.failed === true) e.failed = true;
       e.text ??= "";
     } else if (e.text === undefined) continue;
     events.push(e);
@@ -714,9 +719,9 @@ function streamLog(lines: readonly string[]): string[] {
       out.push({ t, kind: "assistant", text: r.text });
     } else if (r.type === "tool_use" && typeof r.tool_name === "string") {
       if (typeof r.tool_id === "string") tools.set(r.tool_id, r.tool_name);
-      out.push({ t, kind: "tool_call", tool: r.tool_name, args: r.parameters });
+      out.push({ t, kind: "tool_call", tool: r.tool_name, args: r.parameters, callId: r.tool_id });
     } else if (r.type === "tool_result") {
-      out.push({ t, kind: "tool_result", tool: typeof r.tool_id === "string" ? tools.get(r.tool_id) : undefined, text: typeof r.output === "string" ? r.output : "" });
+      out.push({ t, kind: "tool_result", tool: typeof r.tool_id === "string" ? tools.get(r.tool_id) : undefined, text: typeof r.output === "string" ? r.output : "", callId: r.tool_id, failed: r.is_error === true || r.status === "error" });
     } else if (r.event === "step_update" && isRecord(r.step_update)) {
       const step = r.step_update;
       const stepType = step.step_type;
@@ -725,17 +730,19 @@ function streamLog(lines: readonly string[]): string[] {
         else out.push({ t, kind: "assistant", text: step.text_delta, delta: true });
       } else if (stepType === "tool" && typeof step.tool_name === "string") {
         const info = isRecord(step.tool_info) ? step.tool_info : undefined;
-        out.push({ t, kind: "tool_call", tool: step.tool_name, args: info?.arguments ?? info?.input ?? info });
+        const callId = String(out.length);
+        out.push({ t, kind: "tool_call", tool: step.tool_name, args: info?.arguments ?? info?.input ?? info, callId });
         if (typeof info?.output === "string" || typeof info?.result === "string") {
-          out.push({ t, kind: "tool_result", tool: step.tool_name, text: typeof info.output === "string" ? info.output : String(info.result) });
+          out.push({ t, kind: "tool_result", tool: step.tool_name, text: typeof info.output === "string" ? info.output : String(info.result), callId, failed: step.state === "FAILED" || info.is_error === true });
         }
       }
     } else if (r.type === "item.completed" && isRecord(r.item)) {
       const item = r.item;
       if (item.type === "agent_message" && typeof item.text === "string") out.push({ t, kind: "assistant", text: item.text });
       else if (item.type === "command_execution" && typeof item.command === "string") {
-        out.push({ t, kind: "tool_call", tool: "shell", args: { command: item.command } });
-        out.push({ t, kind: "tool_result", tool: "shell", text: typeof item.aggregated_output === "string" ? item.aggregated_output : "" });
+        const callId = String(out.length);
+        out.push({ t, kind: "tool_call", tool: "shell", args: { command: item.command }, callId });
+        out.push({ t, kind: "tool_result", tool: "shell", text: typeof item.aggregated_output === "string" ? item.aggregated_output : "", callId, failed: item.status === "failed" || (typeof item.exit_code === "number" && item.exit_code !== 0) });
       } else if (item.type === "file_change") out.push({ t, kind: "tool_call", tool: "apply_patch", args: { changes: item.changes } });
       else if (item.type === "mcp_tool_call" && typeof item.tool === "string") out.push({ t, kind: "tool_call", tool: item.tool, args: item.arguments });
     }

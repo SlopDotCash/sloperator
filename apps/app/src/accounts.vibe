@@ -373,20 +373,23 @@ const keptReset = (used: number, reset: number, held: number, now: number) =>
 
 export effect function took(id: string, reading: Reading) {
   const entry = try entryOf(id)
-  const state = try settled(entry)
-  if (state.login !== "SignedIn") return state
-  const now = try seconds()
-  const next = { ...state, ...reading }
-  const session = One.hasSession(entry.provider) ? percent(next.session) : One.unknown
-  const long = percent(next.long)
-  const longDays = Number.isFinite(next.longDays) ? Math.max(1, Math.round(next.longDays)) : vendors[entry.provider].longDays
-  return try change(entry, {
-    type: "readUsage",
-    session,
-    sessionReset: keptReset(session, next.sessionReset, state.sessionReset, now),
-    long,
-    longReset: keptReset(long, next.longReset, state.longReset, now),
-    longDays,
+  return try locked(`roster/${entry.provider}`, effect {
+    const state = try settledLocked(entry)
+    if (state.login !== "SignedIn") return state
+    const now = try seconds()
+    const next = { ...state, ...reading }
+    const active = (used: number, reset: number) => One.due(used, reset, now) ? 0 : percent(used)
+    const session = One.hasSession(entry.provider) ? active(next.session, next.sessionReset) : One.unknown
+    const long = active(next.long, next.longReset)
+    const longDays = Number.isFinite(next.longDays) ? Math.max(1, Math.round(next.longDays)) : vendors[entry.provider].longDays
+    return try changeLocked(entry, {
+      type: "readUsage",
+      session,
+      sessionReset: keptReset(session, next.sessionReset, state.sessionReset, now),
+      long,
+      longReset: keptReset(long, next.longReset, state.longReset, now),
+      longDays,
+    })
   })
 }
 
@@ -869,27 +872,15 @@ export effect function ranOut(id: string, window: Window | "", resets: number) {
   const entry = try entryOf(id)
   const now = try seconds()
   const state = try settled(entry)
-  if (One.spent(state)) {
-    if (resets > now) {
-      const full: Window = window !== "" ? window : state.session >= One.full && One.hasSession(entry.provider) ? "session" : "long"
-      if (full === "session" && One.hasSession(entry.provider) && state.sessionReset <= now) return try took(id, { sessionReset: resets })
-      if (full === "long" && state.longReset <= now) return try took(id, { longReset: resets })
-    }
-    return state
-  }
-  const fresh = usage(entry) catch () => undefined
-  const next = { ...state, longDays: vendors[entry.provider].longDays, ...fresh }
-  const full: Window = window !== "" ? window : One.hasSession(entry.provider) ? "session" : "long"
-  if (One.spent(next)) {
-    const merged: Reading = {
-      ...next,
-      ...(next.session >= One.full && next.sessionReset <= now && resets > now && (window === "" || window === "session") ? { sessionReset: resets } : {}),
-      ...(next.long >= One.full && next.longReset <= now && resets > now && (window === "" || window === "long") ? { longReset: resets } : {}),
-    }
-    return try took(id, merged)
-  }
-  if (full === "session" && One.hasSession(entry.provider)) return try took(id, { ...next, session: One.full, sessionReset: resets > now ? resets : next.sessionReset })
-  return try took(id, { ...next, long: One.full, longReset: resets > now ? resets : next.longReset })
+  if (resets > 0 && resets <= now) return state
+  const fresh = One.spent(state) ? undefined : (usage(entry) catch () => undefined)
+  const next = { ...state, ...fresh }
+  const sessionFull = next.session >= One.full && !One.due(next.session, next.sessionReset, now)
+  const longFull = next.long >= One.full && !One.due(next.long, next.longReset, now)
+  const full = window || (sessionFull ? "session" : longFull ? "long" : One.hasSession(entry.provider) ? "session" : "long")
+  const until = (known: number) => resets > now ? resets : known > now ? known : 0
+  if (full === "session" && One.hasSession(entry.provider)) return try took(id, { ...fresh, session: One.full, sessionReset: until(next.sessionReset) })
+  return try took(id, { ...fresh, long: One.full, longReset: until(next.longReset) })
 }
 
 export effect function lapsed(id: string) {

@@ -804,3 +804,35 @@ a review can name a commit. A description update cannot make intervening
 human edits impossible. Keep the final read as close to the write as
 possible and refuse to act on an incomplete response. The controlled
 journeys exercise known orderings, not every network interleaving.
+
+### Implementation follow-up and verification
+
+The first-pass implementation is in `92421f4`. The independent review is in
+`8189b06`. The follow-up also covers three cases uncovered while exercising
+the changes.
+
+* A read-only boxed reviewer was given local editing and checkout-upload
+  permissions. Its tool list now permits reading and remote commands.
+  Box acquisition and logout exclude each other. A failed checkout delays
+  the affected project and leaves other funded work available.
+* A failing test followed by a pass in the same container could describe an
+  unchanged checkout. The transcript must show a successful copy into that
+  box and directory between the tests. A local proof requires an unchanged
+  checkout. The transcript establishes what commands ran. Deciding whether
+  those tests sufficiently cover the change remains a review task.
+* Turning sharing off and immediately on could resume an interrupted upload.
+  Pending withdrawal now survives that sequence. A completed upload remains
+  stored. A second link cannot redirect a trace. An unreadable file stays
+  available for recovery. Accounts with damaged directory entries likewise
+  keep their homes on disk, which can leave abandoned folders after a crash.
+
+The action-required workflow case is a deliberate boundary. The user
+reviews and approves a run on GitHub. Disabling routine CI waiting cannot
+grant that authority. The project log supplies the PR link. Manual close
+has a confirmation and checks the live outcome before changing local state.
+
+The release commit `edddb71` explicitly kept the web demo off the download
+page. The Worker checks that decision as well as direct access to `/demo`.
+A cold reload can briefly leave the browser without a button. The explorer
+now waits while the page mounts and requires navigation within five seconds.
+The production demo does not expose the exploration reader.

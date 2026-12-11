@@ -22,7 +22,6 @@ import { World, edit, listed, note, seconds, stamp, told, within } from "./engin
 import { GitHubRefused, describeGitHubRefusal, reconcileGitHub } from "./github.vibe"
 import { Host } from "./host.vibe"
 import * as Maintainer from "./maintainer.vibe"
-import * as Slop from "./slop.vibe"
 import * as Traces from "./traces.vibe"
 import { type Need, type Provider, nothingPairedAnywhere } from "./world.ts"
 
@@ -263,17 +262,6 @@ export effect function recovered() {
   const now = try seconds()
   try ignore(beatActive(now))
   try ignore(pruneHistory())
-  const accounts = (try listed()).accounts
-  if (world.directory.unreadable || accounts.length === 0) return
-  const host = try Host
-  for (const provider of providers) {
-    const folder = `${host.support}/accounts/${provider.toLowerCase()}`
-    const homes = host.list(folder) catch (): readonly string[] => []
-    for (const id of homes) {
-      if (accounts.some((entry) => entry.provider === provider && entry.id === id)) continue
-      host.remove(`${folder}/${id}`) catch () => undefined
-    }
-  }
 }
 
 export effect function pass(flying: Set<string>, turn: number, tray: Tray) {
@@ -286,7 +274,6 @@ export effect function pass(flying: Set<string>, turn: number, tray: Tray) {
   if (turn % ciPollEvery === 0) fork once(flying, "CI poll", limited(Maintainer.pollAllBranches()))
   if (turn > 0 && turn % pruneEvery === 0) fork once(flying, "Prune", limited(pruneHistory()))
   fork once(flying, "Containers", limited(Boat.tick()))
-  fork once(flying, "slop.cash", limited(Slop.tick()))
   fork once(flying, "Traces", limited(Traces.tick()))
   fork guarded("Maintainer", Maintainer.tick())
   fork once(flying, "Contributor", Contributor.tick())

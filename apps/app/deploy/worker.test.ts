@@ -217,8 +217,11 @@ test("serves built SPA, security headers, fallback route, and JS assets inside l
       expect(await page.evaluate(() => performance.getEntriesByType("resource").some((item) => item.name.includes("/runtime-")))).toBe(false);
       const saved = () => page.evaluate(() => Object.keys(localStorage));
       expect(await saved()).toEqual([]);
+      expect(await page.locator('a[href^="/demo"]').count()).toBe(0);
       await page.goto(`${url}/demo`);
       const signIn = page.getByRole("button", { name: "Sign in to GitHub" });
+      await signIn.waitFor();
+      expect(await page.evaluate(() => "sloperatorRead" in window)).toBe(false);
       await signIn.click();
       await page.getByRole("button", { name: "Use ada-lovelace from gh" }).click();
       const account = page.getByRole("button", { name: "Remove ada-lovelace" });

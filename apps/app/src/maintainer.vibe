@@ -70,7 +70,7 @@ interface Flight {
   readonly modelMissing: Map<string, string>
   readonly expectedChecks: Map<string, { readonly sha: string; readonly count: number }>
   readonly mergeableDefer: Map<string, { readonly sha: string; readonly count: number }>
-  readonly approvedRuns: Set<string>
+  readonly workflowHolds: Map<string, string>
   readonly failoverLogged: Map<string, string>
   readonly commitSeen: Map<string, { readonly sha: string; readonly at: number }>
   readonly branchPolling: Map<string, ReturnType<typeof readBranch>>
@@ -148,7 +148,7 @@ const firstLine = (text: string) => publishable(text.split("\n")[0] ?? "")
 const refusedForGood = /\b403\b|permission|denied|not allowed|protected branch|refusing to allow/i
 const formatGuarded = (files: readonly string[]) => (files.length <= 4 ? files.join(", ") : `${files.slice(0, 4).join(", ")} +${files.length - 4} more`)
 const pulled = (pull: Repo.Pull, sha: string, said: string, guardedFiles: readonly string[] = [], refusal: string = ""): PullEntry =>
-  ({ number: pull.number, title: pull.title, body: pull.body, author: pull.author, url: pull.url, branch: pull.branch, sha, said, refusal, guardedFiles: [...guardedFiles] })
+  ({ number: pull.number, title: pull.title, body: pull.body, author: pull.author, url: pull.url, branch: pull.branch, base: pull.base, sha, said, refusal, guardedFiles: [...guardedFiles] })
 const issueEntryOf = (item: Repo.Issue, said: string): IssueEntry =>
   ({ number: item.number, title: item.title, author: item.author, url: item.url, said, updated: item.updatedAt })
 
@@ -168,7 +168,7 @@ function flightOf(world: WorldShape): Flight {
     modelMissing: new Map(),
     expectedChecks: new Map(),
     mergeableDefer: new Map(),
-    approvedRuns: new Set(),
+    workflowHolds: new Map(),
     failoverLogged: new Map(),
     commitSeen: new Map(),
     branchPolling: new Map(),
@@ -197,14 +197,14 @@ function clearProjectFlight(flight: Flight, id: string) {
   for (const key of [...flight.transientSkips.keys()]) if (key.startsWith(prefix) || key.startsWith(issuePrefix)) flight.transientSkips.delete(key)
   for (const key of [...flight.expectedChecks.keys()]) if (key.startsWith(prefix)) flight.expectedChecks.delete(key)
   for (const key of [...flight.mergeableDefer.keys()]) if (key.startsWith(prefix)) flight.mergeableDefer.delete(key)
-  for (const key of [...flight.approvedRuns]) if (key.startsWith(prefix)) flight.approvedRuns.delete(key)
+  for (const key of [...flight.workflowHolds.keys()]) if (key.startsWith(prefix)) flight.workflowHolds.delete(key)
   for (const key of [...flight.branchPollError.keys()]) if (key.startsWith(branchPrefix)) flight.branchPollError.delete(key)
 }
 
 function clearPullFlight(flight: Flight, id: string, number: number) {
   const key = prKeyOf(id, number)
   flight.commitSeen.delete(key)
-  for (const pending of flight.approvedRuns) if (pending.startsWith(`${key}:`)) flight.approvedRuns.delete(pending)
+  flight.workflowHolds.delete(key)
   flight.prBackoff.delete(key)
   flight.transientSkips.delete(key)
   flight.expectedChecks.delete(key)
@@ -552,11 +552,6 @@ effect function readBranch(id: string, branch: string) {
   const status: BranchStatus = run.notFound
     ? { ci: "NotFound", sha: "", url: "" }
     : { ci: run.ci, sha: run.sha, url: run.url }
-  try amend(id, (held) => ({
-    ...held,
-    branchShas: run.sha !== "" ? { ...held.branchShas, [branch]: run.sha } : held.branchShas,
-    branchStatus: { ...held.branchStatus, [branch]: status },
-  }))
   const advanced = prevSha !== "" && run.sha !== "" && prevSha !== run.sha
   if (advanced) {
     const current = try watchNow(id, branch)
@@ -566,20 +561,10 @@ effect function readBranch(id: string, branch: string) {
       if (current.health === "Proposed" && proposedPull !== undefined) {
         const prState = try pullNow(id, proposedPull.number)
         if (prState.stage === "Merged" || prState.stage === "MergedExternally") ownMerged = true
-        else {
-          const live = Repo.pullState(entry.handle, id, proposedPull.number) catch () => undefined
-          if (live?.merged === true) ownMerged = true
-        }
+        else ownMerged = (try Repo.pullState(entry.handle, id, proposedPull.number)).merged
       }
       if (ownMerged) {
         try clearBranchProposal(id, branch)
-        if (!run.notFound && run.ci === "NoChecks") {
-          const afterClear = try watchNow(id, branch)
-          if (canGoGreen(afterClear)) {
-            try watch(id, branch, { type: "goGreen" })
-            try note(id, `${branch}: fix merged with no checks; branch is green`, "Good")
-          }
-        }
       } else {
         try watch(id, branch, { type: "newCommit" })
         try clearBranchProposal(id, branch)
@@ -594,14 +579,12 @@ effect function readBranch(id: string, branch: string) {
       try clearBranchProposal(id, branch)
       try note(id, `${branch}: CI is green`, "Good")
     }
-  } else if (!run.notFound && run.ci === "NoChecks") {
-    const before = try watchNow(id, branch)
-    const latestEntry = try entryOf(id)
-    if (before.health === "Proposed" && !latestEntry.proposedPulls?.[branch] && !latestEntry.proposed[branch] && canGoGreen(before)) {
-      try watch(id, branch, { type: "goGreen" })
-      try note(id, `${branch}: fix merged with no checks; branch is green`, "Good")
-    }
   }
+  try amend(id, (held) => ({
+    ...held,
+    branchShas: run.sha !== "" ? { ...held.branchShas, [branch]: run.sha } : held.branchShas,
+    branchStatus: { ...held.branchStatus, [branch]: status },
+  }))
   return { run, prevSha, advanced }
 }
 
@@ -726,13 +709,14 @@ export effect function closePr(id: string, number: number) {
   const world = try World
   const entry = try entryOf(id)
   const state = try pullNow(id, number)
-  if (isOpen(state)) {
-    const live = Repo.pullState(entry.handle, id, number) catch () => undefined
-    if (live === undefined || live.open) try Repo.closePull(entry.handle, id, number)
-    if (canClosePr(state)) try pr(id, number, { type: "close" })
-  }
+  if (!canClosePr(state)) return
+  const live = try Repo.pullState(entry.handle, id, number)
+  const existing = entry.pulls.find((held) => held.number === number)
+  if (live.merged) return try reconcileMerge(id, number, existing, live)
+  if (live.open) try Repo.closePull(entry.handle, id, number)
+  if (!canClosePr(try pullNow(id, number))) return
+  try pr(id, number, { type: "close" })
   try sync(() => clearPullFlight(flightOf(world), id, number))
-  const existing = (try entryOf(id)).pulls.find((held) => held.number === number)
   if (existing && existing.refusal !== "") try keep(id, { ...existing, refusal: "" })
   try note(id, `#${number}: closed on GitHub`)
 }
@@ -753,7 +737,8 @@ export effect function retryIssue(id: string, number: number) {
 }
 
 export effect function retryCi(id: string, branch: string) {
-  if (canRetryCi(try watchNow(id, branch))) try watch(id, branch, { type: "retry" })
+  if (!canRetryCi(try watchNow(id, branch))) return
+  try watch(id, branch, { type: "retry" })
   try clearBranchProposal(id, branch)
   try note(id, `${branch}: sent back for another CI fix`)
   try soon(id)
@@ -1007,7 +992,7 @@ effect function handed(id: string, number: number, after: Pr, boxless: string = 
   try note(id, `#${number} needs you: ${why[after.why]}`, "Bad")
 }
 
-effect function reviewed(id: string, entry: ProjectEntry, now: Project, pull: Repo.Pull, state: Pr, allPulls: readonly Repo.Pull[], choice: AgentChoice, passInfo?: PassInfo) {
+effect function reviewed(id: string, entry: ProjectEntry, started: Project, pull: Repo.Pull, state: Pr, allPulls: readonly Repo.Pull[], choice: AgentChoice, passInfo?: PassInfo) {
   const world = try World
   const taskKey = `pr:${pull.number}`
   const slot = `pr-${pull.number}`
@@ -1045,18 +1030,18 @@ effect function reviewed(id: string, entry: ProjectEntry, now: Project, pull: Re
         diff === "" ? "# Unified diff\n\n(No diff was available for this pull request.)" : `# Unified diff\n\n${diff}`,
         `# CI status\n\n${ciStatusWords[ci]}${ciLog !== "" ? `\n\nFailing check summary:\n${ciLog}` : ""}`,
       ])
-      const closeCriteriaSection = now.closePrompt.trim() === ""
+      const closeCriteriaSection = started.closePrompt.trim() === ""
         ? ""
-        : `# Custom PR close criteria\n\n${now.closePrompt.trim()}`
-      return ran(id, now, pull.number, composed([
+        : `# Custom PR close criteria\n\n${started.closePrompt.trim()}`
+      return ran(id, started, pull.number, composed([
         `Review pull request #${pull.number} of ${id}.`,
         "You review for the maintainer. Read the repository rules (`AGENTS.md`, `CONTRIBUTING.md`, `README.md`) and maintainer instructions first, then evaluate the PR below. The full PR diff, commit list, description, and CI status are ALREADY provided below. Do NOT try to run shell or git commands to read the diff.",
         `The current directory is the pull request's target branch, ${pull.base}, for surrounding codebase context only. Read files there only when you need surrounding context. Do not run, build, install or test anything, check nothing out, edit no files, and do not try to merge.`,
-        ...ruled(rules, now.prompt),
+        ...ruled(rules, started.prompt),
         closeCriteriaSection,
         material,
         packet,
-        asksForAVerdict(now.closePrompt),
+        asksForAVerdict(started.closePrompt),
       ]), wt.dir, true, undefined, choice) catch effect (error) => {
         if (error._tag !== "AgentFailed") throw error
         transientError = transientAgentPattern.test(error.why)
@@ -1064,10 +1049,6 @@ effect function reviewed(id: string, entry: ProjectEntry, now: Project, pull: Re
         return undefined
       }
     }, ignore(Repo.closeWorktree(entry.handle, "maintainer", id, slot)))
-    if (done !== undefined && !(try current(id, entry, pull.number, pull.sha, "Reviewing"))) {
-      try note(id, `#${pull.number}: it changed during the review, so nothing was posted`)
-      return false
-    }
     const prKey = prKeyOf(id, pull.number)
     const flight = flightOf(world)
     if (done === undefined && transientError) {
@@ -1098,6 +1079,12 @@ effect function reviewed(id: string, entry: ProjectEntry, now: Project, pull: Re
       try setPullBackoff(id, pull.number, pull.sha)
       return false
     }
+    const decision = try current(id, entry, pull, "Reviewing")
+    if (!decision || decision.now.prompt !== started.prompt || decision.now.closePrompt !== started.closePrompt) {
+      try note(id, `#${pull.number}: the pull request or review criteria changed, so nothing was posted`)
+      return false
+    }
+    const { now, live } = decision
     const postedVerdicts = left.flatMap((text) => verdictPosted(text, short(pull.sha)))
     const existingGuarded = (try entryOf(id)).pulls.find((held) => held.number === pull.number)?.guardedFiles ?? []
     try keep(id, pulled(pull, pull.sha, why, existingGuarded))
@@ -1118,9 +1105,9 @@ effect function reviewed(id: string, entry: ProjectEntry, now: Project, pull: Re
         return true
       }
       const closeBody = `Sloperator closed this pull request after reviewing ${short(pull.sha)} (${label}).${closeReasonsList}`
-      try postComment(id, entry.handle, pull.number, closeBody)
       try Repo.closePull(entry.handle, id, pull.number)
       try pr(id, pull.number, { type: "closeByReview", reason: closeReason })
+      try postComment(id, entry.handle, pull.number, closeBody)
       try note(id, `#${pull.number}: closed on GitHub (${label}). ${why}`)
       return true
     }
@@ -1128,10 +1115,7 @@ effect function reviewed(id: string, entry: ProjectEntry, now: Project, pull: Re
     const closeFallback = said.verdict === "close" ? " (close verdict lacked a valid reason; left open)" : ""
     try note(id, `#${pull.number}: ${verdictWords[verdict].noted}${closeFallback}. ${why}`, verdict === "Approve" ? "Good" : "Plain")
     const boxless = try barred(state, now, choice.provider)
-    let pushable = true
-    if (verdict === "AskForFix" && now.handlingMode === "FixAndMerge" && boxless === "" && mayTouchGuarded(state.guarded, state.outside, now.guardedPolicy) && pull.fork) {
-      pushable = (Repo.pullState(entry.handle, id, pull.number) catch () => undefined)?.pushable ?? true
-    }
+    const pushable = verdict !== "AskForFix" || !pull.fork || live.pushable
     const listedReasons = reasons.length === 0 ? "" : `\n\n${reasons.map((reason) => `- ${reason}`).join("\n")}`
     const forkNote = !pushable
       ? `\n\nMaintainer edits are disabled on \`${publishable(pull.branch)}\`. Please push the requested updates so Sloperator can re-review and merge.`
@@ -1188,6 +1172,7 @@ effect function answeredAsAuthor(id: string, entry: ProjectEntry, pull: Repo.Pul
       const wt = try Repo.openWorktree(entry.handle, "maintainer", id, slot, pull.sha, pull.branch)
       return try ensuring(effect {
         if (!(try Repo.signOff(entry.handle, wt.dir, pull.base))) return "unchanged"
+        if (!(try current(id, entry, pull, "WaitingForAuthor"))) return "moved"
         try Repo.pushOver(entry.handle, wt.dir, id, pull.branch, pull.sha)
         return ""
       }, ignore(Repo.closeWorktree(entry.handle, "maintainer", id, slot)))
@@ -1208,11 +1193,13 @@ effect function answeredAsAuthor(id: string, entry: ProjectEntry, pull: Repo.Pul
   return false
 }
 
-effect function current(id: string, entry: ProjectEntry, number: number, sha: string, stage: Pr["stage"]) {
+const matchesPull = (live: Repo.PullState, pull: Repo.Pull) => live.open && !live.draft && live.sha === pull.sha && live.base === pull.base
+
+effect function current(id: string, entry: ProjectEntry, pull: Repo.Pull, stage: Pr["stage"]) {
+  const live = try Repo.pullState(entry.handle, id, pull.number)
   const now = try projectNow(id)
-  if (!now.followed || now.phase === "Stopped" || (try pullNow(id, number)).stage !== stage) return false
-  const live = try Repo.pullState(entry.handle, id, number)
-  return live.open && live.sha === sha
+  if (!matchesPull(live, pull) || !now.followed || now.phase === "Stopped" || now.phase === "Held" || (try pullNow(id, pull.number)).stage !== stage) return undefined
+  return { now, live }
 }
 
 effect function unboxed(id: string, number: number, state: Pr, boxless: string) {
@@ -1220,13 +1207,16 @@ effect function unboxed(id: string, number: number, state: Pr, boxless: string) 
   try handed(id, number, after, boxless)
 }
 
-effect function fixed(id: string, entry: ProjectEntry, now: Project, pull: Repo.Pull, state: Pr, choice: AgentChoice) {
+effect function fixed(id: string, entry: ProjectEntry, pull: Repo.Pull, state: Pr, choice: AgentChoice) {
   const world = try World
   const flight = flightOf(world)
   const prKey = prKeyOf(id, pull.number)
-  if (!mayTouchGuarded(state.guarded, state.outside, now.guardedPolicy)) {
+  const beforeFix = try current(id, entry, pull, "Fixing")
+  if (!beforeFix) return ""
+  const { now } = beforeFix
+  if (now.handlingMode === "LeaveReview" || !mayTouchGuarded(state.guarded, state.outside, now.guardedPolicy)) {
     const files = (try entryOf(id)).pulls.find((held) => held.number === pull.number)?.guardedFiles ?? []
-    const reason = files.length > 0 ? `it changes guarded files (${formatGuarded(files)})` : "it changes guarded files"
+    const reason = now.handlingMode === "LeaveReview" ? "the project now leaves reviews for the author" : files.length > 0 ? `it changes guarded files (${formatGuarded(files)})` : "it changes guarded files"
     if (canDeferToAuthor(state)) {
       try pr(id, pull.number, { type: "deferToAuthor" })
       try note(id, `#${pull.number}: ${reason}; waiting for author to push updates`)
@@ -1240,7 +1230,7 @@ effect function fixed(id: string, entry: ProjectEntry, now: Project, pull: Repo.
     try unboxed(id, pull.number, state, boxless)
     return ""
   }
-  if (!(try Repo.pullState(entry.handle, id, pull.number)).pushable) {
+  if (!beforeFix.live.pushable) {
     const reason = `its author does not let maintainers push to ${pull.branch}`
     const existing = (try entryOf(id)).pulls.find((held) => held.number === pull.number)
     const asked = publishable(existing?.said ?? "").trim()
@@ -1362,10 +1352,6 @@ effect function fixed(id: string, entry: ProjectEntry, now: Project, pull: Repo.
           return ""
         }
       }
-      if (turn && turn.sha !== "" && !(try current(id, entry, pull.number, pull.sha, "Fixing"))) {
-        try note(id, `#${pull.number}: it changed while it was being fixed, so the fix was not pushed`)
-        return ""
-      }
       if (!turn || turn.sha === "") {
         if (turn) try note(id, `#${pull.number}: no fix was found. ${firstLine(turn.text)}`, "Bad")
         try handed(id, pull.number, try pr(id, pull.number, { type: "giveUpFix" }))
@@ -1380,6 +1366,16 @@ effect function fixed(id: string, entry: ProjectEntry, now: Project, pull: Repo.
         return ""
       }
       const pushedGuarded = try Repo.localGuardedFiles(entry.handle, wt.dir, pull.base, turn.sha)
+      const decision = try current(id, entry, pull, "Fixing")
+      if (!decision || decision.now.prompt !== now.prompt || decision.now.inBox !== now.inBox || decision.now.runsOutsideCode !== now.runsOutsideCode) {
+        try note(id, `#${pull.number}: the pull request or project changed during the fix, so nothing was pushed`)
+        return ""
+      }
+      if (!decision.live.pushable || decision.now.handlingMode === "LeaveReview" || !mayTouchGuarded(state.guarded, state.outside, decision.now.guardedPolicy)) {
+        try pr(id, pull.number, { type: "deferToAuthor" })
+        try note(id, `#${pull.number}: maintainer edits or project policy changed. Waiting for the author without pushing the fix`)
+        return ""
+      }
       const rawRefusal = Repo.push(entry.handle, wt.dir, pull.headRepo, pull.branch) |> Effect.as(%, "") catch effect (error) => {
         if (error._tag !== "GitFailed") throw error
         return publishable(error.why) || "git refused"
@@ -1395,7 +1391,7 @@ effect function fixed(id: string, entry: ProjectEntry, now: Project, pull: Repo.
         return ""
       }
       const touches = pushedGuarded.length > 0
-      const heldForGuarded = touches && !mayTouchGuarded(true, state.outside, now.guardedPolicy)
+      const heldForGuarded = touches && !mayTouchGuarded(true, state.outside, decision.now.guardedPolicy)
       try sync(() => clearPullFlight(flight, id, pull.number))
       try keep(id, pulled(pull, turn.sha, asked, pushedGuarded))
       try note(id, `#${pull.number}: pushed fix ${short(turn.sha)}${touches && !state.guarded ? `. Changes guarded files (${formatGuarded(pushedGuarded)})${heldForGuarded ? ", so it goes to you once reviewed" : ""}` : ""}`, "Good")
@@ -1420,7 +1416,14 @@ effect function ciOf(id: string, entry: ProjectEntry, number: number, sha: strin
     flight.commitSeen.set(key, { sha, at: now })
     return now
   })
-  return readCi(try Repo.checksAt(entry.handle, id, sha), now - seen)
+  const { ci, needsApproval } = try Repo.pullChecks(entry.handle, id, sha)
+  if (needsApproval && flight.workflowHolds.get(key) !== sha) {
+    try sync(() => { flight.workflowHolds.set(key, sha) })
+    try note(id, `#${number}: a workflow needs manual approval on GitHub. Review the changes at https://github.com/${id}/pull/${number} before approving the run.`, "Bad")
+  } else if (!needsApproval && flight.workflowHolds.has(key)) {
+    try sync(() => { flight.workflowHolds.delete(key) })
+  }
+  return readCi(ci, now - seen)
 }
 
 effect function told(id: string, entry: ProjectEntry, number: number, sha: string) {
@@ -1430,10 +1433,6 @@ effect function told(id: string, entry: ProjectEntry, number: number, sha: strin
   const words: Record<Pr["ci"], string> = { NoChecks: "has no checks", Pending: "is running", Passing: "passed", Failing: "failed" }
   try note(id, `#${number}: CI ${words[ci]} on ${short(sha)}`, ci === "Failing" ? "Bad" : ci === "Passing" ? "Good" : "Plain")
   return ci
-}
-
-effect function reviewedSha(id: string, number: number) {
-  return (try entryOf(id)).pulls.find((held) => held.number === number)?.sha ?? ""
 }
 
 effect function startConflictRepair(id: string, entry: ProjectEntry, now: Project, pull: Repo.Pull, detail: string, pushable: boolean, provider: Provider = now.provider, behindOnly: boolean = false) {
@@ -1515,8 +1514,9 @@ effect function requested(id: string, entry: ProjectEntry, number: number) {
 effect function merged(id: string, entry: ProjectEntry, pull: Repo.Pull, provider: Provider) {
   const flight = flightOf(try World)
   const prKey = prKeyOf(id, pull.number)
-  const sha = try reviewedSha(id, pull.number)
-  if (sha === "" || sha !== pull.sha) return false
+  const reviewed = (try entryOf(id)).pulls.find((held) => held.number === pull.number)
+  if (!reviewed || reviewed.sha === "" || reviewed.sha !== pull.sha || reviewed.base !== pull.base) return false
+  const sha = reviewed.sha
   let pushable = false
   const confirm = effect {
     const [live] = try Effect.all([
@@ -1525,16 +1525,9 @@ effect function merged(id: string, entry: ProjectEntry, pull: Repo.Pull, provide
       requested(id, entry, pull.number),
     ], { concurrency: 3 })
     const now = try projectNow(id)
-    if (!now.followed || now.phase === "Stopped" || now.phase === "Held" || !live.open || live.draft || live.sha !== sha || (live.base !== "" && live.base !== pull.base)) return false
+    if (!now.followed || now.phase === "Stopped" || now.phase === "Held" || !matchesPull(live, pull)) return false
     const state = try pullNow(id, pull.number)
-    if (state.stage === "Approved" && !state.guarded && state.ci === "Pending") {
-      const approveKey = `${prKey}:${sha}`
-      if (!flight.approvedRuns.has(approveKey)) {
-        try sync(() => { flight.approvedRuns.add(approveKey) })
-        const approvedCount = Repo.approveActionRequiredRuns(entry.handle, id, sha) catch () => 0
-        if (approvedCount > 0) try note(id, `#${pull.number}: approved ${approvedCount} pending workflow ${approvedCount === 1 ? "run" : "runs"} for ${short(sha)}`, "Good")
-      }
-    }
+    if (flight.workflowHolds.get(prKey) === sha) return false
     if (!canMerge(state, now.waitForCi, now.guardedPolicy)) return false
     if (live.mergeableUnknown) {
       const prev = flight.mergeableDefer.get(prKey)
@@ -1565,8 +1558,7 @@ effect function merged(id: string, entry: ProjectEntry, pull: Repo.Pull, provide
 }
 
 effect function resumed(id: string, entry: ProjectEntry, pull: Repo.Pull, provider: Provider) {
-  const flight = flightOf(try World)
-  const sha = try reviewedSha(id, pull.number)
+  const known = (try entryOf(id)).pulls.find((held) => held.number === pull.number)
   const live = try Repo.pullState(entry.handle, id, pull.number)
   if (!live.open && !live.merged) {
     try pr(id, pull.number, { type: "close" })
@@ -1574,16 +1566,11 @@ effect function resumed(id: string, entry: ProjectEntry, pull: Repo.Pull, provid
     return false
   }
   if (live.merged) {
-    if (live.sha !== sha || sha === "") {
-      try pr(id, pull.number, { type: "mergeExternally" })
-      try sync(() => clearPullFlight(flight, id, pull.number))
-      try note(id, `#${pull.number}: a different head was merged on GitHub`)
-      return false
-    }
-    try recordMerge(id, pull.number, sha)
+    try reconcileMerge(id, pull.number, known, live)
     return false
   }
-  if (live.sha === sha && sha !== "") {
+  if (live.draft || live.base !== pull.base || known?.base !== pull.base) return false
+  if (live.sha === known.sha && known.sha !== "") {
     try pr(id, pull.number, { type: "deferMerge" })
     return try merged(id, entry, pull, provider)
   }
@@ -1617,7 +1604,7 @@ effect function driven(id: string, entry: ProjectEntry, pull: Repo.Pull, allPull
     if (state.stage === "Found") try pr(id, pull.number, { type: "beginReview" })
     else if (state.stage === "Reviewing") going = try reviewed(id, entry, now, head, state, allPulls, choice, passInfo)
     else if (state.stage === "Fixing") {
-      const nextSha = try fixed(id, entry, now, head, state, choice)
+      const nextSha = try fixed(id, entry, head, state, choice)
       if (nextSha === "") {
         going = false
       } else {
@@ -1628,18 +1615,18 @@ effect function driven(id: string, entry: ProjectEntry, pull: Repo.Pull, allPull
       going = try resumed(id, entry, head, choice.provider)
       if (going) sha = (try entryOf(id)).pulls.find((held) => held.number === pull.number)?.sha ?? sha
     } else if (state.ci === "Failing") {
+      const decision = try current(id, entry, head, "Approved")
+      if (!decision) break
       try note(id, `#${pull.number}: approved, and its CI fails`)
-      const boxless = try barred(state, now, choice.provider)
-      let pushable = true
-      if (now.handlingMode === "FixAndMerge" && boxless === "" && mayTouchGuarded(state.guarded, state.outside, now.guardedPolicy) && pull.fork) {
-        pushable = (Repo.pullState(entry.handle, id, pull.number) catch () => undefined)?.pushable ?? true
-      }
-      const after = try pr(id, pull.number, { type: "repair", mayRun: boxless === "" && pushable, guardedPolicy: now.guardedPolicy, handlingMode: now.handlingMode })
+      const boxless = try barred(state, decision.now, choice.provider)
+      const pushable = decision.live.pushable
+      const { guardedPolicy, handlingMode } = decision.now
+      const after = try pr(id, pull.number, { type: "repair", mayRun: boxless === "" && pushable, guardedPolicy, handlingMode })
       if (after.stage === "WaitingForAuthor") {
         const ciLog = Repo.failedRunForSha(entry.handle, id, sha) catch () => ""
         const summary = firstLine(ciLog).trim()
         const details = summary !== "" ? `\n\n- ${summary}` : ""
-        const forkReason = !pushable && now.handlingMode === "FixAndMerge" ? ` Maintainer edits are disabled on \`${publishable(pull.branch)}\`.` : ""
+        const forkReason = !pushable && handlingMode === "FixAndMerge" ? ` Maintainer edits are disabled on \`${publishable(pull.branch)}\`.` : ""
         const existing = (try entryOf(id)).pulls.find((held) => held.number === pull.number)
         if (existing) try keep(id, { ...existing, said: summary !== "" ? `CI failed: ${summary}` : "CI failed on the approved commit" })
         try postComment(id, entry.handle, pull.number, `Sloperator approved ${short(sha)}, but CI is failing on this commit.${forkReason} Please fix the failing checks and push an update so Sloperator can re-review and merge.${details}`)
@@ -1668,21 +1655,24 @@ effect function found(id: string, entry: ProjectEntry, pull: Repo.Pull, passMap:
     try sync(() => clearPullFlight(flight, id, pull.number))
     try keep(id, pulled(pull, pull.sha, "", files))
     try note(id, `#${pull.number}: reopened on GitHub${isGuarded ? ` (changes guarded files: ${formatGuarded(files)})` : ""}. It is reviewed from the start`)
-  } else if (!known) {
+  } else if (!known || known.base !== pull.base) {
     const files = try Repo.guardedFiles(entry.handle, entry.id, pull.number)
-    if (isOpen(state)) {
+    const handedOver = known && known.base === undefined && known.sha === pull.sha && state.stage === "NeedsPerson" && state.guarded === (files.length > 0)
+    if (handedOver) {
+      try keep(id, { ...known, base: pull.base, guardedFiles: files })
+    } else if (isOpen(state)) {
       if (state.stage === "Merging") try pr(id, pull.number, { type: "deferMerge" })
       try pr(id, pull.number, { type: "pushed", guarded: files.length > 0 })
       try sync(() => clearPullFlight(flight, id, pull.number))
-      try note(id, `#${pull.number}: the recorded head was missing. Reviewing ${short(pull.sha)} again`)
+      try keep(id, pulled(pull, pull.sha, "", files))
+      try note(id, `#${pull.number}: the recorded head or target changed or was missing. Reviewing ${short(pull.sha)} against ${pull.base} again`)
     }
-    try keep(id, pulled(pull, pull.sha, "", files))
   } else if (known.sha !== pull.sha && isOpen(state) && state.stage !== "Merging") {
     const files = try Repo.guardedFiles(entry.handle, entry.id, pull.number)
     const isGuarded = files.length > 0
     try pr(id, pull.number, { type: "pushed", guarded: isGuarded })
     try sync(() => clearPullFlight(flight, id, pull.number))
-    try keep(id, { ...known, title: pull.title, body: pull.body, branch: pull.branch, url: pull.url, sha: pull.sha, said: "", refusal: "", guardedFiles: files })
+    try keep(id, pulled(pull, pull.sha, "", files))
     try note(id, `#${pull.number}: new commits (${short(pull.sha)})${isGuarded ? ` — changes guarded files (${formatGuarded(files)})` : ""}. Any approval is void; it is reviewed again`)
   } else if (known.title !== pull.title || known.body !== pull.body || known.branch !== pull.branch || known.url !== pull.url) {
     const reworded = known.title !== pull.title || known.body !== pull.body
@@ -1708,17 +1698,21 @@ effect function gone(id: string, entry: ProjectEntry, known: PullEntry) {
   if (!isOpen(state)) return
   const live = try Repo.pullState(entry.handle, id, known.number)
   if (live.open) return
+  if (live.merged) return try reconcileMerge(id, known.number, known, live)
   try sync(() => clearPullFlight(flightOf(world), id, known.number))
-  if (state.stage === "Merging" && live.merged && known.sha !== "" && known.sha === live.sha) {
-    return try recordMerge(id, known.number, known.sha)
-  }
-  if (live.merged && canMergeExternally(state)) {
-    try pr(id, known.number, { type: "mergeExternally" })
-    if (known.refusal !== "") try keep(id, { ...known, refusal: "" })
-    return try note(id, `#${known.number}: merged on GitHub by someone else`)
-  }
   try pr(id, known.number, { type: "close" })
-  try note(id, `#${known.number}: ${live.merged ? "merged on GitHub by someone else" : "closed on GitHub by someone else"}`)
+  try note(id, `#${known.number}: closed on GitHub by someone else`)
+}
+
+effect function reconcileMerge(id: string, number: number, known: PullEntry | undefined, live: Repo.PullState) {
+  const state = try pullNow(id, number)
+  if (state.stage === "Merging" && known && known.sha !== "" && known.sha === live.sha && known.base === live.base) return try recordMerge(id, number, known.sha)
+  if (!canMergeExternally(state)) return
+  const flight = flightOf(try World)
+  try sync(() => clearPullFlight(flight, id, number))
+  try pr(id, number, { type: "mergeExternally" })
+  if (known && known.refusal !== "") try keep(id, { ...known, refusal: "" })
+  try note(id, `#${number}: merged on GitHub by someone else`)
 }
 
 effect function mended(id: string, entry: ProjectEntry, now: Project, branch: string, run: Repo.BranchRun, choice: AgentChoice) {
@@ -1826,7 +1820,7 @@ effect function mended(id: string, entry: ProjectEntry, now: Project, branch: st
 
 effect function still(id: string, entry: ProjectEntry, branch: string, expectedSha: string) {
   const now = try projectNow(id)
-  if (!now.followed || now.phase === "Stopped" || !watches(now, branch) || (try watchNow(id, branch)).health !== "Fixing") return false
+  if (!now.followed || now.phase === "Stopped" || now.phase === "Held" || !watches(now, branch) || (try watchNow(id, branch)).health !== "Fixing") return false
   if (expectedSha === "") return false
   const liveSha = Repo.branchHead(entry.handle, id, branch) catch () => ""
   return liveSha === expectedSha
@@ -1892,6 +1886,15 @@ function issueClosingPattern(number: number): RegExp {
   return new RegExp(`(?:fixes|closes|resolves)\\s+#${number}(?!\\d)`, "i")
 }
 
+function issuePull(entry: ProjectEntry, number: number, open: readonly Repo.Pull[]) {
+  const expectedBranch = issueBranchName(number)
+  const own = open.find((pull) => ownedFix(entry, pull) && pull.base === entry.base && (pull.branch === expectedBranch || pull.branch.startsWith(`${expectedBranch}-`)))
+  if (own) return { own: true, number: own.number }
+  const reference = issueClosingPattern(number)
+  const other = open.find((pull) => reference.test(`${pull.title}\n${pull.body}`))
+  return other ? { own: false, number: other.number } : undefined
+}
+
 function formatIssueComments(comments: readonly Repo.IssueComment[]): string {
   if (comments.length === 0) return ""
   const joined = comments
@@ -1919,19 +1922,16 @@ effect function foundIssue(id: string, entry: ProjectEntry, item: Repo.Issue, al
   }
   const after = try issueNow(id, item.number)
   if (after.stage !== "Found") return
-  const expectedBranch = issueBranchName(item.number)
   const flight = flightOf(try World)
   const key = issueKeyOf(id, item.number)
-  const ownFixPull = allOpen.find((pull) => ownedFix(entry, pull) && pull.base === entry.base && (pull.branch === expectedBranch || pull.branch.startsWith(`${expectedBranch}-`)))
-  if (ownFixPull && canAdoptPull(after, ownFixPull.number)) {
+  const existingPr = issuePull(entry, item.number, allOpen)
+  if (existingPr?.own && canAdoptPull(after, existingPr.number)) {
     flight.retryingIssues.delete(key)
-    try issueSend(id, item.number, { type: "adoptPull", pullNumber: ownFixPull.number })
-    try keepIssue(id, issueEntryOf(item, `Fix pull request #${ownFixPull.number} is already open`))
-    try note(id, `Issue #${item.number}: adopted existing fix pull request #${ownFixPull.number}`, "Good")
+    try issueSend(id, item.number, { type: "adoptPull", pullNumber: existingPr.number })
+    try keepIssue(id, issueEntryOf(item, `Fix pull request #${existingPr.number} is already open`))
+    try note(id, `Issue #${item.number}: adopted existing fix pull request #${existingPr.number}`, "Good")
     return
   }
-  const refPattern = issueClosingPattern(item.number)
-  const existingPr = allOpen.find((pull) => refPattern.test(`${pull.title}\n${pull.body}`))
   if (existingPr && canSkipExisting(after)) {
     flight.retryingIssues.delete(key)
     try issueSend(id, item.number, { type: "skipExisting" })
@@ -2054,6 +2054,7 @@ effect function triagedIssue(id: string, entry: ProjectEntry, now: Project, item
         return false
       }
     }
+    if (!(try issueCurrent(id, entry, item, now, "Triaging"))) return false
     const said = done === undefined ? undefined : issueVerdictOf(done.text)
     if (!said) {
       if (done !== undefined) try note(id, `Issue #${item.number}: triage ended without a verdict`, "Bad")
@@ -2108,19 +2109,21 @@ effect function triagedIssue(id: string, entry: ProjectEntry, now: Project, item
   }, ignore(clearTask(id, taskKey)))
 }
 
-effect function issueCurrent(id: string, entry: ProjectEntry, item: Repo.Issue) {
+effect function issueCurrent(id: string, entry: ProjectEntry, item: Repo.Issue, started: Project, stage: "Triaging" | "Fixing") {
   const live = Repo.issue(entry.handle, id, item.number) catch () => undefined
   const now = try projectNow(id)
   const state = try issueNow(id, item.number)
   if (live?.state === "closed") {
     if (canCloseIssue(state)) try issueSend(id, item.number, { type: "close" })
     flightOf(try World).retryingIssues.delete(issueKeyOf(id, item.number))
-    try note(id, `Issue #${item.number}: closed on GitHub before the fix could be proposed`)
+    try note(id, `Issue #${item.number}: closed on GitHub during ${stage === "Triaging" ? "triage" : "the fix"}`)
     return false
   }
-  if (!live || live.number !== item.number || live.updatedAt !== item.updatedAt || live.title !== item.title || live.body !== item.body || live.comments !== item.comments || !now.followed || now.phase === "Stopped" || now.phase === "Held" || !now.watchIssues || state.stage !== "Fixing") {
-    if (canDeferIssueFix(state)) try issueSend(id, item.number, { type: "deferFix" })
-    try note(id, `Issue #${item.number}: issue changed or could not be verified. Deferring the fix`)
+  const changed = !live || live.number !== item.number || live.updatedAt !== item.updatedAt || live.title !== item.title || live.body !== item.body || live.comments !== item.comments
+    || live.labels.join("\n") !== item.labels.join("\n") || live.assignees.join("\n") !== item.assignees.join("\n")
+  if (changed || !now.followed || now.phase === "Stopped" || now.phase === "Held" || !now.watchIssues || state.stage !== stage || started.issuePrompt !== now.issuePrompt || started.prompt !== now.prompt) {
+    if (stage === "Fixing" && canDeferIssueFix(state)) try issueSend(id, item.number, { type: "deferFix" })
+    try note(id, `Issue #${item.number}: the issue or project changed or could not be verified. Deferring work`)
     return false
   }
   return true
@@ -2135,7 +2138,7 @@ effect function fixedIssue(id: string, entry: ProjectEntry, now: Project, item: 
   const issueKey = issueKeyOf(id, item.number)
   try setTask(id, taskKey, `Fixing issue #${item.number} (${state.attempts + 1}/${maxIssueAttempts})`)
   return try ensuring(effect {
-    if (!(try issueCurrent(id, entry, item))) return
+    if (!(try issueCurrent(id, entry, item, now, "Fixing"))) return
     try note(id, `Issue #${item.number}: implementing fix on ${head}, try ${state.attempts + 1} of ${maxIssueAttempts}`)
     const { base, ref } = try Repo.fetchBranchRef(entry.handle, "maintainer", id, entry.base)
     const wt = try Repo.openWorktree(entry.handle, "maintainer", id, slot, ref, head)
@@ -2197,12 +2200,8 @@ effect function fixedIssue(id: string, entry: ProjectEntry, now: Project, item: 
           return
         }
       }
-      const afterWorkNow = try projectNow(id)
-      if (!afterWorkNow.followed || afterWorkNow.phase === "Stopped" || !afterWorkNow.watchIssues) {
-        if (canDeferIssueFix(try issueNow(id, item.number))) try issueSend(id, item.number, { type: "deferFix" })
-        return
-      }
       if (!turn || turn.sha === "") {
+        if (!(try issueCurrent(id, entry, item, now, "Fixing"))) return
         const detail = turn ? firstLine(turn.text) : ""
         if (turn) try note(id, `Issue #${item.number}: no fix was found. ${detail}`, "Bad")
         if (canGiveUpIssueFix(try issueNow(id, item.number))) {
@@ -2227,7 +2226,14 @@ effect function fixedIssue(id: string, entry: ProjectEntry, now: Project, item: 
         return
       }
       let authDeferred = false
-      if (!(try issueCurrent(id, entry, item))) return
+      const open = Repo.openPulls(entry.handle, id) catch () => undefined
+      if (!(try issueCurrent(id, entry, item, now, "Fixing"))) return
+      if (!open || issuePull(entry, item.number, open)) {
+        try issueSend(id, item.number, { type: "deferFix" })
+        if (open) try foundIssue(id, entry, item, open)
+        else try note(id, `Issue #${item.number}: open pull requests could not be verified, so nothing was pushed`)
+        return
+      }
       const prBody = `Fixes #${item.number}\n\nSloperator's automated bug fix for #${item.number}.`
       const opened = effect {
         try Repo.push(entry.handle, wt.dir, id, head, true)

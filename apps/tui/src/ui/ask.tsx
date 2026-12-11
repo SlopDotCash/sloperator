@@ -95,9 +95,9 @@ function Chooser({ question, answered, height }: { question: Extract<Question, {
       return stop;
     }
     if (name === "up") return change({ filter, at: Math.max(0, here - 1) });
-    if (name === "down") return change({ filter, at: Math.min(now.length - 1, here + 1) });
+    if (name === "down") return change({ filter, at: Math.min(Math.max(0, now.length - 1), here + 1) });
     if (name === "pageup") return change({ filter, at: Math.max(0, here - 10) });
-    if (name === "pagedown") return change({ filter, at: Math.min(now.length - 1, here + 10) });
+    if (name === "pagedown") return change({ filter, at: Math.min(Math.max(0, now.length - 1), here + 10) });
     if (name === "enter") {
       const picked = now[here];
       if (!picked) return undefined;

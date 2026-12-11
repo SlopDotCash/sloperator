@@ -140,6 +140,7 @@ function PullRow({
   const { world } = useSloperator();
   const { state } = usePull(world.pull(id, pull.number));
   const [expanded, setExpanded] = useState(false);
+  const [closing, setClosing] = useState<string>();
   if (!state || state.stage === "Unseen") return null;
   const { done, refusalWhy, oauthRefusal, closedNote, handedReason, guardedBlocked, autoRetryScheduled, hasDetails, meta, canRetry, retryLabel, canClose } = pullView(pull, state, project, boxed);
   const attemptsText = `${state.attempts} of ${maxAttempts} fix attempts used`;
@@ -194,14 +195,22 @@ function PullRow({
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {canClose && (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={acting.busy}
-              onClick={() => void acting.act(Maintainer.closePr(id, pull.number))}
-            >
-              Close PR
-            </Button>
+            <>
+              <Button variant="ghost" size="sm" disabled={acting.busy} onClick={() => setClosing(pull.sha)}>Close PR</Button>
+              <Dialog open={closing !== undefined && closing === pull.sha} onOpenChange={(next) => { if (!next) setClosing(undefined); }}>
+                <DialogContent>
+                  <DialogTitle>Close {id} #{pull.number}?</DialogTitle>
+                  <p className="text-sm text-muted-foreground">This closes “{pull.title}” on GitHub.</p>
+                  <div className="flex justify-end gap-2">
+                    <Button variant="ghost" onClick={() => setClosing(undefined)}>Keep open</Button>
+                    <Button variant="destructive" disabled={acting.busy} onClick={() => {
+                      setClosing(undefined);
+                      void acting.act(Maintainer.closePr(id, pull.number));
+                    }}>Close on GitHub</Button>
+                  </div>
+                </DialogContent>
+              </Dialog>
+            </>
           )}
           {canRetry && (
             <Button
@@ -1081,8 +1090,9 @@ export function MaintainerScreen({ picked: controlledPicked, onPick }: { picked?
     setOffered(found ?? []);
   };
   const follow = async (repo: Repository) => {
+    const turn = followGenRef.current;
     const followed = await act(Maintainer.follow(repo));
-    if (followed === undefined) return;
+    if (turn !== followGenRef.current || followed === undefined) return;
     followGenRef.current += 1;
     setOffered(undefined);
     setPicked(followed);
@@ -1113,7 +1123,7 @@ export function MaintainerScreen({ picked: controlledPicked, onPick }: { picked?
               <Input aria-label="Filter repositories" placeholder="Filter repositories…" value={filter} onChange={(event) => setFilter(event.target.value)} />
               <div className="flex max-h-80 flex-col gap-2 overflow-y-auto">
                 {shownRepos.length === 0 ? <p className="py-4 text-center text-sm text-muted-foreground">No matching repositories</p> : shownRepos.map((repo) => (
-                  <Button key={repo.id} variant="outline" className="justify-start font-mono text-xs" onClick={() => void follow(repo)}>{repo.id}</Button>
+                  <Button key={repo.id} disabled={busy} variant="outline" className="justify-start font-mono text-xs" onClick={() => void follow(repo)}>{repo.id}</Button>
                 ))}
               </div>
             </div>

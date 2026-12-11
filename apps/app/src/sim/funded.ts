@@ -20,7 +20,20 @@ export interface SimFunded {
 }
 
 const outsider = { author: "charles-b", association: "CONTRIBUTOR" } as const;
-const evidence = "Change types: non-ui\nTest results: the required tests pass on the fix (214 passed, 0 failed)\nProof of change: the new test fails on the base branch and passes on this one";
+const testCommand = (prompt: string) => prompt.includes("bun test` runs the suite") ? "bun test" : "pnpm check";
+
+export function contributorChecks(prompt: string) {
+  const kind = /^Work item: (Gap|Issue|Proof) /m.exec(prompt)?.[1];
+  if (!kind) return undefined;
+  const box = /Run every project command there: boat ssh (\S+) -- 'cd (\S+) &&/.exec(prompt);
+  const check = testCommand(prompt);
+  const command = box ? `boat ssh ${box[1] ?? ""} -- 'cd ${box[2] ?? ""} && ${check}'` : check;
+  return [
+    ...(kind === "Proof" ? [] : [{ command, output: "FAIL: regression on the base branch, 1 failed", failed: true }]),
+    ...(box && kind !== "Proof" ? [{ command: `boat push ${box[1] ?? ""} . --to ${box[2] ?? ""}`, output: "Files pushed", failed: false }] : []),
+    { command, output: "214 passed, 0 failed", failed: false },
+  ];
+}
 
 export const refOf = (repo: string, name: number | string): string => `${repo}#${name}`;
 const nodeOf = (repo: string, number: number): string => `PR_${repo.replace(/[^A-Za-z0-9]/g, "")}${number}`;
@@ -160,6 +173,7 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
       if (!pull) return undefined;
       const ref = refOf(repo.id, pull.number);
       if (rest.length === 2 && ask.method === "GET" && ask.headers?.accept === "application/vnd.github.diff") return { status: 200, body: diffOf(pull), headers: {} };
+      if (rest.length === 2 && ask.method === "GET" && funded.bodies.has(ref)) pull.body = bodyOf(funded, repo, pull);
       if (rest[2] === "reviews" && ask.method === "GET") {
         const extra: SimReview[] = (funded.reviews.get(ref) ?? []).filter((reviewer) => !pull.reviews.some((entry) => entry.login === reviewer)).map((reviewer) => ({ login: reviewer, type: "User", state: "COMMENTED" }));
         return answered(paged([...pull.reviews, ...extra].map((review) => ({ user: { login: review.login, type: review.type ?? "User" }, state: review.state, body: review.body ?? "", commit_id: review.commit_id ?? "" })), url));
@@ -222,6 +236,8 @@ export function contributorAgent(repos: SimRepos, funded: SimFunded): (prompt: s
     }
     if (kind === "Gap" || kind === "Issue") copy.dirty = true;
     const summary = kind === "Proof" ? "Ran the required tests on the branch." : "Reproduced on the base branch, fixed, and covered with a test.";
-    return `${summary}\n\n${JSON.stringify({ proved: true, summary, evidence })}`;
+    const command = testCommand(prompt);
+    const evidence = `Change types: non-ui\nTest results: ${command} (214 passed, 0 failed)\nProof of change: ${kind === "Proof" ? "the test passes on the pull request" : "the new test fails on the base branch and passes on this one"}`;
+    return `${summary}\n\n${JSON.stringify({ proved: true, summary, evidence, command, baseCommand: kind === "Proof" ? "" : command })}`;
   };
 }

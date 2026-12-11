@@ -18,7 +18,7 @@ const Provider = Schema.Literals(["Claude", "ChatGPT", "Grok", "Antigravity"]);
 const CycleScope = Schema.Literals(["CycleAccount", "CycleProvider", "CycleAll"]);
 const AccountEntry = Schema.Struct({ id: Schema.String, provider: Provider, label: Schema.String, plan: Schema.String, ends: Schema.Number, local: Schema.optionalKey(Schema.Boolean) });
 const GitHubEntry = Schema.Struct({ handle: Schema.String, name: Schema.String, via: Schema.Literals(["OAuth", "Cli"]) });
-const PullEntry = Schema.Struct({ number: Schema.Number, title: Schema.String, body: Schema.String, author: Schema.String, url: Schema.String, branch: Schema.String, sha: Schema.String, said: Schema.String, refusal: Schema.String, guardedFiles: Schema.Array(Schema.String) });
+const PullEntry = Schema.Struct({ number: Schema.Number, title: Schema.String, body: Schema.String, author: Schema.String, url: Schema.String, branch: Schema.String, base: Schema.optionalKey(Schema.String), sha: Schema.String, said: Schema.String, refusal: Schema.String, guardedFiles: Schema.Array(Schema.String) });
 const IssueEntry = Schema.Struct({ number: Schema.Number, title: Schema.String, author: Schema.String, url: Schema.String, said: Schema.String, updated: Schema.Number });
 const ProposedPull = Schema.Struct({ number: Schema.Number, url: Schema.String });
 const BranchCi = Schema.Literals(["NoChecks", "Pending", "Passing", "Failing", "Checking", "NotFound"]);
@@ -156,6 +156,15 @@ function validArray<A>(value: unknown, prepare: (item: unknown) => unknown, deco
   return out;
 }
 
+function identified<A>(items: readonly A[], identify: (item: A) => string): A[] {
+  const byId = new Map<string, A>();
+  for (const item of items) {
+    const id = identify(item);
+    if (id.trim() !== "" && !byId.has(id)) byId.set(id, item);
+  }
+  return [...byId.values()];
+}
+
 function filled(stored: unknown): unknown {
   if (!isLoose(stored)) return undefined;
   const whole = over(emptyDirectory, stored);
@@ -190,15 +199,15 @@ function filled(stored: unknown): unknown {
     }
   }
   return {
-    accounts: validArray(whole.accounts, (raw) => {
+    accounts: identified(validArray(whole.accounts, (raw) => {
       const entry = over(blankAccount, raw);
       const { local, ...rest } = entry;
       return { ...rest, provider: migratedProvider(rest.provider), ...(local === true ? { local: true } : {}) };
-    }, decodeAccount),
-    github: validArray(whole.github, (raw) => {
+    }, decodeAccount), (entry) => entry.id),
+    github: identified(validArray(whole.github, (raw) => {
       const entry = over(blankGitHub, raw);
       return { ...entry, via: entry.via === "Cli" ? "Cli" : "OAuth" };
-    }, decodeGitHub),
+    }, decodeGitHub), (entry) => entry.handle),
     pairing: nothingPairedAnywhere,
     signing: "",
     projects: validArray(whole.projects, (raw) => {
@@ -289,9 +298,13 @@ function trySet(storage: Storage, key: string, value: string): boolean {
 
 function shelfOver(storage: Storage): Shelf {
   const raw = storage.getItem(directoryKey) ?? "";
-  const read = raw === "" ? Option.some(emptyDirectory) : decodeDirectory(filled(parsed(raw)));
-  const unreadable = Option.isNone(read);
-  if (unreadable && storage.getItem(unreadableKey) === null) trySet(storage, unreadableKey, raw);
+  const stored = parsed(raw);
+  const read = raw === "" ? Option.some(emptyDirectory) : decodeDirectory(filled(stored));
+  const missing = (records: unknown, count: number) => records !== undefined && (!Array.isArray(records) || records.length !== count);
+  const partial = Option.isSome(read) && isLoose(stored) && (missing(stored.accounts, read.value.accounts.length) || missing(stored.github, read.value.github.length));
+  const damaged = Option.isNone(read) || partial;
+  const backedUp = damaged && (storage.getItem(unreadableKey) === raw || (storage.getItem(unreadableKey) === null && trySet(storage, unreadableKey, raw)));
+  const unreadable = Option.isNone(read) || (partial && !backedUp);
   const saved = new Map<string, readonly LogLine[]>();
   for (const key of keysOf(storage)) {
     if (!key.startsWith(logPrefix)) continue;
@@ -300,6 +313,7 @@ function shelfOver(storage: Storage): Shelf {
   }
   const first = Option.getOrElse(read, () => emptyDirectory);
   let held: Directory = { ...first, logs: { ...first.logs, ...Object.fromEntries(saved) } };
+  if (partial) held = appended(held, "app", { at: held.at, text: backedUp ? "Some account records could not be loaded. The original directory is saved under directory.unreadable." : "Some account records could not be loaded. The original directory has been left untouched.", tone: "Bad" });
   let kept = held;
   const hearers = new Set<() => void>();
   const put = (key: string, value: string): boolean => trySet(storage, key, value);
@@ -372,8 +386,8 @@ function flips(names: readonly string[]): Array<ReadonlySet<string>> {
 
 function fitted<S extends object>(parse: (found: unknown) => S | undefined, initial: S, raw: string, seed?: (loose: Loose) => Loose): S | undefined {
   const found = parsed(raw);
-  if (found === undefined || parse(found) !== undefined) return undefined;
-  const loose = seed ? seed(isLoose(found) ? found : {}) : isLoose(found) ? found : {};
+  if (!isLoose(found) || parse(found) !== undefined) return undefined;
+  const loose = seed ? seed(found) : found;
   const missing = Object.entries(initial).filter(([name, value]) => !(name in loose) && typeof value === "boolean").map(([name]) => name);
   for (const flipped of flips(missing)) {
     const next = parse(Object.fromEntries(Object.entries(initial).map(([name, value]) => [name, name in loose ? loose[name] : flipped.has(name) ? !value : value])));
@@ -485,21 +499,34 @@ export function worldOver(storage: Storage): World {
       const legacy = storage.getItem("roster/Gemini");
       if (legacy !== null) {
         if (cells.has("roster/Gemini") || !trySet(storage, "roster/Antigravity", legacy)) {
-          return cell("roster/Gemini", Roster, rosterSeed(provider));
+          return cell("roster/Gemini", Roster, rosterSeed(provider), true);
         }
         storage.removeItem("roster/Gemini");
       }
     }
-    return cell(`roster/${provider}`, Roster, rosterSeed(provider));
+    return cell(`roster/${provider}`, Roster, rosterSeed(provider), true);
+  };
+  const accountFor = (id: string): Cell<Account.Machine> => {
+    const entry = directory.get().accounts.find((account) => account.id === id);
+    if (!entry) return cell(`account/${id}`, Account, providerSeed, true);
+    const initial: typeof Account.initial = { ...Account.initial, login: "Lapsed", provider: entry.provider };
+    return cell(`account/${id}`, {
+      initial,
+      stored: (key) => Account.stored(key, initial),
+      parseState: (found) => {
+        const state = Account.parseState(found);
+        return state?.provider === entry.provider && state.login !== "SignedOut" ? state : undefined;
+      },
+    }, providerSeed, true);
   };
   return {
     directory,
-    github: cell("github", GitHub, githubSeed),
+    github: cell("github", GitHub, githubSeed, true),
     boat: cell("boat", Boat),
     queue: cell("queue", Queue, queueSeed),
     slop: cell("slop", Slop),
     roster: rosterFor,
-    account: (id) => cell(`account/${id}`, Account, providerSeed),
+    account: accountFor,
     box: (id) => cell(`box/${id}`, Box, boxSeed),
     project: (id) => cell(`project/${id}`, withModel, projectSeed),
     pull: (project, number) => cell(`pull/${project}/${number}`, Pr, undefined, true),

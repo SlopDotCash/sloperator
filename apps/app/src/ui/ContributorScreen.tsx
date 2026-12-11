@@ -157,12 +157,15 @@ function TraceRow({ entry, consent, opening, onOpen, onAskRemove }: TraceRowProp
   );
 }
 
+const traceBatch = 25;
+
 function RecentTraces({ traces, waitingCount }: { traces: readonly TraceEntry[]; waitingCount: number }) {
   const { act, busy, failed, why } = useAct();
   const consent = useTraceConsent();
   const [toggled, setToggled] = useState<boolean>();
   const [opened, setOpened] = useState<{ title: string; about: string; text: string }>();
   const [removing, setRemoving] = useState<{ entry: TraceEntry; stored: boolean }>();
+  const [visible, setVisible] = useState(traceBatch);
   const open = toggled ?? waitingCount > 0;
 
   const inspect = async (entry: TraceEntry) => {
@@ -202,7 +205,7 @@ function RecentTraces({ traces, waitingCount }: { traces: readonly TraceEntry[];
       {open && (
         traces.length === 0 ? <EmptyState title="No runs yet" /> : (
           <ul className="divide-y divide-border rounded-lg border border-border bg-card">
-            {traces.map((entry) => (
+            {traces.slice(0, visible).map((entry) => (
               <TraceRow
                 key={entry.id}
                 entry={entry}
@@ -212,6 +215,11 @@ function RecentTraces({ traces, waitingCount }: { traces: readonly TraceEntry[];
                 onAskRemove={(target, stored) => setRemoving({ entry: target, stored })}
               />
             ))}
+            {traces.length > visible && (
+              <li className="flex justify-center p-2">
+                <Button size="sm" variant="ghost" onClick={() => setVisible((count) => count + traceBatch)}>Show older traces ({traces.length - visible} more)</Button>
+              </li>
+            )}
           </ul>
         )
       )}

@@ -2,7 +2,7 @@
 import { Text } from "ink";
 import { useCallback, useState } from "react";
 import { Engine, TraceMachine, Traces, Words, useAct, useDirectory, useSloperator } from "@repo/app";
-import { useAsker } from "./asking.ts";
+import { type Question, useAsker } from "./asking.ts";
 import { failureRow } from "./failure.tsx";
 import { Dot, Rows, Said } from "./kit.tsx";
 import { type Action, type Row } from "./rows.ts";
@@ -53,8 +53,12 @@ export function TracesArea({ height, active }: { height: number; active: boolean
       id: `trace/${entry.id}`,
       line: <Text><Dot tone={shown.tone} /> <Said tone={shown.tone}>{Words.traceChips[now]}</Said> {ref} <Text color="gray">· {entry.kind} · {Words.traceAge(at - entry.at)} · {Words.traceSize(entry.bytes)} · {choices.subtitle}</Text></Text>,
       ...(choices.open && !busy ? { enter: { key: "enter", label: "open", run: () => {
+        const reading: Question = { kind: "Reading", title: ref, text: "Reading…" };
+        asker.ask(reading);
         void act(Traces.read(entry.id)).then((text) => {
-          if (text !== undefined) asker.ask({ kind: "Reading", title: ref, about: `${Words.traceSize(entry.bytes)} · ${Traces.mediaOf(entry)} · sha256 ${entry.sha256}`, text });
+          asker.update(reading, text === undefined
+            ? { ...reading, text: "Could not read this trace. Press Esc for details." }
+            : { ...reading, about: `${Words.traceSize(entry.bytes)} · ${Traces.mediaOf(entry)} · sha256 ${entry.sha256}`, text });
         });
       } } } : {}),
       actions,

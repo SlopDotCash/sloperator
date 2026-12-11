@@ -1,7 +1,13 @@
 // spec/app/github/index.md, "There is an active account whenever the person holds any"; spec/app/accounts/roster.md, "There is an active account whenever the person holds any, and the counts agree with it"; spec/app/maintainer/index.md, "Story: Follow a repository I maintain"; spec/app/maintainer/index.md, "Story: See that it is running"; spec/app/contributor/index.md, "Story: Contribute where it pays most"; spec/app/traces/index.md, "Story: Store my traces in slop.cash"; spec/app/boat/box.md, "Story: Run a job off my Mac"
-import { always, eventually, now } from "@antithesishq/bombadil";
+import { actions, always, eventually, now } from "@antithesishq/bombadil";
 import { extract } from "@antithesishq/bombadil/browser";
 export * from "@antithesishq/bombadil/browser/defaults";
+
+const ready = extract(({ document }) => document.querySelector('nav[aria-label="Areas"], nav[aria-label="Primary"]') !== null);
+
+export const waitForMount = actions<"Wait">(() => ready.current ? [] : ["Wait"]);
+
+export const navigationAppears = always(eventually(() => ready.current).within(5, "seconds"));
 
 const agrees = extract(({ window, document }) => {
   interface Kept { readonly held: number; readonly active: string; readonly handles?: readonly string[]; readonly members?: readonly string[] }

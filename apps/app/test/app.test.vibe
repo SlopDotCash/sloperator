@@ -411,6 +411,13 @@ it.effect(`A confined agent edits its working copy and runs commands only in its
     const confined = sim.vendors.runs.at(-1)?.commands.map((command) => command.where)
     try runAgent({ ...job, confine: undefined, cwd: "/elsewhere" })
     const loose = sim.vendors.runs.at(-1)?.commands.map((command) => command.where)
+    try runAgent({ ...job, readOnly: true })
+    const inspected = sim.vendors.runs.at(-1)
+    try Effect.try(() => assert.deepStrictEqual([
+      inspected?.commands.map((command) => command.where),
+      inspected?.args.some((arg) => arg === "Edit" || arg === "Write" || arg.startsWith("Bash(boat push ")),
+      inspected?.args.includes("Read,Glob,Grep,Bash"),
+    ], [["Box", "Refused", "Refused", "Refused"], false, true]))
     const runs = sim.vendors.runs.length
     const refused = [
       runAgent({ ...job, provider: "ChatGPT" }) catch (error) => error._tag,
@@ -471,7 +478,14 @@ it.effect('Connecting boat.dev shows and opens its sign-in link, Cancel stops th
     const box = try Boat.ensureBox(id, 7)
     const busy = Boat.signOut() catch (error) => ("why" in error ? error.why : error._tag)
     try Boat.releaseBox(id)
-    try Boat.signOut()
+    try sync(() => { sim.boat.stopTakes = 3 })
+    const disconnecting = fork Boat.signOut()
+    try TestClock.adjust("1 second")
+    const blocked = Boat.acquireBox("other/repo", 3) catch (error) => error._tag
+    try TestClock.adjust("3 seconds")
+    try Fiber.join(disconnecting)
+    try sync(() => { sim.boat.stopTakes = 0 })
+    try Effect.try(() => assert.deepStrictEqual([blocked, sim.boat.made], ["NoBox", 1]))
     const out = [(try Boat.linkNow()).link, try shown(), [...sim.boat.boxes.values()].map((held) => held.state), sim.boat.who]
     try Boat.signIn()
     try Boat.ensureBox(id, 7)
@@ -718,6 +732,106 @@ it.effect('New commits after an approval, or during a review or a fix, are revie
     try later("61 seconds")
     const after = [(try Maintainer.pullNow(id, 11)).changesRequested, (try Maintainer.pullNow(id, 12)).stage, (try Maintainer.pullNow(id, 13)).stage, (try Maintainer.pullNow(id, 14)).why, (try Maintainer.pullNow(id, 15)).changesRequested, (try Maintainer.pullNow(id, 16)).stage, puts.length]
     try Effect.try(() => assert.deepStrictEqual([before, after], [["Merging", "Approved", 5], [true, "WaitingForAuthor", "Merged", "Refused", true, "MergedExternally", 5]]))
+  }
+  const changed = following([
+    { number: 21, title: "Retargeted at the same SHA" },
+    { number: 22, title: "Approved before target tracking", rounds: ["approve", "refuse"] },
+    { number: 23, title: "Checks waiting for GitHub approval", headRepo: "other/engine", association: "FIRST_TIME_CONTRIBUTOR" },
+    { number: 24, title: "Merged before I close it" },
+    { number: 25, title: "Unreadable before I close it" },
+    { number: 26, title: "Drafted during review", rounds: ["close"], closeReason: "duplicate" },
+    { number: 27, title: "Drafted during fix", rounds: ["fix"] },
+    { number: 28, title: "Retargeted after interrupted merge", arrives: -120 },
+  ], (repo, world) => {
+    repo.branches.release = [{ sha: mint(world.repos), at: -3600, fate: "pass" }]
+    world.vendors.spends.Claude = { session: 1, long: 0 }
+  })
+  changed.sim.repos.origin = undefined
+  let denyClose = false
+  let approvals = 0
+  let patches = 0
+  answering(changed.sim, (ask) => {
+    if (ask.method === "PUT" && ask.url.endsWith("/pulls/28/merge")) return answered({ message: "Unknown outcome" }, 502)
+    if (ask.method === "POST" && ask.url.endsWith("/approve")) approvals += 1
+    if (ask.method === "PATCH") patches += 1
+    if (denyClose && ask.url.endsWith("/pulls/25") && ask.method === "GET") return answered({ message: "Unavailable" }, 422)
+    return undefined
+  })
+  changed.sim.scripts.unshift((prompt) => {
+    const item = simPullOf(changed.sim, prompt.includes("Review pull request #26 of") ? 26 : prompt.includes("Fix pull request #27 of") ? 27 : 0)
+    if (item) item.draft = true
+    return undefined
+  })
+  provide changed.layer {
+    try begun()
+    try Maintainer.setGuardedPolicy(id, "GuardedNone")
+    try Maintainer.tick()
+    const initial = [(try Maintainer.pullNow(id, 21)).stage, (try Maintainer.pullNow(id, 28)).stage, posted(changed.sim, 26).length, simPullOf(changed.sim, 26)?.state, simPullOf(changed.sim, 27)?.pushes.length]
+    try edit((directory) => ({ ...directory, projects: directory.projects.map((entry) => ({ ...entry, pulls: entry.pulls.map((item) => {
+      if (item.number !== 22) return item
+      const { base, ...old } = item
+      return base ? old : item
+    }) })) }))
+    try sync(() => {
+      for (const item of changed.repo.pulls) {
+        if (item.number === 21 || item.number === 28) {
+          item.base = "release"
+          item.files.push(".github/workflows/publish.yml")
+        }
+        if (item.number === 23) item.held = true
+        if (item.number === 24) item.state = "merged"
+      }
+      denyClose = true
+    })
+    try Maintainer.closePr(id, 24)
+    const refused = Maintainer.closePr(id, 25) |> Effect.as(%, "closed") catch (error) => error._tag
+    const closed = [(try Maintainer.pullNow(id, 24)).stage, refused, (try Maintainer.pullNow(id, 25)).stage, simPullOf(changed.sim, 25)?.state, patches]
+    try sync(() => { denyClose = false })
+    try later("65 seconds")
+    try later("35 seconds")
+    const guarded = [(try Maintainer.pullNow(id, 21)).why, (try Maintainer.pullNow(id, 22)).why, (try Maintainer.pullNow(id, 28)).why, ...[21, 22, 28].map((number) => fate(changed.sim, number))]
+    const manual = [(try Maintainer.pullNow(id, 23)).stage, approvals, (try listed()).logs[id]?.filter((line) => line.text.includes("manual approval") && line.text.includes("/pull/23")).length]
+    try sync(() => {
+      const waiting = simPullOf(changed.sim, 23)
+      if (waiting) waiting.held = false
+    })
+    try later("35 seconds")
+    try Effect.try(() => assert.deepStrictEqual([initial, closed, guarded, manual, fate(changed.sim, 23)], [
+      ["Approved", "Merging", 0, "open", 1],
+      ["MergedExternally", "GitHubRefused", "Approved", "open", 0],
+      ["Guarded", "Refused", "Guarded", "open after 2 reviews and 1 pushes", "open after 2 reviews and 1 pushes", "open after 2 reviews and 1 pushes"],
+      ["Approved", 0, 1], "merged after 1 reviews and 1 pushes",
+    ]))
+  }
+  const policy = following([
+    { number: 31, title: "Change policy during close" },
+    { number: 32, title: "Change policy during fix", rounds: ["fix"] },
+  ])
+  const heldActions = new Set<string>()
+  policy.sim.parts.unshift({
+    run: (command) => {
+      if (command.program !== "claude") return undefined
+      const prompt = command.input ?? ""
+      const close = prompt.includes("Review pull request #31 of")
+      if (!close && !prompt.includes("Fix pull request #32 of")) return undefined
+      heldActions.add(close ? "review" : "fix")
+      const copy = policy.sim.repos.copies.get(command.cwd ?? "")
+      if (copy && !close) copy.dirty = true
+      const result = close ? JSON.stringify({ verdict: "close", closeReason: "duplicate", reasons: ["Duplicate change"] }) : "Fixed"
+      const output = JSON.stringify({ type: "result", subtype: "success", is_error: false, result })
+      return waits([], { ends: { after: 20000, ran: ran(output, 0) } })
+    },
+  })
+  provide policy.layer {
+    try begun()
+    const pass = fork Maintainer.tick()
+    for (let step = 0; step < 10 && heldActions.size < 2; step += 1) try TestClock.adjust("1 second")
+    const started = [(try Maintainer.pullNow(id, 31)).stage, (try Maintainer.pullNow(id, 32)).stage]
+    try Maintainer.setHandlingMode(id, "LeaveReview")
+    try TestClock.adjust("21 seconds")
+    try join pass
+    const after = [posted(policy.sim, 31)[0]?.includes("recommends closing"), simPullOf(policy.sim, 31)?.state, (try Maintainer.pullNow(id, 32)).stage, simPullOf(policy.sim, 32)?.pushes.length]
+    try Effect.try(() => assert.deepStrictEqual([started, after], [["Reviewing", "Fixing"], [true, "open", "WaitingForAuthor", 1]]))
   }
 })
 
@@ -978,12 +1092,21 @@ const logLines = (directory: Directory, projectId: string, pattern: RegExp) => (
 const sections = (text: string | undefined) => (text ?? "").split("\n").filter((line) => /^(## Evidence|Closes #\d+|Slop-Wanted: \S+|Test results: .+)$/.test(line)).map((line) => line.replace(/^Test results: .+$/, "Test results"))
 
 it.effect('Contributor leaves a description intact if the account or tested head has changed or the evidence cannot fit (spec/app/contributor/item.md, "Story: Do everything there is to do")', () => effect {
-  for (const scenario of ["switched", "moved", "oversized"]) {
+  for (const scenario of ["switched", "moved", "oversized", "lateMoved", "lateOwner", "edited", "closed", "unreadable", "evidenced"]) {
     const { sim, layer } = funding()
     const original = scenario === "oversized" ? "x".repeat(65536) : "The planner could run without end."
     const ref = `${asi}#66`
     let patches = 0
     sim.parts.unshift({ request: (ask) => {
+      if (ask.method === "GET" && ask.url.endsWith("/pulls/66") && !["switched", "moved", "oversized"].includes(scenario)) {
+        const head = sim.repos.repos.get(asi)?.pulls.find((pull) => pull.number === 66)?.pushes.at(-1)?.sha
+        const body = scenario === "edited" ? "A later edit." : scenario === "evidenced" ? "## Evidence\n\nAdded by the author." : original
+        return answered({
+          number: 66, head: { sha: scenario === "lateMoved" ? mint(sim.repos) : head },
+          user: { login: scenario === "lateOwner" ? "someone-else" : me }, state: scenario === "closed" ? "closed" : "open",
+          ...(scenario === "unreadable" ? {} : { body }),
+        })
+      }
       if (ask.method === "PATCH" && ask.url.endsWith("/pulls/66")) patches += 1
       return undefined
     } })
@@ -1005,9 +1128,13 @@ it.effect('Contributor leaves a description intact if the account or tested head
       }
       try queueTicks(1)
       const after = try stages("asi")
+      if (scenario === "edited") {
+        try Effect.try(() => assert.deepStrictEqual([after, patches, sim.funded.bodies.get(ref)?.startsWith("A later edit.\n\n## Evidence")], [["proof/66 Done proved"], 1, true]))
+        continue
+      }
       try Effect.try(() => assert.deepStrictEqual(
         [before, after, patches, sim.funded.bodies.get(ref) === original],
-        [["proof/66 Found"], [scenario === "switched" ? "proof/66 Skipped" : "proof/66 Skipped proved"], 0, true],
+        [["proof/66 Found"], [scenario === "switched" ? "proof/66 Skipped" : scenario === "unreadable" ? "proof/66 Working proved" : "proof/66 Skipped proved"], 0, true],
       ))
     }
   }
@@ -1039,6 +1166,79 @@ it.effect('Contributor checks later pages for an existing human review and decli
     try Effect.try(() => assert.deepStrictEqual(
       [after, drafted, sim.repos.said.length],
       [["review/64 Dropped after 2", "review/67 Skipped"], 2, 0],
+    ))
+  }
+})
+
+it.effect('Contributor requires observed passing tests, a failed reproduction for code and an unchanged proof checkout (spec/app/contributor/item.md, "Nothing is submitted without proof")', () => effect {
+  for (const scenario of ["missing", "negative", "modified", "no reproduction", "failed", "unrelated", "no sync", "failed sync"]) {
+    const { sim, layer } = funding()
+    const boxed = scenario.endsWith("sync")
+    const code = scenario === "no reproduction" || boxed
+    sim.vendors.attempts.length = 0
+    sim.vendors.attempts.push((prompt) => {
+      if (!prompt.includes("Work item:") || scenario === "missing") return undefined
+      const box = /Run every project command there: boat ssh (\S+) -- 'cd (\S+) &&/.exec(prompt)
+      if (box) {
+        const command = `boat ssh ${box[1] ?? ""} -- 'cd ${box[2] ?? ""} && pnpm check'`
+        return [
+          { command, output: "1 failed", failed: true },
+          ...(scenario === "failed sync" ? [{ command: `boat push ${box[1] ?? ""} . --to ${box[2] ?? ""}`, output: "transfer failed", failed: true }] : []),
+          { command, output: "214 passed", failed: false },
+        ]
+      }
+      return [{ command: scenario === "unrelated" ? "echo tests-passed" : "pnpm check", output: scenario === "failed" ? "1 failed" : "214 passed", failed: scenario === "failed" }]
+    })
+    sim.scripts.unshift((prompt, cwd) => {
+      if (prompt.includes("Take inventory of ")) return JSON.stringify({ gaps: [], issues: code ? [41] : [], reviews: [], proofs: code ? [] : [66] })
+      if (!prompt.includes("Work item:")) return undefined
+      const copy = sim.repos.copies.get(cwd)
+      if (copy && (code || scenario === "modified")) copy.dirty = true
+      const command = scenario === "unrelated" ? "echo tests-passed" : "pnpm check"
+      const evidence = `Change types: non-ui\nTest results: ${scenario === "negative" ? "not run" : "passed"}\nProof of change: covered`
+      return JSON.stringify({ proved: true, command, baseCommand: command, evidence })
+    })
+    provide layer {
+      try GitHub.takeFromThisMac(me)
+      try Accounts.add("Claude")
+      if (boxed) {
+        try Boat.signIn()
+        try Contributor.configure({ boxed: true })
+      }
+      try Contributor.setOn(true)
+      try queueTicks(4)
+      const failed = try stages("asi")
+      try Effect.try(() => assert.deepStrictEqual([failed, sim.funded.bodies.get(`${asi}#66`), mine(sim, asi).length], [[`${code ? "issue/41" : "proof/66"} Dropped after 2`], "The planner could run without end.", 1], scenario))
+    }
+  }
+})
+
+it.effect('Contributor starts a replacement repository with fresh work and skips an inaccessible checkout this round (spec/app/contributor/index.md, "Story: Contribute where it pays most"; spec/app/traces/index.md, "Story: Store my traces in slop.cash")', () => effect {
+  const { sim, layer } = funding()
+  provide layer {
+    try GitHub.takeFromThisMac(me)
+    try Accounts.add("Claude")
+    try Contributor.setOn(true)
+    try queueTicks(2)
+    const initial = try listed()
+    const inventory = initial.traces[0]
+    const recorded = inventory ? [inventory.repo, inventory.url, (try traceNow(inventory.id)).share, (try Traces.read(inventory.id)) !== ""] : []
+    const replacement = "SlopDotCash/other"
+    try sync(() => {
+      const index = sim.slop.projects.findIndex((project) => project.id === "asi")
+      const project = sim.slop.projects[index]
+      if (project) sim.slop.projects[index] = { ...project, repository: replacement }
+      sim.parts.unshift({ run: (command) => command.program === "git" && command.args.includes("clone") && command.args.some((arg) => arg.includes(replacement)) ? ran("", 128, "Repository not found") : undefined })
+    })
+    try TestClock.adjust("1 minute")
+    const chosen = try queueTicks(1)
+    const next = (try listed()).funded.find((entry) => entry.id === "asi")
+    try queueTicks(1)
+    const moved = try queueTicks(1)
+    const why = logLines(try listed(), "asi", /^Skipped this round:/)
+    try Effect.try(() => assert.deepStrictEqual(
+      [recorded, initial.funded[0]?.items.length, chosen.current, next?.repo, next?.items.length, next?.inventoried, moved.current, moved.open, moved.dry, why.length],
+      [[asi, "", false, true], 10, "asi", replacement, 0, false, "eliza", 4, 1, 1],
     ))
   }
 })
@@ -1155,10 +1355,10 @@ it.effect('Turned on, it takes the best-funded project, inventories it before an
         ],
         { on: true, open: 4, dry: 1, current: "", pool: 0, rival: 0, hold: "NotHeld", traces: true, beat: 0 },
         { on: true, open: 4, dry: 1, current: "eliza", pool: 120000, rival: 120000, hold: "NotHeld", traces: true, beat: 0 },
-        [`Contributor https://github.com/${asi}/pull/68 PR_SlopDotCashasi68`, `Contributor https://github.com/${asi}/pull/69 PR_SlopDotCashasi69`, "Contributor  ", "Contributor  ", "Contributor  ", "Contributor  "],
+        ["Contributor  ", `Contributor https://github.com/${asi}/pull/68 PR_SlopDotCashasi68`, `Contributor https://github.com/${asi}/pull/69 PR_SlopDotCashasi69`, "Contributor  ", "Contributor  ", "Contributor  ", "Contributor  "],
         ["69", ["Pull request #69 waits for a submission fee: pay it on slop.cash yourself if you want it counted. Sloperator never pays", "Set aside review #64: someone else's code runs only in a container: sign in to boat.dev and turn on Run in a container"]],
         [["issue/3120 Working proved", "review/3125 Found"], 1],
-        [["issue/3120 Working proved", "review/3125 Done proved"], { on: true, open: 4, dry: 1, current: "eliza", pool: 120000, rival: 120000, hold: "NotHeld", traces: true, beat: 0 }, [`${eliza}#3125`], [["Box", "Refused"]]],
+        [["issue/3120 Working proved", "review/3125 Done proved"], { on: true, open: 4, dry: 1, current: "eliza", pool: 120000, rival: 120000, hold: "NotHeld", traces: true, beat: 0 }, [`${eliza}#3125`], [["Mac", "Mac"], ["Mac", "Mac"], ["Mac", "Mac"], ["Mac", "Mac"], ["Mac", "Mac"], ["Mac"], ["Box", "Box", "Box"], ["Box", "Refused"]]],
         [["issue/3120 Dropped proved", "review/3125 Done proved"], 3, 1],
         { on: true, open: 3, dry: 2, current: "", pool: 0, rival: 0, hold: "NotHeld", traces: true, beat: 1200 },
       ],
@@ -1390,6 +1590,61 @@ it.effect('A contribution\'s trace is cleaned into slop.cash\'s session format a
   }
 })
 
+it.effect('A failed read during recovery and a failed deletion leave the trace accessible for retry (spec/app/traces/index.md, "The copy on this Mac can be discarded, and what slop.cash holds is not touched by that")', () => effect {
+  const sim = try sync(() => simulation())
+  const storage = try sync(() => memoryStorage())
+  let id = ""
+  let path = ""
+  provide fresh(sim, storage) {
+    id = try Traces.capture({ ...contribution, share: false })
+    path = (try listed()).traces[0]?.path ?? ""
+    const world = try World
+    try sync(() => { world.directory.flush() })
+  }
+  try sync(() => storage.setItem(`trace/${id}`, JSON.stringify({ stage: "Recording", share: false, linked: false, scrubbed: false, sending: false, discarded: false })))
+  const unavailable = Layer.provide(Layer.effect(Host, effect {
+    const base = try Host
+    const refused = Effect.fail(new HostFailed({ what: path, why: "disk unavailable" }))
+    return Host.of({ ...base, read: (name) => name === path ? refused : base.read(name), remove: (name) => name === path ? refused : base.remove(name) })
+  }), simulatedHost(sim))
+  provide fresh(sim, storage) {
+    provide unavailable {
+      try Traces.recoverOrphaned()
+    }
+    const stayed = [(try listed()).traces.length, (try traceNow(id)).stage, try sync(() => sim.host.files.read(path) !== undefined)]
+    try Traces.recoverOrphaned()
+    const failure = Effect.provide(Traces.remove(id), unavailable) |> Effect.as(%, "removed") catch (error) => error._tag
+    const retained = [failure, (try Traces.read(id)) !== "", try traceNow(id)]
+    try Traces.remove(id)
+    const after = [(try listed()).traces.length, try sync(() => sim.host.files.read(path))]
+    try Effect.try(() => assert.deepStrictEqual([stayed, retained, after], [[1, "Recording", true], ["HostFailed", true, trace("Kept", false, true)], [0, undefined]]))
+  }
+})
+
+it.effect('Changing the trace file or relinking a pull request cannot substitute the upload (spec/app/traces/index.md, "A trace is stored against the pull request its run opened"; spec/app/traces/index.md, "A trace is cleaned of secrets on this Mac before any of it leaves")', () => effect {
+  const sim = try sync(() => simulation())
+  provide fresh(sim) {
+    const id = try Traces.capture(contribution)
+    const path = (try listed()).traces[0]?.path ?? ""
+    const second = Traces.link(id, "https://github.com/SlopDotCash/asi/pull/123") |> Effect.as(%, "linked") catch (error) => error._tag
+    const saved = try Traces.read(id)
+    try sync(() => sim.host.files.write(path, "different bytes"))
+    try approved()
+    const changed = [second, (try listed()).traces[0]?.url, try traceNow(id), sim.slop.runs.length]
+    try sync(() => {
+      sim.host.files.write(path, saved)
+      sim.parts.unshift({ request: (ask) => {
+        if (ask.url.endsWith("/trace-intents")) sim.host.files.write(path, "replacement during upload")
+        if (ask.url.endsWith("/finalize")) return answered({})
+        return undefined
+      } })
+    })
+    try Traces.share(id)
+    const pending = [sim.slop.runs[0]?.trace === saved, (try traceNow(id)).stage]
+    try Effect.try(() => assert.deepStrictEqual([changed, pending], [["Rejected", contribution.url, trace("Kept", false, true), 0], [true, "Cleaned"]]))
+  }
+})
+
 it.effect('A withheld contribution stays on this computer past fifty runs and a restart (spec/app/traces/index.md, "Story: Store my traces in slop.cash")', () => effect {
   const sim = try sync(() => simulation())
   const storage = try sync(() => memoryStorage())
@@ -1427,6 +1682,7 @@ it.effect('An upload interrupted after opt-out stays withheld and a grant expiri
     const inFlight = (try traceNow(id)).sending
     const duplicate = Traces.upload(id) catch (error) => error._tag
     try Contributor.configure({ traces: false })
+    try Contributor.configure({ traces: true })
     try TestClock.adjust("2 seconds")
     const first = [inFlight, duplicate, join sending, try traceNow(id), sim.slop.runs.at(-1)?.intent]
     try Contributor.configure({ traces: true })
@@ -1912,7 +2168,7 @@ it.effect('Contributor retries a refused proved item by pushing its own branch r
       const copy = sim.repos.copies.get(cwd)
       if (copy) copy.dirty = true
       const body = `Fixed with token ${secret} and contact ada@example.com`
-      return `${body}\n\n${JSON.stringify({ proved: true, summary: body, evidence: `Change types: non-ui\nTest results: ok with ${secret}\nProof of change: passes` })}`
+      return `${body}\n\n${JSON.stringify({ proved: true, summary: body, command: "pnpm check", baseCommand: "pnpm check", evidence: `Change types: non-ui\nTest results: pnpm check passed with ${secret}\nProof of change: fails before the fix and passes after it` })}`
     })
     try Contributor.setOn(true)
     try queueTicks(2)
@@ -2681,6 +2937,7 @@ function slopContributorSetup() {
       return JSON.stringify({
         proved: true,
         summary: `Fixed decimal rollover without leaking ${leakedSecret}.`,
+        command: "pnpm check", baseCommand: "pnpm check",
         evidence: "Change types: non-ui\nTest results: pnpm check passed\nProof of change: rollover test fails on develop and passes with fix",
         takenBy: 0,
       })
@@ -2691,6 +2948,7 @@ function slopContributorSetup() {
       return JSON.stringify({
         proved: true,
         summary: "Allocated remainder unit deterministically.",
+        command: "pnpm check", baseCommand: "pnpm check",
         evidence: "Change types: non-ui\nTest results: pnpm check passed\nProof of change: remainder test fails on develop and passes with fix",
         takenBy: 0,
       })
@@ -3610,6 +3868,42 @@ it.effect('Watched CI branches in GaveUp or Proposed reset cleanly when a new co
       ],
     ))
   }
+  const budget = following([], (found, world) => {
+    world.vendors.spends.Claude = { session: 1, long: 0 }
+    found.fixable = false
+    found.branches.main?.push({ sha: mint(world.repos), at: -120, fate: "fail" })
+  })
+  let unreadable = false
+  answering(budget.sim, (ask) => unreadable && /\/pulls\/\d+$/.test(ask.url) ? answered({ message: "Try again" }, 422) : undefined)
+  provide budget.layer {
+    try begun()
+    try Maintainer.setFixCi(id, true)
+    try Maintainer.watchBranch(id, "main")
+    try Maintainer.tick()
+    for (let attempt = 1; attempt < 9; attempt += 1) try later("35 seconds")
+    try sync(() => { budget.repo.fixable = true })
+    try later("35 seconds")
+    const proposed = try Maintainer.watchNow(id, "main")
+    const previous = (try listed()).projects[0]?.branchShas.main
+    try sync(() => {
+      const fix = budget.repo.pulls[0]
+      if (fix) fix.state = "merged"
+      budget.repo.branches.main?.push({ sha: mint(budget.sim.repos), at: 300, fate: "fail" })
+      budget.repo.ciSeconds = -1
+      unreadable = true
+    })
+    try Maintainer.pollAllBranches()
+    const refused = [(try listed()).projects[0]?.branchShas.main === previous, (try listed()).projects[0]?.proposedPulls?.main?.number === budget.repo.pulls[0]?.number]
+    try sync(() => { unreadable = false })
+    try Maintainer.pollAllBranches()
+    const awaiting = [(try Maintainer.watchNow(id, "main")).attempts, (try listed()).projects[0]?.branchStatus.main?.ci, (try listed()).projects[0]?.proposedPulls?.main]
+    try sync(() => { budget.repo.ciSeconds = 60 })
+    try later("70 seconds")
+    const broken = try Maintainer.watchNow(id, "main")
+    try Effect.try(() => assert.deepStrictEqual([proposed, refused, awaiting, broken, budget.repo.pulls.length], [
+      { watching: true, health: "Proposed", attempts: 10 }, [true, true], [10, "NoChecks", undefined], { watching: true, health: "GaveUp", attempts: 10 }, 1,
+    ]))
+  }
 })
 
 it.effect('CI fixer blocks pushing or opening a PR when only tool-owned files like spec/lock.json changed, and fix prompts forbid hand-editing tool-owned files or running pnpm accept (spec/app/maintainer/ci.md, "Story: Keep CI green on the branches I chose"; spec/app/maintainer/pr.md, "Story: Review, fix, finish and merge")', () => effect {
@@ -4312,6 +4606,19 @@ it.effect('Cancelled or superseded workflow runs do not block merge or falsely m
       ["Passing", "Merged Passing head 0 approved 0 attempts 0 NoReason", "merged after 1 reviews and 1 pushes"],
     ))
   }
+  const mixed = following([{ number: 722, title: "Independent failure alongside a pending workflow" }])
+  answering(mixed.sim, (ask) => {
+    if (!ask.url.includes("/check-runs")) return undefined
+    return answered({ total_count: 1, check_runs: [{ name: "external", status: "completed", conclusion: "failure", html_url: "https://ci.example/failed" }] })
+  })
+  provide mixed.layer {
+    try begun()
+    try Maintainer.setWaitForCi(id, false)
+    try Maintainer.setHandlingMode(id, "LeaveReview")
+    try Maintainer.tick()
+    const checked = try Maintainer.pullNow(id, 722)
+    try Effect.try(() => assert.deepStrictEqual([checked.ci, checked.stage, simPullOf(mixed.sim, 722)?.state], ["Failing", "WaitingForAuthor", "open"]))
+  }
 })
 
 it.effect('A fix pushed in the same pass as its review waits for its own checks: no checks yet reads as pending, and neither the old commit\'s passing CI nor its failing CI is reused for the new commit (spec/app/maintainer/pr.md, "A commit too new to have checks yet is still waiting for them"; spec/app/maintainer/pr.md, "Sloperator merges only what it approved, never on failing CI, and waits for CI unless told not to")', () => effect {
@@ -4441,6 +4748,116 @@ it.effect('Claude 100% fractional utilization reports 100 instead of 1 and trigg
       [state.session, state.long, claudeRoster.activeSpent, seenPrograms, nowRunning, merged751, fate(sim, 751)],
       [100, 25, true, ["codex:default"], "Watching NotHeld", "Merged Passing head 0 approved 0 attempts 0 NoReason", "merged after 1 reviews and 1 pushes"],
     ))
+  }
+})
+
+it.effect('Usage keeps separate exhausted windows, clears known past resets immediately and preserves an unknown reset (spec/app/accounts/index.md, "A window that passed its reset is empty again"; spec/app/accounts/roster.md, "Story: Keep working when an account runs out")', () => effect {
+  const { layer } = simulated()
+  provide layer {
+    const first = try Accounts.add("Claude")
+    const second = try Accounts.add("Claude")
+    try TestClock.adjust("10 seconds")
+    const stale = try Accounts.took(first, { session: 100, sessionReset: 7, long: 100, longReset: 10 })
+    const untouched = (try Accounts.rosterOf("Claude")).active
+    try Accounts.ranOut(first, "session", 30)
+    const both = try Accounts.ranOut(first, "long", 60)
+    try TestClock.adjust("20 seconds")
+    const one = try Accounts.settled(try Accounts.entryOf(first))
+    const waiting = try Accounts.rosterOf("Claude")
+    try TestClock.adjust("30 seconds")
+    const free = try Accounts.settled(try Accounts.entryOf(first))
+    const ready = (try Accounts.rosterOf("Claude")).ready
+    try Accounts.took(first, { session: 100, sessionReset: 0 })
+    try TestClock.adjust("1 day")
+    const unknown = try Accounts.settled(try Accounts.entryOf(first))
+    try Effect.try(() => assert.deepStrictEqual(
+      [[stale.session, stale.long, untouched], [both.session, both.long], [one.session, one.long, waiting.active, waiting.ready], [free.long, ready], [unknown.session, unknown.sessionReset]],
+      [[0, 0, first], [100, 100], [0, 100, second, 1], [0, 2], [100, 0]],
+    ))
+  }
+})
+
+it.effect('GitHub ignores a late rejection after reauthentication, rejects a different CLI identity and forgets a refresh that outlives removal (spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "Story: Switch the active GitHub account")', () => effect {
+  const { sim, layer } = simulated()
+  const handle = "ada-lovelace"
+  const key = `github/${handle}`
+  provide layer {
+    const host = try Host
+    try GitHub.takeFromThisMac(handle)
+    const old = try host.recall(key)
+    try sync(() => {
+      sim.github.arriving = [handle]
+      sim.parts.unshift({ request: (ask) => ask.url.endsWith("/user/repos") && ask.headers?.authorization === `Bearer ${old}` ? answered({ message: "Bad credentials" }, 401) : undefined })
+    })
+    provide simulatedHost(sim, 10000) {
+      const reading = fork effect { return GitHub.github(handle, "GET", "/user/repos") catch (error) => error._tag }
+      try TestClock.adjust("1 second")
+      provide simulatedHost(sim) {
+        const signing = fork GitHub.signIn()
+        try TestClock.adjust("4 seconds")
+        join signing
+      }
+      try TestClock.adjust("6 seconds")
+      const late = [join reading, try GitHub.usable(handle), (try host.recall(key)) !== old]
+      try Effect.try(() => assert.deepStrictEqual(late, ["GitHubRefused", true, true]))
+    }
+    const oauth = try host.recall(key)
+    try sync(() => spawning(sim, (command) => command.program === "gh" && command.args[1] === "token" ? ran("sim-cli-ada-at-work\n") : undefined))
+    const refused = GitHub.takeFromThisMac(handle) catch (error) => error._tag
+    const retained = [refused, (try host.recall(key)) === oauth, (try listed()).github[0]?.via, (try gitHubNow()).signingIn]
+    try sync(() => {
+      sim.parts.shift()
+      sim.parts.unshift({ request: (ask) => ask.url.endsWith("/user") ? answered({ message: "API rate limit exceeded" }, 403) : undefined })
+    })
+    try GitHub.takeFromThisMac(handle)
+    const accepted = (try listed()).github[0]?.via
+    try sync(() => sim.parts.shift())
+    try host.keep(key, "rejected")
+    provide simulatedHost(sim, 1000) {
+      const refresh = fork GitHub.refreshCliToken(handle, "rejected")
+      const importing = fork effect { return GitHub.takeFromThisMac(handle) catch (error) => error._tag }
+      try TestClock.adjust("500 millis")
+      try GitHub.remove(handle)
+      try TestClock.adjust("2 seconds")
+      const removed = [join refresh, join importing, try host.recall(key), (try gitHubNow()).held]
+      try Effect.try(() => assert.deepStrictEqual([retained, accepted, removed], [["SignInFailed", true, "OAuth", false], "Cli", ["", "SignInFailed", "", 0]]))
+    }
+  }
+})
+
+it.effect('Damaged account and GitHub membership records recover on restart without deleting an unlisted home (spec/app/accounts/roster.md, "Story: Switch the active account"; spec/app/accounts/index.md, "Story: Stay signed in"; spec/app/github/index.md, "Story: Add a GitHub account")', () => effect {
+  const { sim, storage, layer } = restartable()
+  let first = ""
+  let marker: string
+  provide layer {
+    try GitHub.takeFromThisMac("ada-lovelace")
+    first = try Accounts.add("Claude")
+    const second = try Accounts.add("Claude")
+    const entry = try Accounts.entryOf(second)
+    marker = `${Accounts.homeOf((try Host).support, entry)}/.sloperator`
+    const directory = try listed()
+    try sync(() => {
+      storage.setItem("directory", JSON.stringify({ ...directory, accounts: [directory.accounts[0], { ...entry, label: 42 }] }))
+      for (const key of ["github", "roster/Claude", `account/${first}`]) storage.setItem(key, "{")
+    })
+  }
+  for (const startup of [1, 2]) {
+    provide fresh(sim, storage) {
+      try recovered()
+      const file = try (try Host).read(marker)
+      const github = try gitHubNow()
+      const roster = try Accounts.rosterOf("Claude")
+      const account = try Accounts.stateOf(first)
+      try Effect.try(() => assert.deepStrictEqual(
+        [github.handles, roster.members, roster.ready, account.login, file !== "", storage.getItem("directory.unreadable")?.includes('"label":42'), ["github", "roster/Claude", `account/${first}`].map((key) => storage.getItem(`corrupt/${key}`))],
+        [["ada-lovelace"], [first], 0, "Lapsed", true, true, ["{", "{", "{"]],
+      ))
+      if (startup === 2) {
+        try Accounts.signInAgain(first)
+        const ready = (try Accounts.rosterOf("Claude")).ready
+        try Effect.try(() => assert.strictEqual(ready, 1))
+      }
+    }
   }
 })
 
@@ -4686,6 +5103,31 @@ it.effect('Maintainer issue watching triages bugs only, opens fix PRs titled as 
       [before, retried, followUps],
       [["Closed", "NeedsHuman", 903, "Found", 3], ["Proposed", "sloperator/fix-issue-502"], 0],
     ))
+  }
+  const changed = following([], (found) => {
+    const item = { body: "An issue", author: "reporter", labels: ["bug"] }
+    found.issues.push(
+      { ...item, number: 505, title: "Closed during triage", triageOutcome: "needs_human" },
+      { ...item, number: 506, title: "Edited during triage", triageOutcome: "needs_human" },
+      { ...item, number: 507, title: "Fixed in parallel" },
+    )
+  })
+  changed.sim.scripts.unshift((prompt) => {
+    const [closed, edited] = changed.repo.issues
+    if (closed && prompt.includes("Triage issue #505 of")) closed.state = "closed"
+    if (edited && prompt.includes("Triage issue #506 of")) edited.body = "Edited after the agent started"
+    if (prompt.includes("Fix issue #507 of")) changed.repo.pulls.push(simPull(changed.sim.repos, { number: 904, title: "Fixes #507", draft: true }, id))
+    return undefined
+  })
+  provide changed.layer {
+    try begun()
+    try Maintainer.setWatchIssues(id, true)
+    try Maintainer.tick()
+    const edited = try Maintainer.issueNow(id, 506)
+    const outcomes = [(try Maintainer.issueNow(id, 505)).stage, edited.stage, edited.attempts, (try Maintainer.issueNow(id, 507)).skipReason, changed.repo.pulls.length, changed.repo.issues.map((issue) => issue.comments?.length ?? 0)]
+    try later("35 seconds")
+    const retried = [(try Maintainer.issueNow(id, 506)).why, changed.repo.issues[1]?.comments?.length]
+    try Effect.try(() => assert.deepStrictEqual([outcomes, retried], [["Closed", "Triaging", 0, "AlreadyHandled", 1, [0, 0, 0]], ["NeedsHuman", 1]]))
   }
   const skipped = following([], (found, world) => {
     world.vendors.spends.Claude = { session: 0, long: 0 }

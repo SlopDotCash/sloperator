@@ -75,17 +75,19 @@ data Outcome {
 const runTimeoutSeconds = 1800
 const modelled = (flag: string, model: string) => (model === "" ? [] : [flag, model])
 
-const fileTools = ["Read", "Edit", "Write", "Glob", "Grep"]
-
-const boxedClaude = (box: Confinement) => [
-  "--setting-sources", "user", "--restricted", "--tools", [...fileTools, "Bash"].join(","),
-  "--permission-mode", "dontAsk", "--permission-prompts", "none",
-  "--allowedTools", ...fileTools, `Bash(boat ssh ${box.name} -- *)`, `Bash(boat push ${box.name} . --to ${box.there})`,
-  "--disallowedTools", "Edit(.git/**)", "Write(.git/**)", "WebFetch", "WebSearch",
-]
+const boxedClaude = (box: Confinement, readOnly: boolean) => {
+  const files = readOnly ? ["Read", "Glob", "Grep"] : ["Read", "Edit", "Write", "Glob", "Grep"]
+  const send = readOnly ? [] : [`Bash(boat push ${box.name} . --to ${box.there})`]
+  return [
+    "--setting-sources", "user", "--restricted", "--tools", [...files, "Bash"].join(","),
+    "--permission-mode", "dontAsk", "--permission-prompts", "none",
+    "--allowedTools", ...files, `Bash(boat ssh ${box.name} -- *)`, ...send,
+    "--disallowedTools", "Edit(.git/**)", "Write(.git/**)", "WebFetch", "WebSearch",
+  ]
+}
 
 const claudeAccess = (job: Job) =>
-  job.confine ? boxedClaude(job.confine)
+  job.confine ? boxedClaude(job.confine, job.readOnly === true)
     : job.readOnly ? ["--setting-sources", "user", "--restricted", "--permission-mode", "plan", "--disallowedTools", "WebFetch", "WebSearch"]
       : ["--setting-sources", "user", "--permission-mode", "bypassPermissions"]
 

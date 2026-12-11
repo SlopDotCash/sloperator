@@ -251,6 +251,12 @@ it('Follows a repository, chooses what it starts with, how it cycles and its mod
   await tui.sees("difference-engine");
   await tui.press("diffxyz");
   await tui.sees("Nothing matches “diffxyz”");
+  await tui.press(keys.down);
+  await tui.press(keys.esc);
+  await tui.press("f");
+  await tui.sees("Follow a repository");
+  await tui.press("diffxyz");
+  await tui.sees("Nothing matches “diffxyz”");
   await tui.press("\u007f\u007f\u007f");
   await tui.missing("analytical-engines/mill");
   await tui.sees("› ada-lovelace/difference-engine");

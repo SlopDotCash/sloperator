@@ -1,6 +1,6 @@
 // spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "Story: Switch the active GitHub account"
 import type { Event } from "../gen/app__github.effect.vibe"
-import { Machine, canLapse, offersImport, usable as isUsable } from "../gen/app__github.effect.vibe"
+import { Machine, canFinishSignIn, canLapse, offersImport, usable as isUsable } from "../gen/app__github.effect.vibe"
 import { Machine as ProjectMachine } from "../gen/app__maintainer.effect.vibe"
 import { Machine as WatchMachine, canRetry as canRetryCi } from "../gen/app__maintainer__ci.effect.vibe"
 import { Machine as PrMachine, canRetry as canRetryPr } from "../gen/app__maintainer__pr.effect.vibe"
@@ -14,6 +14,7 @@ export error GitHubRefused { status: number; body: string; retryAfter?: number }
 export error NoSuchAccount { handle: string }
 export error SignInFailed { why: string }
 
+schema Identity { login: string }
 schema SignedIn { login: string; state: string; error?: string | null }
 schema Hosts { hosts: Record<string, SignedIn[]> }
 schema CallbackStarted { flowId: string; authorizationUrl: string; pollCapability: string; expiresAt: string; pollAfterSeconds: number }
@@ -204,15 +205,25 @@ export effect function reconcileGitHub() {
   })
 }
 
-effect function cliToken(handle: string) {
+effect function cliToken(handle: string, rejected: string = "") {
   const host = try Host
   const ran = try host.run({ program: "gh", args: ["auth", "token", "--hostname", "github.com", "--user", handle], timeout: ghSeconds })
-  return ran.code === 0 ? ran.out.trim() : ""
+  const token = ran.code === 0 ? ran.out.trim() : ""
+  if (token === "" || token === rejected) return ""
+  const answer = try host.request({ method: "GET", url: "https://api.github.com/user", headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "sloperator" }, timeout: ghSeconds })
+  if (isRateLimitRefusal(answer.status, answer.body)) return token
+  const identity = Schema.decodeUnknownOption(Identity)(parsed(answer.body))
+  if (answer.status !== 200 || Option.isNone(identity) || identity.value.login.toLowerCase() !== handle.toLowerCase()) throw new SignInFailed({ why: `GitHub did not confirm gh's sign-in for ${handle}` })
+  return token
 }
 
-export effect function lapse(handle: string) {
-  const state = try machineNow()
-  if (canLapse(state, handle)) try send({ type: "lapse", handle })
+export effect function lapse(handle: string, rejected?: string) {
+  const gate = try upgradeLock(handle)
+  try gate.withPermit(effect {
+    if (rejected !== undefined && (try (try Host).recall(tokenName(handle))) !== rejected) return
+    const state = try machineNow()
+    if (canLapse(state, handle)) try send({ type: "lapse", handle })
+  })
 }
 
 export effect function usable(handle: string) {
@@ -223,29 +234,31 @@ export effect function tokenOf(handle: string) {
   const host = try Host
   const entry = (try listed()).github.find((held) => held.handle === handle)
   if (!entry) throw new NoSuchAccount({ handle })
-  let token = host.recall(tokenName(handle)) catch effect (error) => {
+  const stored = host.recall(tokenName(handle)) catch effect (error) => {
     if (entry.via !== "Cli") throw error
     return ""
   }
-  if (token === "" && entry.via === "Cli") {
-    token = cliToken(handle) catch () => ""
-    if (token !== "") try ignore(host.keep(tokenName(handle), token))
-  }
-  if (token === "") {
-    try ignore(lapse(handle))
-    throw new GitHubRefused({ status: 401, body: `Sloperator holds no token for ${handle}` })
-  }
-  return token
+  if (stored !== "") return stored
+  const token = entry.via === "Cli" ? try refreshCliToken(handle, "") : ""
+  if (token !== "") return token
+  try ignore(lapse(handle, ""))
+  throw new GitHubRefused({ status: 401, body: `Sloperator holds no token for ${handle}` })
 }
 
 export effect function refreshCliToken(handle: string, staleToken: string) {
   const host = try Host
   const entry = (try listed()).github.find((held) => held.handle === handle)
   if (!entry || entry.via !== "Cli") return ""
-  const fresh = cliToken(handle) catch () => ""
-  if (fresh === "" || fresh === staleToken) return ""
-  try ignore(host.keep(tokenName(handle), fresh))
-  return fresh
+  const fresh = cliToken(handle, staleToken) catch () => ""
+  if (fresh === "") return ""
+  const gate = try upgradeLock(handle)
+  return try gate.withPermit(effect {
+    if (!(try listed()).github.includes(entry)) return ""
+    const current = host.recall(tokenName(handle)) catch () => ""
+    if (current !== staleToken) return current
+    try ignore(host.keep(tokenName(handle), fresh))
+    return fresh
+  })
 }
 
 const isTransientStatus = (status: number) => status === 502 || status === 503 || status === 504
@@ -395,17 +408,18 @@ export effect function healStaleOAuth(handle: string, onlyProject: string = "", 
   return healed
 }
 
-export effect function switchToCliIfAvailable(handle: string, repo: string = "") {
+export effect function switchToCliIfAvailable(handle: string, repo: string = "", rejected?: string) {
+  const host = try Host
+  const directory = try listed()
+  const entry = directory.github.find((held) => held.handle === handle)
+  if (!entry || entry.via !== "OAuth") return false
+  const token = cliToken(handle) catch () => ""
+  if (token === "") return false
   const gate = try upgradeLock(handle)
   return try gate.withPermit(effect {
-    const host = try Host
-    const directory = try listed()
-    const entry = directory.github.find((held) => held.handle === handle)
-    if (!entry || entry.via !== "OAuth") return false
-    const token = cliToken(handle) catch () => ""
-    if (token === "") return false
+    if (!(try listed()).github.includes(entry)) return false
     const current = host.recall(tokenName(handle)) catch () => ""
-    if (token === current) return false
+    if (token === current || (rejected !== undefined && rejected !== current)) return false
     const saved = host.keep(tokenName(handle), token) |> Effect.as(%, true) catch () => false
     if (!saved) return false
     try edit((latest) => ({
@@ -435,19 +449,19 @@ export effect function github(handle: string, method: Ask["method"], path: strin
       const refreshed = try refreshCliToken(handle, usedToken)
       if (refreshed !== "") {
         return asked(refreshed, { method, path, body: encoded }) catch effect (retryError) => {
-          if (retryError instanceof GitHubRefused && retryError.status === 401) try ignore(lapse(handle))
+          if (retryError instanceof GitHubRefused && retryError.status === 401) try ignore(lapse(handle, refreshed))
           throw retryError
         }
       }
-      try ignore(lapse(handle))
+      try ignore(lapse(handle, usedToken))
       throw error
     }
     if (error instanceof GitHubRefused && (isOrgOAuthRestricted(error.status, error.body) || (method !== "GET" && isForbiddenWrite(error.status, error.body)))) {
-      const upgraded = try switchToCliIfAvailable(handle, repoOfPath(path))
+      try switchToCliIfAvailable(handle, repoOfPath(path), usedToken)
       const nextToken = tokenOf(handle) catch () => ""
-      if (upgraded || (nextToken !== "" && nextToken !== usedToken)) {
+      if (nextToken !== "" && nextToken !== usedToken) {
         return asked(nextToken, { method, path, body: encoded }) catch effect (retryError) => {
-          if (retryError instanceof GitHubRefused && retryError.status === 401) try ignore(lapse(handle))
+          if (retryError instanceof GitHubRefused && retryError.status === 401) try ignore(lapse(handle, nextToken))
           throw retryError
         }
       }
@@ -456,14 +470,22 @@ export effect function github(handle: string, method: Ask["method"], path: strin
   }
 }
 
-effect function hold(handle: string, name: string, via: "OAuth" | "Cli") {
-  const known = (try listed()).github.some((held) => held.handle === handle)
-  try send({ type: "finishSignIn", handle, known }, (directory) => ({
-    ...directory,
-    github: known
-      ? directory.github.map((held) => (held.handle === handle ? { handle, name, via } : held))
-      : [...directory.github, { handle, name, via }],
-  }))
+effect function hold(handle: string, display: string, via: "OAuth" | "Cli", token: string, before: Directory["github"]) {
+  const gate = try upgradeLock(handle)
+  try gate.withPermit(effect {
+    const existing = (try listed()).github.find((held) => held.handle === handle)
+    if (existing !== before.find((held) => held.handle === handle) || !canFinishSignIn(try machineNow(), handle, existing !== undefined)) {
+      throw new SignInFailed({ why: `The sign-in for ${handle} changed before it finished` })
+    }
+    const name = display || existing?.name || handle
+    try (try Host).keep(tokenName(handle), token)
+    try send({ type: "finishSignIn", handle, known: existing !== undefined }, (directory) => ({
+      ...directory,
+      github: existing
+        ? directory.github.map((held) => (held.handle === handle ? { handle, name, via } : held))
+        : [...directory.github, { handle, name, via }],
+    }))
+  })
 }
 
 const transientPoll = (error: unknown) => error instanceof HostFailed && (reasonOf(error) === "Offline" || reasonOf(error) === "TimedOut")
@@ -472,7 +494,15 @@ function problemOf(body: string) {
   return Option.getOrElse(Schema.decodeUnknownOption(CallbackProblem)(parsed(body)), (): CallbackProblem => ({}))
 }
 
-effect function signingIn() {
+effect function signingIn(cli?: string) {
+  const before = (try listed()).github
+  if (cli !== undefined) {
+    const token = try cliToken(cli)
+    if (token === "") throw new SignInFailed({ why: `gh holds no token for ${cli}` })
+    try hold(cli, "", "Cli", token, before)
+    try ignore(healStaleOAuth(cli))
+    return cli
+  }
   const host = try Host
   const begun = try host.request({
     method: "POST",
@@ -519,8 +549,7 @@ effect function signingIn() {
     const answer = Option.getOrElse(Schema.decodeUnknownOption(CallbackPolled)(parsed(polled.body)), (): CallbackPolled => ({ status: "pending" }))
     if (answer.status === "complete" && answer.accessToken && answer.login) {
       const display = answer.name && answer.name !== "" ? answer.name : answer.login
-      try host.keep(tokenName(answer.login), answer.accessToken)
-      try hold(answer.login, display, "OAuth")
+      try hold(answer.login, display, "OAuth", answer.accessToken, before)
       return answer.login
     }
     if (answer.status === "error") throw new SignInFailed({ why: answer.error ?? "refused" })
@@ -528,10 +557,10 @@ effect function signingIn() {
   }
 }
 
-export effect function signIn() {
+effect function starting(cli?: string) {
   const memo = try here()
   try send({ type: "startSignIn" })
-  const work = fork onExit(signingIn(), (exit) => effect {
+  const work = fork onExit(signingIn(cli), (exit) => effect {
     try edit((directory) => ({ ...directory, pairing: { ...directory.pairing, github: nothingPaired } }))
     if (Exit.isFailure(exit)) try ignore(send({ type: "abandonSignIn" }))
   })
@@ -560,20 +589,12 @@ export effect function onThisMac() {
   return (hosts.hosts["github.com"] ?? []).filter((found) => offersImport(found.state === "success", throttled(found)) && !held.some((entry) => entry.handle === found.login && entry.via === "Cli")).map((found) => found.login)
 }
 
+export effect function signIn() {
+  return try starting()
+}
+
 export effect function takeFromThisMac(handle: string) {
-  const host = try Host
-  const token = try cliToken(handle)
-  if (token === "") throw new SignInFailed({ why: `gh holds no token for ${handle}` })
-  try send({ type: "startSignIn" })
-  try onExit(effect {
-    const existing = (try listed()).github.find((held) => held.handle === handle)
-    try host.keep(tokenName(handle), token)
-    try hold(handle, existing?.name || handle, "Cli")
-    try ignore(healStaleOAuth(handle))
-  }, (exit) => effect {
-    if (Exit.isFailure(exit)) try ignore(send({ type: "abandonSignIn" }))
-  })
-  return handle
+  return try starting(handle)
 }
 
 export effect function choose(handle: string) {
@@ -581,13 +602,16 @@ export effect function choose(handle: string) {
 }
 
 export effect function remove(handle: string) {
-  const host = try Host
-  const state = try machineNow()
-  const entries = (try listed()).github
-  const entry = entries.find((held) => held.handle === handle)
-  if (!entry) throw new NoSuchAccount({ handle })
-  const drop = (directory: Directory): Directory => ({ ...directory, github: directory.github.filter((held) => held.handle !== handle) })
-  if (state.active === handle) try send({ type: "removeActive", heir: entries.find((held) => held.handle !== handle)?.handle ?? "" }, drop)
-  else try send({ type: "removeOther", handle }, drop)
-  try host.keep(tokenName(handle), "")
+  const gate = try upgradeLock(handle)
+  try gate.withPermit(effect {
+    const host = try Host
+    const state = try machineNow()
+    const entries = (try listed()).github
+    const entry = entries.find((held) => held.handle === handle)
+    if (!entry) throw new NoSuchAccount({ handle })
+    const drop = (directory: Directory): Directory => ({ ...directory, github: directory.github.filter((held) => held.handle !== handle) })
+    if (state.active === handle) try send({ type: "removeActive", heir: entries.find((held) => held.handle !== handle)?.handle ?? "" }, drop)
+    else try send({ type: "removeOther", handle }, drop)
+    try host.keep(tokenName(handle), "")
+  })
 }
