@@ -28,6 +28,18 @@ const agyApart = (agent: boolean): Readonly<Record<string, string>> =>
   agent ? { SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0" } : { DBUS_SESSION_BUS_ADDRESS: "disabled:" }
 export const providers: readonly Provider[] = ["Claude", "ChatGPT", "Grok", "Antigravity"]
 export const cycleProviders: readonly Provider[] = ["Claude", "ChatGPT", "Antigravity", "Grok"]
+export function contributorProvider(accounts: readonly AccountEntry[], account: string): Provider | undefined {
+  return accounts.find((entry) => entry.id === account)?.provider
+    ?? cycleProviders.find((provider) => accounts.some((entry) => entry.provider === provider))
+}
+
+function withAccounts(directory: Directory, accounts: readonly AccountEntry[], removed = ""): Directory {
+  const { contributor } = directory
+  const account = contributor.account === removed ? "" : contributor.account
+  const same = contributorProvider(directory.accounts, contributor.account) === contributorProvider(accounts, account)
+  return { ...directory, accounts, contributor: same && account === contributor.account ? contributor : { ...contributor, account, model: same ? contributor.model : "" } }
+}
+
 export const localProviders: readonly Provider[] = ["Antigravity", "Claude", "ChatGPT"]
 export const vendors: Record<Provider, Vendor> = {
   Claude: { program: "claude", home: "CLAUDE_CONFIG_DIR", apart: alone, login: ["auth", "login", "--claudeai"], logout: ["auth", "logout"], longDays: 7 },
@@ -77,6 +89,7 @@ interface Seen {
 
 interface Here {
   signing: boolean
+  readonly renewing: Set<string>
   readonly lastRead: Map<string, number>
   readonly locks: Map<string, Semaphore.Semaphore>
   readonly agentLocks: Map<string, Semaphore.Semaphore>
@@ -90,7 +103,7 @@ const maxAccountConcurrency = 10
 effect function here() {
   const world = try World
   return try sync(() => {
-    const found: Here = memory.get(world) ?? { signing: false, lastRead: new Map(), locks: new Map(), agentLocks: new Map(), activeRuns: new Map(), claimed: new Set() }
+    const found: Here = memory.get(world) ?? { signing: false, renewing: new Set(), lastRead: new Map(), locks: new Map(), agentLocks: new Map(), activeRuns: new Map(), claimed: new Set() }
     memory.set(world, found)
     return found
   })
@@ -360,20 +373,23 @@ const keptReset = (used: number, reset: number, held: number, now: number) =>
 
 export effect function took(id: string, reading: Reading) {
   const entry = try entryOf(id)
-  const state = try settled(entry)
-  if (state.login !== "SignedIn") return state
-  const now = try seconds()
-  const next = { ...state, ...reading }
-  const session = One.hasSession(entry.provider) ? percent(next.session) : One.unknown
-  const long = percent(next.long)
-  const longDays = Number.isFinite(next.longDays) ? Math.max(1, Math.round(next.longDays)) : vendors[entry.provider].longDays
-  return try change(entry, {
-    type: "readUsage",
-    session,
-    sessionReset: keptReset(session, next.sessionReset, state.sessionReset, now),
-    long,
-    longReset: keptReset(long, next.longReset, state.longReset, now),
-    longDays,
+  return try locked(`roster/${entry.provider}`, effect {
+    const state = try settledLocked(entry)
+    if (state.login !== "SignedIn") return state
+    const now = try seconds()
+    const next = { ...state, ...reading }
+    const active = (used: number, reset: number) => One.due(used, reset, now) ? 0 : percent(used)
+    const session = One.hasSession(entry.provider) ? active(next.session, next.sessionReset) : One.unknown
+    const long = active(next.long, next.longReset)
+    const longDays = Number.isFinite(next.longDays) ? Math.max(1, Math.round(next.longDays)) : vendors[entry.provider].longDays
+    return try changeLocked(entry, {
+      type: "readUsage",
+      session,
+      sessionReset: keptReset(session, next.sessionReset, state.sessionReset, now),
+      long,
+      longReset: keptReset(long, next.longReset, state.longReset, now),
+      longDays,
+    })
   })
 }
 
@@ -545,7 +561,7 @@ function agyReading(output: AgyUsageOutput): Reading | undefined {
   }
 }
 
-effect function usage(entry: AccountEntry) {
+effect function reported(entry: AccountEntry) {
   if (entry.provider === "Claude") {
     const host = try Host
     const ran = try cli(entry, claudeUsageArgs, { timeout: probeSeconds, cwd: entry.local ? host.support : homeOf(host.support, entry) })
@@ -583,6 +599,12 @@ effect function usage(entry: AccountEntry) {
     return Option.isSome(decoded) ? agyReading(decoded.value) : undefined
   }
   return undefined
+}
+
+effect function usage(entry: AccountEntry) {
+  const reading = try reported(entry)
+  if (!reading) return undefined
+  return { session: One.unknown, sessionReset: 0, long: One.unknown, longReset: 0, longDays: vendors[entry.provider].longDays, ...reading }
 }
 
 effect function who(entry: AccountEntry) {
@@ -754,10 +776,7 @@ export effect function takeLocal(provider: Provider) {
         throw new SignInFailed({ why: `the local ${provider} account is already added` })
       }
       try send(id, { type: "signIn", provider, expires })
-      try tell(provider, { type: "add", id }, (directory) => ({
-        ...directory,
-        accounts: [...directory.accounts, entry],
-      }))
+      try tell(provider, { type: "add", id }, (directory) => withAccounts(directory, [...directory.accounts, entry]))
       committed = true
     })
     return id
@@ -779,10 +798,8 @@ export effect function add(provider: Provider) {
     try locked(`roster/${provider}`, effect {
       try send(id, { type: "signIn", provider, expires })
       const ordinal = (try listed()).accounts.filter((held) => held.provider === provider).length + 1
-      try tell(provider, { type: "add", id }, (directory) => ({
-        ...directory,
-        accounts: [...directory.accounts, { ...blank, label: seen.label || `${provider} ${ordinal}`, plan: seen.plan, ends: seen.ends }],
-      }))
+      const entry = { ...blank, label: seen.label || `${provider} ${ordinal}`, plan: seen.plan, ends: seen.ends }
+      try tell(provider, { type: "add", id }, (directory) => withAccounts(directory, [...directory.accounts, entry]))
       committed = true
     })
     return id
@@ -793,19 +810,44 @@ export effect function add(provider: Provider) {
   return added
 }
 
-export effect function signInAgain(id: string) {
-  const entry = try entryOf(id)
+effect function updateDetails(entry: AccountEntry, seen: Seen) {
+  const label = seen.label || entry.label
+  const plan = seen.plan || entry.plan
+  if (label === entry.label && plan === entry.plan && seen.ends === entry.ends) return
+  try edit((directory) => ({
+    ...directory,
+    accounts: directory.accounts.map((held) => held.id === entry.id ? { ...held, label, plan, ends: seen.ends } : held),
+  }))
+}
+
+effect function renewing(entry: AccountEntry) {
+  const id = entry.id
   const existing = entry.local ? (who(entry) catch () => gone) : gone
   const now = try seconds()
   const { seen, expires } = existing.alive && (existing.ends === 0 || existing.ends > now)
     ? { seen: existing, expires: lapsesAt(existing, now) }
     : try signedIn(entry)
-  try edit((directory) => ({ ...directory, accounts: directory.accounts.map((held) => held.id === id ? { ...held, label: seen.label || held.label, plan: seen.plan || held.plan, ends: seen.ends } : held) }))
+  try updateDetails(try entryOf(id), seen)
   const state = try stateOf(id)
   const updated = state.login === "SignedIn"
     ? try change(entry, { type: "renew", expires: Math.max(expires, state.expires + 1) })
     : try change(entry, { type: "signIn", provider: entry.provider, expires })
   return readUsage(id) catch () => updated
+}
+
+export effect function signInAgain(id: string) {
+  const memo = try here()
+  const entry = try entryOf(id)
+  return try Effect.acquireUseRelease(
+    locked(`roster/${entry.provider}`, effect {
+      const current = try entryOf(id)
+      if (memo.renewing.has(id)) throw new AccountBusy({ id, why: "this account is already signing in" })
+      try sync(() => { memo.renewing.add(id) })
+      return current
+    }),
+    renewing,
+    () => sync(() => { memo.renewing.delete(id) }),
+  )
 }
 
 export effect function readUsage(id: string) {
@@ -830,27 +872,15 @@ export effect function ranOut(id: string, window: Window | "", resets: number) {
   const entry = try entryOf(id)
   const now = try seconds()
   const state = try settled(entry)
-  if (One.spent(state)) {
-    if (resets > now) {
-      const full: Window = window !== "" ? window : state.session >= One.full && One.hasSession(entry.provider) ? "session" : "long"
-      if (full === "session" && One.hasSession(entry.provider) && state.sessionReset <= now) return try took(id, { sessionReset: resets })
-      if (full === "long" && state.longReset <= now) return try took(id, { longReset: resets })
-    }
-    return state
-  }
-  const fresh = usage(entry) catch () => undefined
-  const next = { ...state, longDays: vendors[entry.provider].longDays, ...fresh }
-  const full: Window = window !== "" ? window : One.hasSession(entry.provider) ? "session" : "long"
-  if (One.spent(next)) {
-    const merged: Reading = {
-      ...next,
-      ...(next.session >= One.full && next.sessionReset <= now && resets > now && (window === "" || window === "session") ? { sessionReset: resets } : {}),
-      ...(next.long >= One.full && next.longReset <= now && resets > now && (window === "" || window === "long") ? { longReset: resets } : {}),
-    }
-    return try took(id, merged)
-  }
-  if (full === "session" && One.hasSession(entry.provider)) return try took(id, { ...next, session: One.full, sessionReset: resets > now ? resets : next.sessionReset })
-  return try took(id, { ...next, long: One.full, longReset: resets > now ? resets : next.longReset })
+  if (resets > 0 && resets <= now) return state
+  const fresh = One.spent(state) ? undefined : (usage(entry) catch () => undefined)
+  const next = { ...state, ...fresh }
+  const sessionFull = next.session >= One.full && !One.due(next.session, next.sessionReset, now)
+  const longFull = next.long >= One.full && !One.due(next.long, next.longReset, now)
+  const full = window || (sessionFull ? "session" : longFull ? "long" : One.hasSession(entry.provider) ? "session" : "long")
+  const until = (known: number) => resets > now ? resets : known > now ? known : 0
+  if (full === "session" && One.hasSession(entry.provider)) return try took(id, { ...fresh, session: One.full, sessionReset: until(next.sessionReset) })
+  return try took(id, { ...fresh, long: One.full, longReset: until(next.longReset) })
 }
 
 export effect function lapsed(id: string) {
@@ -901,17 +931,14 @@ export effect function remove(id: string) {
   const memo = try here()
   const initial = try entryOf(id)
   const entry = try locked(`roster/${initial.provider}`, effect {
+    if (memo.renewing.has(id)) throw new AccountBusy({ id, why: "finish or cancel the sign-in before removing this account" })
     if ((memo.activeRuns.get(id) ?? 0) > 0) {
       throw new AccountBusy({ id, why: "this account is running a task right now — wait for it to finish or stop the project first" })
     }
     const found = try entryOf(id)
     const current = try stateOf(id)
     const roster = try rosterOf(found.provider)
-    const drop = (directory: Directory): Directory => ({
-      ...directory,
-      accounts: directory.accounts.filter((held) => held.id !== id),
-      contributor: directory.contributor.account === id ? { ...directory.contributor, account: "" } : directory.contributor,
-    })
+    const drop = (directory: Directory): Directory => withAccounts(directory, directory.accounts.filter((held) => held.id !== id), id)
     if (roster.active !== id) try tell(found.provider, { type: "removeOther", id, spent: !One.room(current) }, drop)
     else if (roster.held === 1) try tell(found.provider, { type: "removeActive", heir: "", heirSpent: false }, drop)
     else if (Many.readyOthers(roster) > 0) try tell(found.provider, { type: "removeActive", heir: try heirOf(found.provider, id), heirSpent: false }, drop)
@@ -1011,17 +1038,24 @@ export effect function reconcileRosters() {
 
 effect function kept(entry: AccountEntry) {
   const memo = try here()
+  if (memo.renewing.has(entry.id)) return
   const now = try seconds()
   const state = try settled(entry)
   if (state.login !== "SignedIn") return
   if (One.renewDue(state, now)) {
     const seen = try who(entry)
+    if (memo.renewing.has(entry.id) || !(try listed()).accounts.includes(entry)) return
     if (!seen.alive || (seen.ends > 0 && now >= seen.ends)) {
       try change(entry, { type: "lapse" })
       try note(log, `${entry.label}: sign in again`, "Bad")
       return
     }
     if (One.canRenew(state, lapsesAt(seen, now))) try change(entry, { type: "renew", expires: lapsesAt(seen, now) })
+    try updateDetails(entry, seen)
+    if (entry.local && seen.label !== "" && seen.label !== entry.label) {
+      try sync(() => { memo.lastRead.delete(entry.id) })
+      try took(entry.id, { session: One.unknown, long: One.unknown, longDays: vendors[entry.provider].longDays })
+    }
   }
   if ((memo.activeRuns.get(entry.id) ?? 0) > 0) return
   const last = memo.lastRead.get(entry.id)

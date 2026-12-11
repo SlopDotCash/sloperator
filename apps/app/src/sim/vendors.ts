@@ -3,13 +3,15 @@ import type { Provider } from "../world.ts";
 import { type Files, option, ran, type Part, type SimUser, type Waits, waits } from "./part.ts";
 
 type Script = (prompt: string, cwd: string, at: number) => string | undefined;
-export type Attempt = (prompt: string, cwd: string) => readonly string[] | undefined;
+export type Attempt = (prompt: string, cwd: string) => readonly (string | { command: string; output: string; failed: boolean })[] | undefined;
 export type Where = "Mac" | "Box" | "Refused";
 
 export interface AgentCommand {
   readonly command: string;
   readonly where: Where;
   readonly sees: string;
+  readonly output?: string;
+  readonly failed?: boolean;
 }
 
 export interface AgentRun {
@@ -258,9 +260,9 @@ interface Turn {
 
 const stamp = (ms: number): string => new Date(Math.max(0, ms)).toISOString();
 
-const toolUses = (commands: readonly AgentCommand[], at: number) => commands.flatMap(({ command, where }, index) => [
+const toolUses = (commands: readonly AgentCommand[], at: number) => commands.flatMap(({ command, where, output, failed }, index) => [
   { type: "assistant", timestamp: stamp(at), message: { content: [{ type: "tool_use", id: `tool-${index}`, name: "Bash", input: { command } }] } },
-  { type: "user", timestamp: stamp(at), message: { content: [{ type: "tool_result", tool_use_id: `tool-${index}`, is_error: where === "Refused", content: where === "Refused" ? "Permission to use Bash has been denied." : "ok" }] } },
+  { type: "user", timestamp: stamp(at), message: { content: [{ type: "tool_result", tool_use_id: `tool-${index}`, is_error: where === "Refused" || failed === true, content: where === "Refused" ? "Permission to use Bash has been denied." : (output ?? "ok") }] } },
 ]);
 const denials = (commands: readonly AgentCommand[]) => commands.flatMap(({ command, where }, index) => (where === "Refused" ? [{ tool_name: "Bash", tool_use_id: `tool-${index}`, tool_input: { command } }] : []));
 
@@ -278,9 +280,9 @@ function writeClaudeSession(files: Files, home: string, cwd: string, sessionId: 
   const actions: readonly AgentCommand[] = commands.length > 0 ? commands : [{ command: "git status", where: "Mac", sees: "" }];
   const records = [
     { type: "user", timestamp: start, cwd, message: { role: "user", content: prompt } },
-    ...actions.flatMap(({ command, where }, index) => [
+    ...actions.flatMap(({ command, where, output, failed }, index) => [
       { type: "assistant", timestamp: start, cwd, message: { content: [{ type: "tool_use", id: `toolu_${index + 1}`, name: "Bash", input: { command } }] } },
-      { type: "user", timestamp: end, cwd, message: { content: [{ type: "tool_result", tool_use_id: `toolu_${index + 1}`, content: where === "Refused" ? "Permission to use Bash has been denied." : "ok" }] } },
+      { type: "user", timestamp: end, cwd, message: { content: [{ type: "tool_result", tool_use_id: `toolu_${index + 1}`, is_error: where === "Refused" || failed === true, content: where === "Refused" ? "Permission to use Bash has been denied." : (output ?? "ok") }] } },
     ]),
     { type: "assistant", timestamp: end, cwd, message: { content: [{ type: "text", text: reply }] } },
   ];
@@ -300,9 +302,9 @@ function writeCodexSession(files: Files, home: string, cwd: string, threadId: st
     { type: "session_meta", timestamp: start, payload: { id: threadId, cwd } },
     { type: "turn_context", timestamp: start, payload: { cwd, model } },
     { type: "response_item", timestamp: start, payload: { type: "message", role: "user", content: [{ type: "input_text", text: prompt }] } },
-    ...actions.flatMap(({ command, where }, index) => [
+    ...actions.flatMap(({ command, where, output }, index) => [
       { type: "response_item", timestamp: start, payload: { type: "function_call", name: "shell", call_id: `call_${index + 1}`, arguments: JSON.stringify({ command }) } },
-      { type: "response_item", timestamp: end, payload: { type: "function_call_output", call_id: `call_${index + 1}`, output: where === "Refused" ? "Permission denied" : "ok" } },
+      { type: "response_item", timestamp: end, payload: { type: "function_call_output", call_id: `call_${index + 1}`, output: where === "Refused" ? "Permission denied" : (output ?? "ok") } },
     ]),
     { type: "response_item", timestamp: end, payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: reply }] } },
   ];
@@ -338,7 +340,7 @@ const streams: Record<string, (turn: Turn, flaky: boolean, mode: string) => { li
       return { code: 1, lines: jsonLines([...started, { type: "error", message: "You've hit your usage limit." }, { type: "turn.failed", error: failure }]) };
     }
     const retried = flaky ? [{ type: "error", message: "Reconnecting... 1/5" }] : [];
-    const actions = commands.map(({ command, where }, index) => ({ type: "item.completed", timestamp: stamp(at), item: { id: `cmd_${index}`, type: "command_execution", command, aggregated_output: where === "Refused" ? "Permission denied" : "ok" } }));
+    const actions = commands.map(({ command, where, output, failed }, index) => ({ type: "item.completed", timestamp: stamp(at), item: { id: `cmd_${index}`, type: "command_execution", command, exit_code: where === "Refused" || failed ? 1 : 0, aggregated_output: where === "Refused" ? "Permission denied" : (output ?? "ok") } }));
     return { code: 0, lines: jsonLines([...started, ...retried, ...actions, { type: "item.completed", timestamp: stamp(at), item: { id: "item_0", type: "agent_message", text: reply } }, { type: "turn.completed", timestamp: stamp(at), usage: { input_tokens: 1200, cached_input_tokens: 0, output_tokens: 80, reasoning_output_tokens: 0 } }]) };
   },
   grok: ({ seat, model, cwd, reply, out, commands, at, missingModel }) => {
@@ -349,9 +351,9 @@ const streams: Record<string, (turn: Turn, flaky: boolean, mode: string) => { li
     const start = stamp(at - 1000);
     const end = stamp(at);
     const actions: readonly AgentCommand[] = commands.length > 0 ? commands : cwd !== "" ? [{ command: "git status", where: "Mac", sees: "" }] : [];
-    const tools = actions.flatMap(({ command, where }, index) => [
+    const tools = actions.flatMap(({ command, where, output, failed }, index) => [
       { type: "tool_use", timestamp: start, tool_id: `grok-tool-${index}`, tool_name: "shell", parameters: { command } },
-      { type: "tool_result", timestamp: end, tool_id: `grok-tool-${index}`, output: where === "Refused" ? "Permission denied" : "ok" },
+      { type: "tool_result", timestamp: end, tool_id: `grok-tool-${index}`, is_error: where === "Refused" || failed === true, output: where === "Refused" ? "Permission denied" : (output ?? "ok") },
     ]);
     return { code: 0, lines: jsonLines([{ type: "init", timestamp: start, model: resolved }, ...tools, { type: "text", timestamp: end, text: reply }, { type: "done", timestamp: end }]) };
   },
@@ -372,10 +374,10 @@ const streams: Record<string, (turn: Turn, flaky: boolean, mode: string) => { li
       return { code: 1, lines: jsonLines([init, { event: "result", result: { conversation_id: convId, status: "ERROR", error: words } }]) };
     }
     const actions: readonly AgentCommand[] = commands.length > 0 ? commands : cwd !== "" ? [{ command: "git status", where: "Mac", sees: "" }] : [];
-    const tools = actions.map(({ command, where }, index) => ({
+    const tools = actions.map(({ command, where, output, failed }, index) => ({
       event: "step_update",
       timestamp: start,
-      step_update: { conversation_id: convId, step_index: index + 1, state: "DONE", step_type: "tool", tool_name: "run_command", tool_info: { input: { command }, output: where === "Refused" ? "Permission denied" : "ok" } },
+      step_update: { conversation_id: convId, step_index: index + 1, state: failed ? "FAILED" : "DONE", step_type: "tool", tool_name: "run_command", tool_info: { input: { command }, output: where === "Refused" ? "Permission denied" : (output ?? "ok") } },
     }));
     return {
       code: 0,
@@ -576,7 +578,10 @@ export function vendorClis(vendors: SimVendors, scripts: readonly Script[]): Par
         if (seat?.signedIn && !out && !missingModel) spend(vendors, known, seat, at);
         const working = seat?.signedIn === true && !out && !missingModel;
         const tried = working ? vendors.attempts.flatMap((attempt) => attempt(prompt, cwd) ?? []) : [];
-        const commands = tried.map((line) => ({ command: line, where: wheres[command.program]?.(command.args, line) ?? "Refused", sees: sees(vendors.user, command.env ?? {}, files, line) }));
+        const commands = tried.map((attempt) => {
+          const result = typeof attempt === "string" ? { command: attempt } : attempt;
+          return { ...result, where: wheres[command.program]?.(command.args, result.command) ?? "Refused", sees: sees(vendors.user, command.env ?? {}, files, result.command) };
+        });
         vendors.runs.push({ program: command.program, args: given.args, cwd, env: command.env ?? {}, commands });
         const reply = scripts.map((script) => script(prompt, cwd, at)).find((answer) => answer !== undefined) ?? "Done.";
         if (working && seat && home !== "") {

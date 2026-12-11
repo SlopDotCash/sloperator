@@ -1,12 +1,14 @@
 // spec/app/traces/index.md, "Story: Store my traces in slop.cash"; spec/app/traces/index.md, "An upload under way is finished or given up, and the trace is not withheld meanwhile"; spec/app/traces/index.md, "A withheld trace that has not been stored can be shared again"; spec/app/traces/index.md, "The copy on this Mac can be discarded, and what slop.cash holds is not touched by that"
+import * as Semaphore from "effect/Semaphore"
+import { Machine as Queue } from "../gen/app__contributor.effect.vibe"
 import { Machine as GitHubMachine } from "../gen/app__github.effect.vibe"
 import type { Event } from "../gen/app__traces.effect.vibe"
-import { Machine, canBeginUpload, canClean, canFailUpload, canWithhold, inSlopCash, waitsForSignIn } from "../gen/app__traces.effect.vibe"
+import { Machine, Rejected, canBeginUpload, canClean, canDiscard, canFailUpload, canLink, canWithhold, inSlopCash, waitsForSignIn } from "../gen/app__traces.effect.vibe"
 import { codexSession, homeOf } from "./accounts.vibe"
 import { cleanLine, leaks } from "./clean.ts"
 import { World, edit, listed, note, parsed, seconds, within } from "./engine.vibe"
 import { Host } from "./host.vibe"
-import type { HostFailed } from "./host.vibe"
+import type { Ask, HostFailed } from "./host.vibe"
 import { byteSize, commitOrNull, exported, guardPlan, knownSecrets, machineOf, maxGuardFileBytes, maxGuardTotalBytes, serialized, sessionContentType, sessionFrom, sessionIdIn, writtenIn } from "./session.ts"
 import type { Checkout } from "./session.ts"
 import { measured } from "./sha256.ts"
@@ -50,6 +52,7 @@ const skipBinary = /\.(?:png|jpe?g|gif|webp|ico|icns|pdf|zip|tar|gz|tgz|bz2|xz|7
 
 interface TraceMemory {
   readonly flying: Set<string>
+  readonly changes: Semaphore.Semaphore
   readonly licences: Map<string, { readonly value: string | null; readonly at: number }>
 }
 
@@ -60,7 +63,7 @@ effect function memoryOf() {
   return try sync(() => {
     const existing = memories.get(world)
     if (existing) return existing
-    const made: TraceMemory = { flying: new Set(), licences: new Map() }
+    const made: TraceMemory = { flying: new Set(), changes: Semaphore.makeUnsafe(1), licences: new Map() }
     memories.set(world, made)
     return made
   })
@@ -68,6 +71,24 @@ effect function memoryOf() {
 
 effect function flyingOf() {
   return (try memoryOf()).flying
+}
+
+effect function changing<A, E, R>(work: A!E!R) {
+  return try (try memoryOf()).changes.withPermit(work)
+}
+
+const pendingKey = (id: string) => `trace/${id}/withhold`
+
+effect function pending(id: string) {
+  return (try listed()).kept[pendingKey(id)] !== undefined
+}
+
+effect function clearPending(id: string) {
+  if (!(try pending(id))) return
+  try edit((directory) => {
+    const { [pendingKey(id)]: _gone, ...kept } = directory.kept
+    return { ...directory, kept }
+  })
 }
 
 const isExpiredUpload = (error: unknown) => error instanceof Slop.SlopRefused && error.status === 410 && error.code === "upload_capability_invalid"
@@ -230,9 +251,14 @@ export effect function read(id: string) {
   return try host.read((try entryOf(id)).path)
 }
 
+effect function sharing() {
+  const world = try World
+  return (try listed()).contributor.traces && (try within(world.queue, effect { return try (try Queue).get() })).traces
+}
+
 export effect function waiting(id: string) {
   const entry = try entryOf(id)
-  return entry.kind === "Contributor" && waitsForSignIn(try held(id))
+  return entry.kind === "Contributor" && (try sharing()) && canBeginUpload(try held(id), true)
 }
 
 effect function traceLogOf(entry: TraceEntry) {
@@ -241,9 +267,14 @@ effect function traceLogOf(entry: TraceEntry) {
   return match ? `contributor/${match.id}` : "contributor"
 }
 
-effect function sent(entry: TraceEntry, token: string, size: Measured) {
+effect function sent(entry: TraceEntry, token: string, until: number, size: Measured, text: string) {
+  const write = effect (ask: Ask) => {
+    if (!(try sharing()) || (try pending(entry.id))) throw new StaysOnThisMac({ id: entry.id })
+    if (until === 0 || (try Slop.grantUntil()) !== until) throw new Slop.NotSignedIn()
+    return try Slop.slopAsk(ask)
+  }
   const occurredAt = new Date(entry.at * 1000).toISOString()
-  const post = (path: string, step: string, body: unknown) => Slop.slopAsk({
+  const post = (path: string, step: string, body: unknown) => write({
     method: "POST",
     url: `${Slop.slopApi}/api/v1/runs${path}`,
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json", "user-agent": client, "idempotency-key": `${client}-${entry.id}-${step}` },
@@ -260,7 +291,7 @@ effect function sent(entry: TraceEntry, token: string, size: Measured) {
     const putTrace = (run: string, step: string) => effect {
       const intended = Schema.decodeUnknownOption(Intended)(try post(`${run}/trace-intents`, step, { sha256: size.sha256, sizeBytes: size.bytes, contentType: mediaOf(entry), termsVersion: terms }))
       if (Option.isNone(intended) || !intended.value.uploadUrl.startsWith(`${Slop.slopApi}/api/v1/trace-uploads/`)) throw new Slop.SlopRefused({ status: 502, code: "unreadable", why: "slop.cash gave no place to put the trace" })
-      try Slop.slopAsk({ method: "PUT", url: intended.value.uploadUrl, headers: { "content-type": mediaOf(entry), digest: `sha-256=${size.sha256}`, "user-agent": client }, file: entry.path })
+      try write({ method: "PUT", url: intended.value.uploadUrl, headers: { "content-type": mediaOf(entry), digest: `sha-256=${size.sha256}`, "user-agent": client }, body: text })
     }
     const created = try openRun
     if (created.state === "finalized") return ""
@@ -280,10 +311,11 @@ effect function sent(entry: TraceEntry, token: string, size: Measured) {
       }
     }
     try post(`${run}/events`, "opened", { kind: "pull_request_opened", occurredAt, source: "agent", githubUrl: entry.url, ...(entry.node === "" ? {} : { githubObjectId: entry.node }) })
-    try post(`${run}/finalize`, "finalize", {})
+    const final = Schema.decodeUnknownOption(Created)(try post(`${run}/finalize`, "finalize", {}))
+    if (Option.isNone(final) || final.value.state !== "finalized" || final.value.serverRunId !== created.serverRunId) throw new Slop.SlopRefused({ status: 502, code: "unreadable", why: "slop.cash did not confirm storage" })
     return ""
   } catch effect (error) => {
-    if (!transient(error)) return error.why
+    if (error instanceof Slop.SlopRefused && !transient(error)) return error.why
     const at = try seconds()
     try change(entry.id, { retryAt: at + delayAfter(error) })
     throw error
@@ -291,34 +323,27 @@ effect function sent(entry: TraceEntry, token: string, size: Measured) {
   return why
 }
 
-export effect function upload(id: string) {
+effect function uploading(id: string) {
   const host = try Host
-  const flying = try flyingOf()
   const entry = try entryOf(id)
-  if (entry.kind !== "Contributor") throw new StaysOnThisMac({ id })
-  if (flying.has(id) || !canBeginUpload(try held(id), true)) throw new NotWaiting({ id })
+  if (entry.kind !== "Contributor" || !(try sharing())) throw new StaysOnThisMac({ id })
+  if (!canBeginUpload(try held(id), true)) throw new NotWaiting({ id })
   const logKey = try traceLogOf(entry)
+  const until = try Slop.grantUntil()
   const token = try Slop.bearer()
   const text = try host.read(entry.path)
   const found = try sync(() => leaks(text))
-  if (text === "" || found.length > 0) {
-    const why = text === "" ? "its file is gone" : `the cleaned file still holds ${found.join(", ")}`
+  const size = try sync(() => measured(text))
+  const changed = entry.sha256 !== "" && (size.sha256 !== entry.sha256 || size.bytes !== entry.bytes)
+  if (text === "" || changed || found.length > 0) {
+    const why = text === "" ? "its file is gone" : changed ? "the file has changed since it was cleaned" : `the cleaned file still holds ${found.join(", ")}`
     try send(id, { type: "withhold" })
     try change(id, { why })
     try note(logKey, `The trace of #${entry.pull} stays on this computer: ${why}`, "Bad")
     return "Withheld" as const
   }
-  const size = try sync(() => measured(text))
-  let started = false
-  const why = try onExit(effect {
-    try sync(() => flying.add(id))
-    try send(id, { type: "beginUpload", mayWrite: try Slop.signedIn() })
-    started = true
-    return try sent(entry, token, size)
-  }, (exit) => effect {
-    try sync(() => flying.delete(id))
-    if (started && Exit.isFailure(exit) && canFailUpload(try held(id))) try send(id, { type: "failUpload" })
-  })
+  try send(id, { type: "beginUpload", mayWrite: (try sharing()) && (try Slop.signedIn()) })
+  const why = try sent(entry, token, until, size, text)
   if (why !== "") {
     try send(id, { type: "refuse" })
     try change(id, { why })
@@ -331,6 +356,27 @@ export effect function upload(id: string) {
   return "Stored" as const
 }
 
+effect function interrupted(id: string) {
+  const state = try send(id, { type: "failUpload" })
+  if ((!(try sharing()) || (try pending(id))) && canWithhold(state)) try send(id, { type: "withhold" })
+}
+
+export effect function upload(id: string) {
+  const flying = try flyingOf()
+  return try Effect.acquireUseRelease(
+    effect {
+      if (flying.has(id)) throw new NotWaiting({ id })
+      flying.add(id)
+    },
+    () => uploading(id),
+    (_, exit) => effect {
+      if (Exit.isFailure(exit) && (try listed()).traces.some((entry) => entry.id === id) && canFailUpload(try held(id))) try ignore(interrupted(id))
+      try clearPending(id)
+      flying.delete(id)
+    },
+  )
+}
+
 export effect function capture(run: Run): string!HostFailed!(World | Host) {
   const host = try Host
   const at = try seconds()
@@ -339,7 +385,7 @@ export effect function capture(run: Run): string!HostFailed!(World | Host) {
   const folder = `${host.support}/traces`
   const kind = run.kind ?? "Maintainer"
   const url = run.url ?? ""
-  const share = run.share && (try listed()).contributor.traces
+  const share = run.share && (try sharing())
   let id = ""
   try edit((listing) => {
     let count = 1
@@ -353,18 +399,22 @@ export effect function capture(run: Run): string!HostFailed!(World | Host) {
     try dropped(id)
     throw error
   }
-  try orDie(send(id, { type: "keep" }))
-  try orDie(send(id, { type: share ? "clean" : "scrub" }))
+  const kept = try orDie(send(id, { type: "keep" }))
+  try orDie(send(id, { type: kept.share ? "clean" : "scrub" }))
   if (kind === "Contributor" && url !== "") try orDie(send(id, { type: "link" }))
   if ((try Slop.signedIn()) && (waiting(id) catch () => false)) try ignore(upload(id))
   return id
 }
 
 export effect function link(id: string, pullUrl: string, node: string = "") {
-  const entry = try entryOf(id)
-  if (entry.kind !== "Contributor") throw new StaysOnThisMac({ id })
-  try change(id, { url: pullUrl, node, pull: pullOf(pullUrl) || entry.pull })
-  try send(id, { type: "link" })
+  try changing(effect {
+    const entry = try entryOf(id)
+    if (entry.kind !== "Contributor") throw new StaysOnThisMac({ id })
+    const state = try held(id)
+    if (!canLink(state)) throw new Rejected({ state, event: { type: "link" } })
+    try change(id, { url: pullUrl, node, pull: pullOf(pullUrl) || entry.pull })
+    try send(id, { type: "link" })
+  })
 }
 
 export effect function withhold(id: string) {
@@ -372,26 +422,41 @@ export effect function withhold(id: string) {
 }
 
 export effect function share(id: string) {
-  const entry = try entryOf(id)
-  if (entry.kind !== "Contributor") throw new StaysOnThisMac({ id })
-  try send(id, { type: "shareAgain" })
-  if (canClean(try held(id))) try send(id, { type: "clean" })
-  try change(id, { why: "", retryAt: 0 })
+  try changing(effect {
+    const entry = try entryOf(id)
+    if (entry.kind !== "Contributor" || !(try sharing()) || (try pending(id))) throw new StaysOnThisMac({ id })
+    try send(id, { type: "shareAgain" })
+    if (canClean(try held(id))) try send(id, { type: "clean" })
+    try change(id, { why: "", retryAt: 0 })
+  })
   if ((try Slop.signedIn()) && (try waiting(id))) try ignore(upload(id))
 }
 
 export effect function withholdAll() {
-  for (const entry of (try listed()).traces) {
-    if (entry.kind === "Contributor" && canWithhold(try held(entry.id))) try send(entry.id, { type: "withhold" })
-  }
+  const flying = try flyingOf()
+  if (flying.size > 0) try edit((directory) => ({
+    ...directory, kept: { ...directory.kept, ...Object.fromEntries([...flying].map((id) => [pendingKey(id), "yes"])) },
+  }))
+  try changing(effect {
+    for (const entry of (try listed()).traces) {
+      if (entry.kind !== "Contributor") continue
+      const state = try held(entry.id)
+      if (canWithhold(state)) try ignore(withhold(entry.id))
+      if (state.sending && !flying.has(entry.id)) try ignore(interrupted(entry.id))
+    }
+  })
 }
 
 export effect function remove(id: string) {
-  const host = try Host
-  const entry = try entryOf(id)
-  const discarded = try send(id, { type: "discard" })
-  try host.remove(entry.path)
-  if (!inSlopCash(discarded)) try dropped(id)
+  try changing(effect {
+    const host = try Host
+    const entry = try entryOf(id)
+    const state = try held(id)
+    if (!canDiscard(state)) throw new Rejected({ state, event: { type: "discard" } })
+    try host.remove(entry.path)
+    const discarded = try send(id, { type: "discard" })
+    if (!inSlopCash(discarded)) try dropped(id)
+  })
 }
 
 export effect function recoverOrphaned() {
@@ -401,15 +466,19 @@ export effect function recoverOrphaned() {
     if (flying.has(entry.id)) continue
     const state = try held(entry.id)
     if (state.stage !== "Recording") continue
-    const text = try readOr(entry.path)
+    const text = host.read(entry.path) catch () => undefined
+    if (text === undefined) continue
     if (text === "") {
-      if (entry.path !== "") host.remove(entry.path) catch () => undefined
+      if (entry.path !== "") {
+        const removed = host.remove(entry.path) |> Effect.as(%, true) catch () => false
+        if (!removed) continue
+      }
       try dropped(entry.id)
       continue
     }
     try orDie(send(entry.id, { type: "keep" }))
     try orDie(send(entry.id, { type: state.share ? "clean" : "scrub" }))
-    if (entry.kind === "Contributor" && entry.url !== "") try orDie(send(entry.id, { type: "link" }))
+    if (entry.kind === "Contributor" && entry.url !== "" && !state.linked) try orDie(send(entry.id, { type: "link" }))
   }
 }
 
@@ -417,13 +486,20 @@ export effect function tick() {
   const flying = try flyingOf()
   try Slop.tick()
   const now = try seconds()
-  const canUpload = try Slop.signedIn()
+  const enabled = try sharing()
+  const canUpload = enabled && (try Slop.signedIn())
   let stored = 0
   for (const entry of (try listed()).traces) {
-    if (entry.kind !== "Contributor") continue
+    if (entry.kind !== "Contributor" || flying.has(entry.id)) continue
     let state = try held(entry.id)
     if (state.sending && !flying.has(entry.id)) state = try send(entry.id, { type: "failUpload" })
-    if (!waitsForSignIn(state) || (entry.retryAt ?? 0) > now || !canUpload) continue
+    if (try pending(entry.id)) {
+      if (canWithhold(state)) try ignore(withhold(entry.id))
+      try clearPending(entry.id)
+      continue
+    }
+    if (!enabled && canWithhold(state)) try ignore(withhold(entry.id))
+    if (!canUpload || !waitsForSignIn(state) || (entry.retryAt ?? 0) > now) continue
     const outcome = upload(entry.id) catch () => "Waiting" as const
     if (outcome === "Stored") stored += 1
   }

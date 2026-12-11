@@ -83,7 +83,7 @@ export function privateFile(folder: string): Vault & { readonly entries: () => R
   const read = (): Record<string, string> => {
     if (!existsSync(file)) return {};
     const found: unknown = JSON.parse(readFileSync(file, "utf8"));
-    if (typeof found !== "object" || found === null || Array.isArray(found)) return {};
+    if (typeof found !== "object" || found === null || Array.isArray(found) || Object.values(found).some((value) => typeof value !== "string")) throw new Error("Invalid sign-in file. The original has been preserved.");
     return Object.fromEntries(Object.entries(found).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
   };
   const write = (all: Record<string, string>) => {
@@ -176,19 +176,19 @@ export const chooseVault = (system: System, folder: string, located: (program: s
     const why = file === "" ? `${program} was not found` : "the system keyring did not answer";
     return { vault: plain, status: `Sign-ins are kept in ${secretsFile(folder)}, readable by you alone: ${why}.`, warning: `Sign-ins are kept in a file, not the keyring: ${why}.` };
   }
-  if (ring === undefined) return { vault: missingTool(kind, program), status: `Sign-ins are kept in ${named[kind]}, but ${program} was not found.`, warning: `${program} was not found: sign-ins kept in ${named[kind]} cannot be used until it is installed again.` };
+  if (ring === undefined) return { vault: layered(missingTool(kind, program), plain), status: `Sign-ins are kept in ${named[kind]}, but ${program} was not found.`, warning: `${program} was not found: sign-ins kept in ${named[kind]} cannot be used until it is installed again.` };
   if (!answered) return { vault: layered(ring, plain), status: `Sign-ins are kept in ${named[kind]}, which did not answer at start.`, warning: `${named[keyringOf(system)]} did not answer at start: sign-ins may fail until it does.` };
   const waiting = Object.entries(plain.entries());
-  let moved = 0;
   for (const [name, value] of waiting) {
     const held = yield* ring.recall(name).pipe(Effect.catch(() => Effect.succeed(undefined)));
     if (held === undefined) continue;
     const kept = held !== "" || (yield* Effect.as(ring.keep(name, value), true).pipe(Effect.catch(() => Effect.succeed(false))));
     if (!kept) continue;
+    if (held === "" && (yield* ring.recall(name).pipe(Effect.catch(() => Effect.succeed(undefined)))) !== value) continue;
     yield* plain.keep(name, "").pipe(Effect.ignore);
-    moved += 1;
   }
-  const left = waiting.length - moved;
+  const left = Object.keys(plain.entries()).length;
+  const moved = waiting.length - left;
   const status = waiting.length === 0
     ? `Sign-ins are kept in ${named[kind]}.`
     : left === 0

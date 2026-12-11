@@ -223,7 +223,7 @@ export function AccountsArea({ height, active }: { height: number; active: boole
       const actions: Action[] = [];
       if (state.login === "Lapsed" && !signingBusy && !acting.busy) actions.push({ key: "r", label: "sign in again", run: () => void beginAdd(entry) });
       if (roster.can({ type: "choose", id: entry.id, spent: !AccountSpec.room(state) })) actions.push({ key: "a", label: "make active", run: () => void acting.act(Accounts.choose(entry.id)) });
-      actions.push({ key: "x", label: "remove", run: () => asker.ask({
+      if (signingId !== entry.id) actions.push({ key: "x", label: "remove", run: () => asker.ask({
         kind: "Confirming",
         text: `Remove ${entry.label}?`,
         detail: entry.local ? "Removes this account from Sloperator only. Your local CLI sign-in and files are not touched." : "It is signed out here and its sign-in is deleted.",

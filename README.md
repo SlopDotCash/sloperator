@@ -1,10 +1,10 @@
 # Sloperator
 
-A menu-bar app for macOS and Linux that keeps AI coding work going on its own:
+Sloperator runs on macOS and Linux in a desktop window or an interactive terminal.
 
 - **Accounts**: manages three sections in one pane — **GitHub** accounts (signed in via the `app.slop.cash` OAuth callback or imported from `gh`; each followed repository keeps its account while new follows and contributor work use the active one), **LLM providers** (Claude, ChatGPT/Codex, Antigravity and Grok Build subscriptions with each provider's usage windows and reset times, one-click local account detection, and configurable per-project cycling across the current account, same provider, or all providers), and **boat.dev** (connection, machine sizes, and active boxes with idle stop and estimated compute cost) — each with one Sign In button, or an Install button while its CLI is missing.
 - **Maintainer**: follows repositories and reviews, fixes, merges, or closes pull requests against `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, and custom instructions/close criteria (tracked distinctly as **In Progress**, **Merged**, and **Closed**), watches open issues to triage and implement AI-resolvable bugs as pull requests, and continuously polls and repairs failing CI across all watched branches and repositories, with a clean tag-free status-dot UI and live logs.
-- **Contributor**: works on funded [slop.cash](https://slop.cash) projects, highest pool first, and controls trace storage (every agent run is kept cleaned on this Mac; contribution runs that open a single pull request are stored in slop.cash unless turned off, while maintainer runs stay on this Mac).
+- **Contributor**: works on funded [slop.cash](https://slop.cash) projects, highest pool first, and controls trace storage (every agent run is kept cleaned on this computer; contribution runs that open a single pull request are stored in slop.cash unless turned off, while maintainer runs stay on this computer).
 
 The rules live in `spec/` (stories, rules and Quint models, proved), `apps/app` is the React and VibeLang app built on the code generated from them, and `desktop/` is the Tauri host that gives it processes, HTTP, the system keychain, files, notifications and the menu bar (or tray). Built with [Vibestack](https://github.com/lalalune/vibestack).
 
@@ -17,15 +17,40 @@ pnpm install
 pnpm dev
 ```
 
-`pnpm dev` serves the app on http://localhost:5173 and Studio (the spec) on http://localhost:4321. In a browser the app runs against a simulated world: made-up accounts, repositories and boxes, a banner says so, and nothing signs in or leaves the browser. That build is also the demonstration at app.slop.cash.
+`pnpm dev` serves the app on http://localhost:5173 and Studio (the spec) on http://localhost:4321. The browser opens the download page. Visit [the local demo](http://localhost:5173/demo) or [the hosted demo](https://app.slop.cash/demo) to try the screens with simulated accounts, repositories and boxes. Reloading resets the demo.
 
 Studio's **Prototypes** tab shows the same app, without the banner: a first run, and each area already at work. Those pages (`prototype/`, not committed) are built from `apps/app` by the command that builds the app, and rebuilt on every save under `pnpm dev`, so they cannot differ from it. Notes left on them in Studio go to `prototype/.notes.json`: apply each to `apps/app/src` and the spec, then remove it.
 
 `pnpm check` verifies spec, proofs, types, tests and the explored pages; `pnpm quick` runs types, tests and lint only.
 
+## The terminal app
+
+The terminal runs on Node.js 22 or later. Download `sloperator` and
+`SHA256SUMS-terminal.txt` from the same [release](https://github.com/SlopDotCash/sloperator/releases).
+Compare `shasum -a 256 sloperator` with its line in the checksum file. Use
+`chmod +x sloperator` and `./sloperator --demo` to explore. Run
+`./sloperator` for real work. From a source checkout with Node 26, run
+`pnpm exec spec tasks @repo/tui#build` and `pnpm tui --demo`.
+
+Press 1 through 5 for Accounts, Maintainer, Contributor, Traces and
+Diagnostics. Press `?` for help and `q` to quit. In a project, Tab and
+Shift-Tab change tabs and Escape goes back. The loops run while the terminal
+is open. In a headless session, open the displayed sign-in URL yourself.
+
+The terminal uses its own data folder. Set `SLOPERATOR_HOME` to change it.
+Defaults are `~/Library/Application Support/Sloperator Terminal` on macOS and
+`$XDG_DATA_HOME/sloperator` or `~/.local/share/sloperator` on Linux. Only one
+process can work a folder. Diagnostics identifies the sign-in store. Without
+a working keyring on first use the app falls back to a private file and
+migrates sign-ins once the keyring answers.
+
 ## The desktop app
 
-Requires macOS 14.0 or later (Apple silicon or Intel). Building locally needs Rust (stable) and Xcode's command-line tools. The real host runs the allowlisted CLIs it finds on your login-shell PATH (`claude`, `codex`, `grok`, `agy`, `gh`, `git`, `boat`); Accounts checks each provider's CLI automatically and offers an Install button when one is missing.
+The macOS link follows the most recent release with a DMG, which can be older
+than the Linux and terminal builds. Read its [release notes](https://github.com/SlopDotCash/sloperator/releases/latest)
+for version and signing status.
+
+The Mac build requires macOS 14.0 or later (Apple silicon or Intel). Building locally needs Rust (stable) and Xcode's command-line tools. The real host runs the allowlisted CLIs it finds on your login-shell PATH (`claude`, `codex`, `grok`, `agy`, `gh`, `git`, `boat`); Accounts checks each provider's CLI automatically and offers an Install button when one is missing.
 
 ```sh
 pnpm desktop:dev     # the app against the dev server

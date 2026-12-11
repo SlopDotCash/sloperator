@@ -10,6 +10,7 @@ import * as Test from "@alchemy.run/test/Vitest";
 import * as Alchemy from "alchemy";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
+import { chromium } from "playwright";
 import { expect } from "vitest";
 import { hashAssetDirectory, resolveStage, verifyDeploymentEndpoints, workerOnlyProviders } from "vibestack/alchemy";
 
@@ -203,6 +204,40 @@ test("serves built SPA, security headers, fallback route, and JS assets inside l
   );
   expect(receipt.ok).toBe(true);
   expect(receipt.probes).toHaveLength(5);
+  yield* Effect.promise(async () => {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.goto(url);
+      await page.getByRole("heading", { level: 1 }).waitFor();
+      const mac = page.getByRole("link", { name: "macOS", exact: true });
+      expect(await mac.getAttribute("href")).toMatch(/releases\/latest\/download\/Sloperator\.dmg$/);
+      expect(await page.evaluate(() => performance.getEntriesByType("resource").some((item) => item.name.includes("/runtime-")))).toBe(false);
+      const saved = () => page.evaluate(() => Object.keys(localStorage));
+      expect(await saved()).toEqual([]);
+      expect(await page.locator('a[href^="/demo"]').count()).toBe(0);
+      await page.goto(`${url}/demo`);
+      const signIn = page.getByRole("button", { name: "Sign in to GitHub" });
+      await signIn.waitFor();
+      expect(await page.evaluate(() => "sloperatorRead" in window)).toBe(false);
+      await signIn.click();
+      await page.getByRole("button", { name: "Use ada-lovelace from gh" }).click();
+      const account = page.getByRole("button", { name: "Remove ada-lovelace" });
+      await account.waitFor();
+      expect(await saved()).toEqual([]);
+      await page.reload();
+      await signIn.waitFor();
+      expect(await account.count()).toBe(0);
+      await page.getByRole("link", { name: "Back to overview" }).click();
+      await mac.waitFor();
+      expect(await saved()).toEqual([]);
+      expect(errors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  });
 }));
 
 test("returns 503 github_oauth_not_configured when GitHub OAuth secrets are absent", Effect.gen(function* () {

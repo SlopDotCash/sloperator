@@ -484,8 +484,8 @@ describe("project CLI", () => {
       expect(await stylesheet()).toContain("--brand: oklch(0.55 0.2 30);");
       expect(fs.readFileSync(path.join(path.dirname(tokens), "generated/theme.css"), "utf8")).toContain("--color-brand");
 
-      const loaded = await Promise.all(["src/main.tsx", "src/ui/App.tsx", "src/host.sim.vibe"].map((module) => fetch(new URL(module, url))));
-      expect(loaded.map((response) => response.status)).toEqual([200, 200, 200]);
+      const loaded = await Promise.all(["src/main.tsx", "src/runtime.tsx", "src/ui/App.tsx", "src/host.sim.vibe"].map((module) => fetch(new URL(module, url))));
+      expect(loaded.map((response) => response.status)).toEqual([200, 200, 200, 200]);
       const browser = await chromium.launch();
       try {
         const page = await browser.newPage();
@@ -496,11 +496,11 @@ describe("project CLI", () => {
         await page.getByLabel("Model").fill("claude-opus-4-6");
         await page.evaluate(() => Object.assign(window, { typedInto: document.activeElement }));
         const host = path.join(app, "src/host.sim.vibe");
-        const rewired = nextHmrMessage(socket, (message) => message.type === "full-reload" || message.updates?.some((update) => update.path === "/src/main.tsx") === true);
-        const applied = page.waitForEvent("console", (message) => message.text().includes("hot updated: /src/host.sim.vibe via /src/main.tsx"));
+        const rewired = nextHmrMessage(socket, (message) => message.type === "full-reload" || message.updates?.some((update) => update.path === "/src/runtime.tsx") === true);
+        const applied = page.waitForEvent("console", (message) => message.text().includes("hot updated: /src/host.sim.vibe via /src/runtime.tsx"));
         fs.writeFileSync(host, fs.readFileSync(host, "utf8").replace('return known ? `/usr/local/bin/${program}` : ""', 'return known && program !== "boat" ? `/usr/local/bin/${program}` : ""'));
         expect((await rewired).updates?.filter((update) => update.path.endsWith(".tsx")).map((update) => `${update.path} takes ${update.acceptedPath ?? ""}`).sort())
-          .toEqual(["/src/main.tsx takes /src/host.sim.vibe"]);
+          .toEqual(["/src/runtime.tsx takes /src/host.sim.vibe"]);
         await applied;
         expect(await page.evaluate(() => {
           const field = document.querySelector<HTMLInputElement>("input#contributor-model");

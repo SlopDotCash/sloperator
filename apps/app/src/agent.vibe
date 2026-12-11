@@ -75,17 +75,19 @@ data Outcome {
 const runTimeoutSeconds = 1800
 const modelled = (flag: string, model: string) => (model === "" ? [] : [flag, model])
 
-const fileTools = ["Read", "Edit", "Write", "Glob", "Grep"]
-
-const boxedClaude = (box: Confinement) => [
-  "--setting-sources", "user", "--restricted", "--tools", [...fileTools, "Bash"].join(","),
-  "--permission-mode", "dontAsk", "--permission-prompts", "none",
-  "--allowedTools", ...fileTools, `Bash(boat ssh ${box.name} -- *)`, `Bash(boat push ${box.name} . --to ${box.there})`,
-  "--disallowedTools", "Edit(.git/**)", "Write(.git/**)", "WebFetch", "WebSearch",
-]
+const boxedClaude = (box: Confinement, readOnly: boolean) => {
+  const files = readOnly ? ["Read", "Glob", "Grep"] : ["Read", "Edit", "Write", "Glob", "Grep"]
+  const send = readOnly ? [] : [`Bash(boat push ${box.name} . --to ${box.there})`]
+  return [
+    "--setting-sources", "user", "--restricted", "--tools", [...files, "Bash"].join(","),
+    "--permission-mode", "dontAsk", "--permission-prompts", "none",
+    "--allowedTools", ...files, `Bash(boat ssh ${box.name} -- *)`, ...send,
+    "--disallowedTools", "Edit(.git/**)", "Write(.git/**)", "WebFetch", "WebSearch",
+  ]
+}
 
 const claudeAccess = (job: Job) =>
-  job.confine ? boxedClaude(job.confine)
+  job.confine ? boxedClaude(job.confine, job.readOnly === true)
     : job.readOnly ? ["--setting-sources", "user", "--restricted", "--permission-mode", "plan", "--disallowedTools", "WebFetch", "WebSearch"]
       : ["--setting-sources", "user", "--permission-mode", "bypassPermissions"]
 
@@ -184,6 +186,21 @@ function isImportantEvent(event: unknown): boolean {
     || type === "thread.started"
     || (type === "system" && worded(at(event, "subtype")) === "init")
     || type.includes("error")
+}
+
+const omittedOutput = /^(?:\[\.\.\. output truncated: \d+ bytes omitted \.\.\.\]|… \d+ bytes dropped …)$/
+
+function restoredLines(output: string, emitted: number, important: readonly { line: string; at: number }[]): string[] {
+  const lines = output.split(/\r?\n/)
+  const gap = lines.findIndex((line) => omittedOutput.test(line))
+  if (gap < 0) return lines
+  const end = lines.length - (lines.at(-1) === "" ? 1 : 0)
+  const tail = emitted - (end - gap - 1)
+  const missing = important.filter(({ at, line }) =>
+    (at >= gap || (at === gap - 1 && lines[at] !== line)) &&
+    (at < tail || (at === tail && lines[gap + 1] !== line)))
+  lines.splice(gap, 1, ...missing.map((item) => item.line))
+  return lines
 }
 
 function agyDeltaOf(event: unknown): string | undefined {
@@ -467,7 +484,8 @@ effect function attempt(job: Job, tried: readonly string[]): Turn!(NoAccount | O
   const effectiveJob: Job = resolved.model === job.model ? job : { ...job, model: resolved.model }
   const startedAt = try seconds()
   const { args, input } = headless[entry.provider](effectiveJob, entry)
-  const liveImportant: string[] = []
+  const liveImportant: Array<{ line: string; at: number }> = []
+  let emitted = 0
   let agyDeltaBuf = ""
   const appendLog = (rawText: string) => {
     const text = clean(rawText).trim()
@@ -480,9 +498,10 @@ effect function attempt(job: Job, tried: readonly string[]): Turn!(NoAccount | O
     for (const part of pending.split("\n")) appendLog(part)
   }
   const ran = try Accounts.agentCli(entry, args, { input, cwd: job.cwd === "" ? undefined : job.cwd, timeout: runTimeoutSeconds }, (line) => {
+    const at = emitted++
     const event = parsed(line)
     if (isImportantEvent(event)) {
-      liveImportant.push(line)
+      liveImportant.push({ line, at })
       if (liveImportant.length > 64) liveImportant.shift()
     }
     const delta = agyDeltaOf(event)
@@ -507,11 +526,7 @@ effect function attempt(job: Job, tried: readonly string[]): Turn!(NoAccount | O
     if (text !== "") world.directory.edit((directory) => appended(directory, job.log, { at: Math.max(startedAt, directory.at), text, tone: "Plain" }))
   })
   try sync(flushAgyDelta)
-  const rawLines = ran.out.split("\n")
-  const tailSeen = new Set(rawLines.slice(-128))
-  const lines = liveImportant.some((important) => !tailSeen.has(important))
-    ? [...rawLines, ...liveImportant.filter((important) => !tailSeen.has(important))]
-    : rawLines
+  const lines = restoredLines(ran.out, emitted, liveImportant)
   const { outcome, reading, model } = scanned(lines, ran.code, ran.err)
   if (outcome._tag !== "SignedOut" && Object.keys(reading).length > 0) try inner(Accounts.took(entry.id, reading))
   if (outcome._tag === "NoModel") throw new ModelUnavailable({ model: effectiveJob.model || model, why: outcome.why })

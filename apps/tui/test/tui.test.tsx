@@ -89,6 +89,22 @@ it('Moves between every area with one key, reads the keys, and quits only when a
   expect(tui.quits()).toBe(0);
   await tui.press("1");
   await tui.sees("› GitHub");
+  const log = (text: string, tone: "Bad" | "Plain") => tui.engine.runPromise(Engine.note("app", text, tone));
+  await log("Earlier failure", "Bad");
+  await tui.sees("Earlier failure");
+  await tui.press("D");
+  await log("ordinary update", "Plain");
+  await tui.missing("Earlier failure");
+  tui.world.directory.edit((directory) => ({
+    ...directory,
+    logs: { ...directory.logs, app: Array.from({ length: 400 }, () => ({ at: 1, text: "At capacity", tone: "Bad" as const })) },
+  }));
+  await tui.sees("At capacity");
+  await tui.press("D");
+  await tui.missing("At capacity");
+  await log("Later failure", "Bad");
+  await tui.sees("Later failure");
+  await tui.press("D");
   const focused = () => tui.frame().split("\n").find((line) => line.startsWith("›"));
   await tui.press("j", "j", "j");
   const third = focused();
@@ -233,6 +249,12 @@ it('Follows a repository, chooses what it starts with, how it cycles and its mod
   await tui.press("f");
   await tui.sees("Follow a repository");
   await tui.sees("difference-engine");
+  await tui.press("diffxyz");
+  await tui.sees("Nothing matches “diffxyz”");
+  await tui.press(keys.down);
+  await tui.press(keys.esc);
+  await tui.press("f");
+  await tui.sees("Follow a repository");
   await tui.press("diffxyz");
   await tui.sees("Nothing matches “diffxyz”");
   await tui.press("\u007f\u007f\u007f");
@@ -502,6 +524,17 @@ it('Keeps its files in its own folder, readable by the person alone, and talks o
   const zen = await run((host) => host.request({ method: "GET", url: "https://api.github.com/zen", headers: { "user-agent": "sloperator" } }));
   expect(Exit.isSuccess(zen) ? zen.value.status : 0).toBeGreaterThanOrEqual(200);
   expect(failure(await run((host) => host.open("file:///etc/passwd")))).toContain("file links are not opened");
+  const headless = nodeHost({ system: "Linux", support, vault: privateFile(support), board: pins, env: {} });
+  const manual = ManagedRuntime.make(headless.layer);
+  const login = "https://app.slop.cash/api/github/authorize?flow=manual";
+  await manual.runPromise(Effect.flatMap(Host, (host) => host.open(login)));
+  expect(pins.get().opened).toBe(login);
+  const denied = await manual.runPromiseExit(Effect.flatMap(Host, (host) => host.open("file:///tmp/private")));
+  expect(Exit.isFailure(denied)).toBe(true);
+  expect(pins.get().opened).toBe(login);
+  pins.dismiss();
+  expect(pins.get().opened).toBe("");
+  await manual.dispose();
   await runtime.runPromise(Effect.flatMap(Host, (host) => Effect.ignore(host.notify("Merged", "#41 is in"))));
   await runtime.runPromise(Effect.flatMap(Host, (host) => host.attention(["#44 needs you"])));
   expect(pins.get().notice).toEqual({ title: "Merged", body: "#41 is in" });
@@ -539,6 +572,11 @@ it('Keeps sign-ins in the system keyring when it answers and keeps using it, oth
   expect(gone.warning).toContain("was not found");
   expect(JSON.stringify(await Effect.runPromiseExit(gone.vault.keep("github/ada", "gho_lost")))).toContain("Missing");
   expect(existsSync(path.join(ringed, "secrets.json"))).toBe(false);
+  const malformed = folder();
+  const badFile = path.join(malformed, "secrets.json");
+  writeFileSync(badFile, "[1]", { mode: 0o600 });
+  expect(Exit.isFailure(await Effect.runPromiseExit(privateFile(malformed).keep("github/bob", "value")))).toBe(true);
+  expect(readFileSync(badFile, "utf8")).toBe("[1]");
   const first = await Effect.runPromise(chooseVault(system, folder(), located, env));
   expect(first.vault.kind).toBe(keeperFor(system, first.vault.kind !== "PrivateFile", first.vault.kind !== "PrivateFile", "NotChosen"));
   const value = "{\"token\":\"gho_\\\"quoted\\\"\"}\nsecond line";

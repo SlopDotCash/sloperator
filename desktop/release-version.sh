@@ -15,7 +15,7 @@ node -e '
     ["packages/cli/package.json", JSON.parse(fs.readFileSync("packages/cli/package.json", "utf8")).version],
     ["packages/ui/package.json", JSON.parse(fs.readFileSync("packages/ui/package.json", "utf8")).version],
     ["apps/tui/package.json", JSON.parse(fs.readFileSync("apps/tui/package.json", "utf8")).version],
-    ["apps/app/src/ui/here.ts", /export const appVersion = "([^"]+)"/.exec(fs.readFileSync("apps/app/src/ui/here.ts", "utf8"))?.[1]],
+    ["apps/app/src/ui/downloads.ts", /export const appVersion = "([^"]+)"/.exec(fs.readFileSync("apps/app/src/ui/downloads.ts", "utf8"))?.[1]],
     ["apps/app/src/traces.vibe", /const clientVersion = "([^"]+)"/.exec(fs.readFileSync("apps/app/src/traces.vibe", "utf8"))?.[1]],
     ["apps/app/src/accounts.vibe", /clientInfo:\s*\{[^}]*version:\s*"([^"]+)"/.exec(fs.readFileSync("apps/app/src/accounts.vibe", "utf8"))?.[1]],
   ];

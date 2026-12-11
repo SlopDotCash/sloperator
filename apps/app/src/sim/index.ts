@@ -1,5 +1,5 @@
 import { boat, simBoat, type SimBoat } from "./boat.ts";
-import { contributorAgent, fundedGitHub, simFunded, type SimFunded } from "./funded.ts";
+import { contributorAgent, contributorChecks, fundedGitHub, simFunded, type SimFunded } from "./funded.ts";
 import { gitHubAccounts, simGitHub, type SimGitHub } from "./github.ts";
 import { type Files, filesOver, type Part, type SimUser } from "./part.ts";
 import { git, gitHubRepos, maintainerAgent, simRepos, type SimRepos } from "./repos.ts";
@@ -51,6 +51,7 @@ export function simulation(): Sim {
     keyring: false,
   };
   const vendors = simVendors(files, user);
+  vendors.attempts.push(contributorChecks);
   const repos = simRepos();
   const boxes = simBoat();
   const funded = simFunded(repos);

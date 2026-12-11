@@ -48,6 +48,7 @@ export { memoryStorage } from "./sim/storage.ts";
 export * as Slop from "./slop.vibe";
 export * as Traces from "./traces.vibe";
 export type { Tone } from "./ui/bits.tsx";
+export * from "./ui/downloads.ts";
 export * from "./ui/here.ts";
 export * as Words from "./ui/words.ts";
 export { worldOver } from "./world.ts";

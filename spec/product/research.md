@@ -698,3 +698,148 @@ Vendor pages:
 - Tauri: https://v2.tauri.app/learn/sidecar-nodejs/
 - Electron (for the comparison): https://releases.electronjs.org/releases.json , https://www.electronjs.org/docs/latest/api/safe-storage
 - Enforcement reporting: https://www.theregister.com/2026/02/20/anthropic_clarifies_ban_third_party_claude_access , https://venturebeat.com/orchestration/google-clamps-down-on-antigravity-malicious-usage-cutting-off-openclaw-users , https://www.theregister.com/2026/02/23/google_antigravity_compute_burden/
+
+## 16. Implementation review, 11 December 2026
+
+### First pass at 056c985
+
+**Scope and evidence.** I compared the stories and embedded Quint definitions in
+`spec/app` and `spec/tui` with the effect handlers, two user interfaces, host
+adapters, simulation, prototype entry points and tests. Paths below refer to
+`apps/app/src` unless qualified. A code path describes a reproducible risk,
+not an assertion that somebody lost data in production. The version and asset
+observations came from the GitHub release API and Actions. I did not run a
+bot against a live project, spend a subscription or upload a personal trace.
+
+The most important gap is between a valid **local transition** and its
+**external premise**. A proof that an approved head can merge is useful only
+if that head, the review status and the policy supplied to the transition
+still match GitHub. The same distinction applies to an upload grant, an
+agent's test evidence and the provider that owns a model name.
+
+#### Highest priority
+
+| ID | Reproduction and evidence | Consequence and acceptance check |
+|---|---|---|
+| M1 | Interrupt `Merging`, then add a blocking review or rerun CI on the same SHA. `maintainer.vibe` around 1505–1560 and 1639–1664 can reuse evidence from a prior pass. A persisted approval also survives loss of the directory's SHA. | Check the actual head and project policy, CI and reviews immediately before a merge. Reconcile a merge that already landed. Require review if the approved head cannot be established. Exercise both recovery and a change during a running pass against the merge predicates in `maintainer/pr.md`. |
+| M2 | During issue or branch repair, close the issue or make a fresh head read fail. The pre-publication paths near 1800 and 2159 permit work based on an old or unknown target. Branch-only matches in adopted PRs and unsigned-by-author issue markers compound the risk. `repo.vibe` near 1114 treats an unreadable diff as no guarded files and can miss the old name of a moved file. | Defer stale or unreadable targets, attribute markers and recovered PRs to the correct actor and repository, and retain both sides of guarded renames. Cover explicit retry after a prior handoff. |
+| T1 | Keep 51 finished local traces, then start the app or let the periodic history pass run. `loop.vibe` around 238–260 removes files for withheld, refused, stored and maintainer runs. | This contradicts the first paragraph of `traces/index.md`. Retain files and their index until explicit discard. Check the oldest file after recovery, including a withheld one. |
+| T2 | Turn off sharing, then choose Share on a withheld trace or let an outstanding upload fail. `ui/words.ts` near 638 and `traces.vibe` near 374–427 permit requeueing without reconciling the global option. A grant can also expire between requests at 244–284. | Enforce consent in both shells and the engine. Check permission before each new write, settle an accepted response truthfully, withhold failed flights after opt-out and suppress redundant approval alerts. |
+| C1 | Inventory one's own proof item, switch GitHub identity or advance the PR, then submit. `contributor.vibe` near 290, 610 and 634 checks ownership only at discovery, drops the tested SHA and truncates the patched body. | Check identity and tested revision at submission, decline stale proof and never declare success with omitted evidence. Require a real test result for reviews. `sim/funded.ts` currently accepts an explicit non-run as proof. |
+
+#### Reliability, cost and parity
+
+| ID | Observation | Repair and verification target |
+|---|---|---|
+| M3 | `repo.vibe` caps repository pages at 50 and several work lists at 10. Later reviews can be absent from a merge decision. A failed issue list also becomes an empty list in `maintainer.vibe` near 2324. | Read complete collections with bounded concurrency and protection against a repeated page. A failed read must not launch one lookup per tracked issue. Test beyond the previous cutoffs. |
+| M4 | `loop.vibe` discards open skipped issues over 50. The next poll rediscovers them and can pay for the same triage again. CI also fetches branch status in the poller and twice in a round. | Evict closed history only, retain open dispositions, share overlapping reads and keep the independent check before publication. Count work across passes. |
+| C2 | A listing without an integration branch overwrites a resolved default on refresh. Malformed listings can look like a real empty set. `contributor.vibe` around 391–415 also forgets individual children before the prefix delete and persists unchanged projects. | Keep the resolved branch across the next poll, preserve prior inventory on invalid responses, distinguish a valid empty listing and avoid redundant writes. |
+| C3 | An explicit Contributor model can follow the selected account to a different provider in both shells, even though the project model defines provider defaults. | Reset the override when the effective provider changes, retain it within a provider and check the model actually sent to the command. |
+| A1 | `agent.vibe` near 511 looks for important events in only the last 128 lines. An early usage event in longer stdout is appended again after a later one. `accounts.vibe` merges absent windows into complete snapshots as well as partial updates. | Keep stream order when recovering truncated stdout. An old full window must not block work when a complete reading no longer advertises it. Partial readings must preserve other windows. |
+| A2 | `accounts.vibe` around 658, 796, 900 and 1012 allows removal during renewed sign-in and can leave stale identity, plan and expiry in the directory. | Bind any completion to the current account, guard removal during sign-in and check the visible metadata against a confirmed refresh. |
+| B1 | `boat.vibe` around 218 and 420 ignores unsuccessful logout or checkout cleanup. A new job can inherit an old tree. The XLarge rejection journey also explicitly expects a smaller machine than the PRD describes. | Stop before copying into an uncleared tree, report failed logout, distinguish preferred sizing from a plan refusal and preserve the tested fallback with an explicit warning. |
+| U1 | `main.tsx` starts the engine and opens localStorage even on the marketing page. The demo persists a directory across reloads while simulation credentials start over. Studio's four prototype entries use memory. `test/bombadil.ts` reads browser storage and can inspect an empty marketing page. | Keep desktop persistence, isolate the demo in memory, keep the landing page idle and observe the actual demo store during exploration. Check reload, back navigation, each prototype and storage access. |
+| U2 | Both shells dismiss a diagnostic by log length. At 400 entries another error never increases that count. An ordinary line can also bring back a dismissed error. The TUI's asynchronous follow chooser updates any later chooser of the same title. | Dismiss by event identity. Bind a lookup to its original question. Test new errors at capacity and a cancelled lookup. |
+| U3 | On a headless Linux machine `apps/tui/src/host.node.ts` pins the sign-in URL then fails the opener, so GitHub and Slop polling end before the user can visit the link. `keeper.ts` also counts ignored migration deletions as successes. | Show the manual URL and keep polling. Reject invalid links. Report actual remaining entries, retain recoverable secrets and test file-to-keyring transitions. |
+| D1 | The PRD still says three attempts, one task and unconditional restrictions where the models define ten attempts, configurable parallelism, guarded policies and own-branch exceptions. The package README describes a greeter. The root README omits terminal installation. | Document the model's limits and exceptions, actual prototype entry points, keyring behavior and both independently installed shells. |
+| D2 | [Release 0.1.8](https://github.com/SlopDotCash/sloperator/releases/tag/v0.1.8) has Linux and terminal assets. Its [macOS signing step failed](https://github.com/SlopDotCash/sloperator/actions/runs/48833226539). The stable DMG URL resolves to [0.1.0](https://github.com/SlopDotCash/sloperator/releases/tag/v0.1.0), whose release notes say ad hoc and unnotarized. | Keep the stable link, label its independent version channel and make the release notes reachable. No release or Apple signing is part of this review. |
+
+The four prototype HTML entry points all mount the real window through
+`prototype.tsx`. Three call `atWork` and the first-run page does not. They
+share presentation code, but they cannot verify OS keyrings, tray lifecycle,
+provider billing, GitHub permission changes or Apple distribution. The
+terminal shares the engine and has its own navigation machine, vault,
+process host and lock. Its interactive journeys need independent coverage.
+
+### What the first implementation uncovered
+
+The model proofs still passed at the baseline. Most failures were at a
+boundary where an external read, a saved directory and an action can
+describe different instants. In addition to the cases above, recovery now
+repairs GitHub membership against a readable directory, interrupted pairing
+returns to idle, and a failed move to the vault preserves the source.
+Refreshing a local sign-in with a different identity invalidates its cached
+usage. Provider changes through account addition or removal use the same
+model selection behavior as an explicit switch.
+
+A production build exposed a separate compatibility defect. Vite succeeded
+but emitted a broken dynamic import when the workspace forced Rolldown
+1.4.0 into Vite 8.3.5. Loading the built Worker in Chromium reproduced a
+syntax error. Pinning only Vite's copy to a compatible 1.2.19 lets the
+landing page skip the engine and the demo start on demand. The Worker
+journey now checks the import boundary, sign-in, reload and return link.
+Bombadil runs against a built demo with a test-only reader because a cold
+development server could still be compiling when exploration began.
+
+The first focused runs covered 22 Maintainer cases, eight account cases,
+16 Contributor, trace and container cases and four Worker cases. These
+sets overlap. The simulated services allow interrupting a merge, replacing
+a head or revoking consent at deterministic points. They give no evidence
+that a particular live account has the permissions to perform these
+operations. A remote request already accepted cannot be recalled.
+
+### Second review of 92421f4
+
+For the second pass a different reviewer followed each engine area from
+its model predicate to the last external write. The key question was what
+could change between reads even when the first check succeeded. The file
+locations below refer to the first implementation commit. The four built
+prototype pages also loaded in Chromium without script exceptions. The
+first-run page stayed empty while the other entries populated accounts,
+three followed repositories and a funded queue asynchronously.
+
+| Area | Failure at the first implementation checkpoint | Required behavior and regression |
+|---|---|---|
+| Merge identity | A PR can be retargeted without a push. The directory lacks the reviewed base and `maintainer.vibe` around 1528 and 1680 only compares the base to the latest listing. | Bind approval to the target and source head, including crash recovery. Retarget a pending approval to a branch with a guarded diff and require fresh review. |
+| Review and fix | A running agent can outlive a change to mode, guarded policy, draft status or project hold. See `maintainer.vibe` around 1067–1227 and 1365–1383. A manual close also treats an unavailable read as open and a merged PR as closed. | Recheck authority at the write boundary. Drop a stale verdict or patch. Confirm a desktop close as in the terminal and reconcile the live outcome. |
+| CI | In `repo.vibe` around 378 an active workflow can mask an independent failure. With waiting disabled that can allow a merge. A run requiring approval also looks like ordinary pending work. In `maintainer.vibe` around 551–603 an unreadable proposal or absent checks can erase a failing branch's repair budget. | Exercise concurrent independent checks and genuine reruns separately. Identify required manual approval without expanding automation authority. Preserve attempts through missing evidence on a proposed fix until the outcome is known. |
+| Issues | Triage in `maintainer.vibe` around 2047 can post a conclusion about an edited or closed issue, or one the project stopped watching. | Change the issue or setting during the agent call and require a fresh snapshot before accepting the verdict or publishing. |
+| Contribution | `contributor.vibe` around 377–418 can reuse a project's inventory for a replacement repository. A paginated proof read and an agent's assertion that a test ran leave room for obsolete or unsupported evidence around 641–719. | Exercise repository replacement, missing or negative evidence and a changed PR. Require current identity, target and body before editing a PR. Bind evidence to the work actually observed. |
+| Disk and consent | `traces.vibe` around 412–441 marks discard before unlink and treats any read error as empty during recovery. The loop can also expire one grant twice. | Inject disk failures, retain recoverable content and allow retry. Keep a single expiration path. A granted or disabled queue should not ask again while an upload waits. |
+| Usage and identity | `accounts.vibe` around 371 and 868 loses the distinction between a past reset and no known reset. In `github.vibe` around 398–451 a late 401 or CLI refresh can affect a replacement sign-in. `world.ts` around 410–504 protects child records more consistently than roots. | Try staggered reset times, a late rejection after replacement, removal during refresh and damaged membership records. Preserve recoverable storage and rebuild from readable records. |
+| Interface | `ask.tsx` can move to index −1 while the list is loading. A late `TracesArea.tsx` read can replace another prompt. Expanding all retained traces mounts an unbounded set of rows. | Move during loading and then select the first result. Tie a read to the same prompt through cancellation. Keep older rows accessible on demand. |
+
+GitHub can still change after a final GET. A merge can pin a commit and
+a review can name a commit. A description update cannot make intervening
+human edits impossible. Keep the final read as close to the write as
+possible and refuse to act on an incomplete response. The controlled
+journeys exercise known orderings, not every network interleaving.
+
+### Implementation follow-up and verification
+
+The first-pass implementation is in `92421f4`. The independent review is in
+`8189b06`. The follow-up also covers three cases uncovered while exercising
+the changes.
+
+* A read-only boxed reviewer was given local editing and checkout-upload
+  permissions. Its tool list now permits reading and remote commands.
+  Box acquisition and logout exclude each other. A failed checkout delays
+  the affected project and leaves other funded work available.
+* A failing test followed by a pass in the same container could describe an
+  unchanged checkout. The transcript must show a successful copy into that
+  box and directory between the tests. A local proof requires an unchanged
+  checkout. The transcript establishes what commands ran. Deciding whether
+  those tests sufficiently cover the change remains a review task.
+* Turning sharing off and immediately on could resume an interrupted upload.
+  Pending withdrawal now survives that sequence. A completed upload remains
+  stored. A second link cannot redirect a trace. An unreadable file stays
+  available for recovery. Accounts with damaged directory entries likewise
+  keep their homes on disk, which can leave abandoned folders after a crash.
+
+The action-required workflow case is a deliberate boundary. The user
+reviews and approves a run on GitHub. Disabling routine CI waiting cannot
+grant that authority. The project log supplies the PR link. Manual close
+has a confirmation and checks the live outcome before changing local state.
+
+The release commit `edddb71` explicitly kept the web demo off the download
+page. The Worker checks that decision as well as direct access to `/demo`.
+A cold reload can briefly leave the browser without a button. The explorer
+now waits while the page mounts and requires navigation within five seconds.
+The production demo does not expose the exploration reader.
+
+The final integration run exposed one development-only mismatch. The CLI
+hot-update journey waited for the simulation module to be accepted by
+`main.tsx`. That boundary moved into `runtime.tsx` when the landing page
+became independent. The test now fetches both modules and checks the exact
+new accept path, retained field identity, focus, typed text and changed
+tool availability. The focused browser run passed after the correction.

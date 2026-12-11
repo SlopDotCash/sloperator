@@ -307,6 +307,17 @@ function runIdFor(repo: SimRepo, scope: string, sha: string, workflow: string, p
 
 const checksStarted = (repo: SimRepo, commit: SimCommit, now: number) => now >= commit.at + (repo.checksStartAfter ?? 0);
 
+function previousAttempt(repo: SimRepo, commit: SimCommit) {
+  const branch = Object.keys(repo.branches).find((name) => repo.branches[name]?.includes(commit));
+  const pull = repo.pulls.find((item) => item.pushes.includes(commit));
+  const scope = pull ? `pr:${pull.number}` : `branch:${branch ?? repo.base}`;
+  const id = runIdFor(repo, scope, commit.sha, "test", true);
+  return {
+    name: "test", status: "completed", conclusion: "failure", completed_at: "2026-01-01T00:00:00Z",
+    html_url: `https://github.com/${repo.id}/actions/runs/${id}/job/1`,
+  };
+}
+
 function runsOf(repo: SimRepo, scope: string, commit: SimCommit, now: number, held: boolean): Record<string, unknown>[] {
   if (!checksStarted(repo, commit, now)) return [];
   const done = now >= commit.at + repo.ciSeconds;
@@ -314,6 +325,7 @@ function runsOf(repo: SimRepo, scope: string, commit: SimCommit, now: number, he
     const id = runIdFor(repo, scope, commit.sha, name, primary);
     return {
       id, workflow_id: workflowId, name, event: commit.event ?? (scope.startsWith("pr:") ? "pull_request" : "push"), head_sha: commit.sha, status: held || done ? "completed" : "in_progress",
+      ...(primary && commit.staleCheckFailure ? { run_attempt: 2, run_started_at: "2026-01-01T00:01:00Z" } : {}),
       conclusion: held ? "action_required" : done ? conclusionOf(fate) : null, html_url: `https://github.com/${repo.id}/actions/runs/${id}`,
     };
   };
@@ -531,7 +543,7 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
       const done = now >= commit.at + repo.ciSeconds;
       const runs = [
         ...Array.from({ length: repo.checks }, (_, index) => ({ name: `lint ${index + 1}`, status: "completed", conclusion: "success" })),
-        ...(!done && commit.staleCheckFailure ? [{ name: "previous-attempt", status: "completed", conclusion: "failure" }] : []),
+        ...(!done && commit.staleCheckFailure ? [previousAttempt(repo, commit)] : []),
         { name: "test", status: done ? "completed" : "in_progress", conclusion: done ? conclusionOf(commit.fate) : null },
       ];
       return answered({ total_count: runs.length, check_runs: paged(runs, url) });
@@ -608,7 +620,7 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
       }), url));
     }
     if (rest[2] === "reviews" && ask.method === "GET") {
-      return answered(paged(pull.reviews.map((review) => ({ user: { login: review.login, type: review.type ?? "User" }, state: review.state, body: review.body ?? "", commit_id: review.commit_id ?? "" })), url));
+      return answered(paged(pull.reviews.map((review, index) => ({ id: index + 1, user: { login: review.login, type: review.type ?? "User" }, state: review.state, body: review.body ?? "", commit_id: review.commit_id ?? "" })), url));
     }
     if (rest[2] === "merge" && ask.method === "PUT") return writes ? merge(state, repo, pull, now, sentJson(ask)) : answered({ message: "Must have admin rights to Repository." }, 403);
     if (rest[0] === "issues" && rest[2] === "comments" && ask.method === "GET") {
@@ -889,7 +901,10 @@ export function git(github: SimGitHub, state: SimRepos): Part {
         case "diff": {
           if (rest.includes("--name-only")) {
             const files = copy.changedFiles ?? ["src/columns.ts"];
-            return ran(files.length === 0 ? "" : `${files.join("\n")}\n`);
+            const pull = pullForSha(repo, rest.at(-1)?.split("...").at(-1) ?? "");
+            const paths = rest.includes("--no-renames") && pull ? [...new Set([...files, ...Object.values(pull.renamed)])] : files;
+            const separator = rest.includes("-z") ? "\0" : "\n";
+            return ran(paths.length === 0 ? "" : paths.join(separator) + separator);
           }
           const isStat = rest.includes("--stat");
           const range = rest.filter((word) => !word.startsWith("-")).at(-1) ?? "";

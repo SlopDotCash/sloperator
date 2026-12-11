@@ -14,8 +14,9 @@ One person who:
 - wants their idle subscription allowance to earn something by contributing to funded slop.cash projects;
 - works on a Mac that slows down when several agents build and test at once.
 
-It is a single-user desktop app. There are no teams, no shared accounts and
-no server of Sloperator's own.
+One person runs Sloperator on macOS or Linux, in a window or a terminal.
+The engines run locally. A Cloudflare Worker serves the site and brokers
+GitHub OAuth. Each installation keeps its own state and sign-ins.
 
 ## The problem
 
@@ -32,7 +33,7 @@ no server of Sloperator's own.
 2. **Show the truth, including "unknown".** A usage window the provider has not reported is a dash, never zero. A loop that has gone quiet is "stalled", never "running".
 3. **Never stop silently.** Anything that is held, waiting for the person or given up says why, on the screen where the person will look.
 4. **The agent proposes; Sloperator disposes.** The agent that reviews and fixes never holds the right to merge. Merging is a fixed set of rules applied to the exact commit that was approved.
-5. **Bounded work.** Three fix attempts on a pull request, three on a CI breakage, two on a contribution. After that the person is told; nothing retries forever.
+5. **Bounded work.** The limits are ten attempts for a pull request or CI breakage and two attempts to prove a contribution. Submission has a separate limit of three refusals.
 6. **Other people's code runs somewhere else.** Code from an outside contributor runs in a container, or not at all, unless the person allows it on the Mac for that project.
 7. **Work is never dropped because a service is away.** No boat.dev means work runs on the Mac; no account with room means the project is held and resumes by itself.
 8. **Nothing leaves the Mac uncleaned or unasked.** A trace is cleaned of secrets on the Mac before any of it is sent, and only while its option is on.
@@ -51,7 +52,7 @@ no server of Sloperator's own.
 ## How it is built, in one paragraph
 
 A Tauri 2 app for macOS 14.0 or later (universal Apple silicon and Intel) and
-for x86-64 Linux (AppImage, .deb and .rpm, on WebKitGTK 4.1).
+for x86-64 Linux (AppImage, Arch, .deb and .rpm, on WebKitGTK 4.1).
 The engine (VibeLang on Effect) runs inside the app's webview together with the
 React UI; there is no Electron and no Node process. The Rust side is a thin
 host exposing 17 scoped IPC commands across its boundaries: running allowlisted
@@ -70,6 +71,12 @@ menu's Quit (Ctrl+Q) always quits. The same
 engine runs in a browser on a simulated host, with fake vendor CLIs, GitHub,
 boat and slop.cash at the process and HTTP boundary: that build is the
 prototype Studio shows, the test double, and what app.slop.cash serves.
+
+The [terminal](../tui/index.md) runs the same engine on Node.js 22 or later.
+Its five areas include dedicated Traces and Diagnostics screens. A terminal
+holds its data folder while running. It uses a separate system keyring entry
+or a private file on machines without a working keyring. Closing the terminal
+stops its loops.
 
 ## Screens
 
@@ -99,7 +106,7 @@ the menu bar; the loops go on.
 
 ### Project detail
 
-The same layout for a maintainer project and a contributor project.
+The Maintainer project view has the following controls. Contributor shows the funded queue, inventory, settings, logs and traces in its own pane.
 
 - **Header:** repository, the GitHub account it acts as, state, the heartbeat ("last pass 12 s ago"), start and stop.
 - **Settings** (maintainer): starting subscription/account, model, account cycling scope (`Account`, `Provider`, `All`), the person's own instructions, PR close criteria, bug-issue watching with custom criteria, PR handling mode (`Fix & merge` or `Leave review`), guarded-file policy, wait for CI, watch CI and fix with its branches, parallel jobs, run in a container, allow outside code on this Mac.
@@ -111,7 +118,7 @@ The same layout for a maintainer project and a contributor project.
 Every loop shows that it is running.
 
 - **Heartbeat.** Each pass of a loop marks the time. A project shows the time of the last mark. After two minutes without one, the project is shown as **stalled**, with the time of the last mark, and never as watching or working.
-- **Phase.** A loop is stopped, watching, working or held. Working names the one thing in hand. Held always names its cause: no account signed in with the provider, every account out of usage, no GitHub account, or no network.
+- **Phase.** A loop is stopped, watching, working or held. Working names the one thing in hand. Held always names its cause: no account signed in with the provider, every account out of usage, no GitHub account, an unavailable model, or no network.
 - **Per-project log.** Every state change is written to the project's log before the action it leads to, so the log is never behind what happened. A line carries the time, the subject (a pull request, a branch, a work item, a box), what happened and why. The agent's own messages and tool calls for a run are read from that run's trace on the Mac and can be opened from the log line.
 - **What a log line never contains:** a token, or an environment value.
 - **Empty states.** A project with nothing to do says "Watching. Nothing to do. Last pass 8 s ago." An empty log says when the loop started.
@@ -324,8 +331,10 @@ instead of on the Mac, sized to the job, and see what it costs.
 5. The idle box takes the job and shows busy; it takes one job at a time. When the job ends it is idle again and is reused for the project's next job.
 6. The project's "Now" line says where the work is placed: the box and its size, or this Mac.
 
-**A box that does not come up.** boat may have no machine free, or the plan
-may refuse the size. The job runs on the Mac instead, and its log says why.
+**A box that does not come up.** If the plan refuses the preferred size,
+Sloperator can try a smaller size. The log warns about the memory shortfall.
+If no box is available, local execution still requires the project's permission
+for outside code.
 
 **boat.dev signed out or unreachable.** A project set to run in a container
 runs on the Mac while the link is down, and its screen says so. The exception
@@ -407,6 +416,9 @@ where the rules hand a pull request or issue over.
 | PR close criteria | empty | Custom prompt criteria for closing pull requests (or recommending closure under `LeaveReview`) alongside `CONTRIBUTING.md` and `AGENTS.md`. |
 | Watch issues (bugs only) | off | Watches open non-PR issues, skips already-handled issues via comments/open PRs, triages strictly for AI-resolvable bugs, and opens a fix PR. |
 | Issue criteria | empty | Custom prompt criteria for which bug issues to implement. |
+| PR handling | Fix & merge | Leave review asks the author to make changes and rechecks the updated PR. |
+| Guarded files | Insiders only | Choose who can receive automatic fixes and merges on changes to project instructions or automation. |
+| Parallel jobs | 10 | Set a limit from one to ten across PRs, issues and CI jobs. |
 | Wait for CI before merging | on | Off: a pull request merges while its checks still run. A check that has already failed stops the merge either way. |
 | Watch CI and fix | off | Continuously polls CI status on all selected branches across all watched repositories (even while PRs run or agent work is held) and opens fix PRs on red branches. |
 | Run in a container | off | Offered only while boat.dev is signed in. |
@@ -424,9 +436,9 @@ person's instructions and close/issue criteria.
 
 **Watch status.**
 
-1. The project watches until there is something to do, works on one thing, then watches again.
+1. The project watches until there is something to do, works up to the configured parallel limit, then watches again.
 2. Each pass marks the time. The header shows the last mark.
-3. When it cannot work it is **held**, and says why: no account signed in with the provider, every account out of usage, no GitHub account, or no network.
+3. When it cannot work it is **held**, and says why: no account signed in with the provider, every account out of usage, no GitHub account, an unavailable model, or no network.
 4. A held project resumes by itself when the cause clears. When an account comes back, the work it was doing is taken up again.
 5. After two minutes without a mark it is shown as **stalled**, with the time of the last one.
 
@@ -438,11 +450,11 @@ stopped, each account switch. See [Status and logs](#status-and-logs).
 **A pull request, from found to merged.**
 
 1. **Found.** Sloperator sees an open pull request. It marks whether the author is outside the repository's collaborators, and whether the change touches the files Sloperator and CI take their orders from (AGENTS.md, CONTRIBUTING.md, workflows, agent settings): such a pull request is **guarded**.
-2. **Reviewing.** The agent reads the change against the repository's rules and the person's instructions. The review never runs the change's code. It ends in a verdict: approve, ask for a fix, or refuse. A review that ends without a verdict posts nothing and is run again; it counts as one of the three attempts.
-3. **Approved.** The approval is for the commits that were reviewed, and no others.
-4. **Fixing.** On "ask for a fix", the agent makes the fix and Sloperator pushes it to the pull request, which is then reviewed again — including the third pushed fix, so a third fix that passes review and CI can merge. At most three attempts; a fix that could not be made counts as one and hands over immediately after the third try. A fix that itself changes the guarded files makes the pull request guarded.
-5. **CI.** CI reports on the newest commits: no checks, pending, passing or failing. An approved pull request whose CI fails is fixed like any other, within the same three attempts.
-6. **Merging.** Sloperator itself asks GitHub to merge, for the exact commits that were approved, when: the pull request is approved for its newest commits; it is not guarded; no human reviewer's latest review requests changes; CI is not failing; and CI is not pending, unless "wait for CI" is off.
+2. **Reviewing.** The agent reads the change against the repository's rules and the person's instructions. The review never runs the change's code. The reviewer can approve, request a fix, ask the author, recommend closure or refuse. A missing verdict spends one of ten attempts. An author-only request waits for the author. Sloperator can answer supported requests on its own PRs within the attempt limit. Requests requiring manual history changes go to the person.
+3. **Approved.** The approval covers the reviewed head and target branch. A new head or target requires another review.
+4. **Fixing.** When policy permits, the agent prepares a fix and Sloperator pushes it for another review. Even the tenth fix can pass review and merge. If fixing is unavailable, Sloperator leaves instructions for the author or asks the person for a decision. A fix that itself changes the guarded files makes the pull request guarded.
+5. **CI.** CI reports no checks, pending, passing or failing for the newest commits. An independent failure takes precedence over unrelated work in progress. A workflow waiting for human approval on GitHub blocks merging even when waiting for routine checks is disabled. The log links to the pull request. An approved pull request whose CI fails is fixed like any other, within the same ten attempts.
+6. **Merging.** Sloperator rechecks the approved head and target, active project policy, guarded files, requested changes and CI. When all permit the merge, it sends the reviewed head to GitHub. Turning off "wait for CI" allows ordinary pending checks.
 7. **Merged**, once GitHub says so.
 
 New commits from anyone else void the approval and start the review again.
@@ -455,10 +467,10 @@ shown in the Maintainer sidebar badge, in the project, and as a notification:
 | Reason | When |
 |---|---|
 | Refused | The review's verdict was to refuse. |
-| Guarded | It was approved but changes the files Sloperator and CI take their orders from. |
-| Out of attempts | Three fixes were tried. |
+| Guarded | The project policy blocks automatic handling of a change to guarded files. |
+| Out of attempts | The pull request spent its ten attempts. |
 | Needs a container | A fix would run an outside contributor's code, the work is placed on this Mac, and the project does not allow that; or the box for it could not be had. |
-| No verdict | Its review ended without a verdict, three times running. |
+| No verdict | There was no verdict on the last available attempt. |
 | Fix not pushed | GitHub refused the push of a fix: the fork does not allow a maintainer's commits. |
 | Merge refused | GitHub refused the merge: branch protection, a conflict or a queue. Sloperator does not try to get around it. |
 
@@ -476,8 +488,8 @@ waits for the person.
 2. A failing run on a watched branch is noticed, whoever caused it. The branch shows red.
 3. Sloperator reads the failing job's log, makes the fix on a branch of its own, and opens a pull request against the watched branch: never a push to the branch itself. The branch shows "fix proposed".
 4. That pull request is reviewed and merged by the same rules as any other.
-5. A run that fails after a proposed fix merged is the same breakage and counts against the same three attempts.
-6. A fix that cannot be found is given up after three attempts, and the person is told. The branch shows "gave up".
+5. A run that fails after a proposed fix merged is the same breakage and counts against the same ten attempts.
+6. A fix that cannot be found is given up after ten attempts, and the person is told. The branch shows "gave up".
 7. A passing run turns the branch green and clears the count.
 8. Turning the watch off while a fix is in hand leaves the branch red.
 
@@ -485,7 +497,7 @@ waits for the person.
 
 | What | States |
 |---|---|
-| Project | stopped, watching, working, held (no account, out of usage, no GitHub, offline), stalled (shown) |
+| Project | stopped, watching, working, held (no account, out of usage, no GitHub, offline, unavailable model), stalled (shown) |
 | Pull request | in progress (found, reviewing, fixing, waiting for author, approved, merging, needs a person), merged (merged by Sloperator or merged externally on GitHub), closed (closed by review with reason or closed on GitHub) |
 | Issue | found, triaging, fixing, proposed (with PR link), skipped (not a bug, already handled, out of scope), needs a person (needs human, out of attempts, no verdict, cannot push, tool-owned only), closed |
 | CI on a pull request | no checks, pending, passing, failing |
@@ -498,7 +510,7 @@ requests ("Watching. Nothing to do."); model no longer offered by the plan (held
 ### Out of scope
 
 Opening issues; releases and changelogs;
-merging against branch protection or with an admin override; force pushes;
+merging against branch protection or with an admin override; force pushes except a leased sign-off on Sloperator’s own branch at the reviewed head;
 pushing to a watched or default branch; approving a pull request as a GitHub
 review on the person's behalf where the repository requires a human
 approval; repositories the person cannot merge to; GitLab and other hosts.
@@ -541,7 +553,7 @@ counts as zero, after every priced one.
 
 1. Before doing anything in a project, Sloperator takes a full inventory on a local checkout: the code, the issues and the pull requests.
 2. What is wanted comes from the maintainer's own words on slop.cash first, then the repository's AGENTS.md, CONTRIBUTING.md and README.md.
-3. The Contributor screen lists every item found, with its kind and stage.
+3. The Contributor screen lists every item found, with its kind and stage. Inventory runs have a local trace. A failed checkout pauses work on that repository while other projects can continue.
 
 **Item kinds.**
 
@@ -549,7 +561,7 @@ counts as zero, after every priced one.
 |---|---|---|
 | Gap | A bug or missing piece Sloperator reproduced itself. | One pull request, with its evidence in the description. |
 | Issue | An open issue an agent can do. | One pull request, with its evidence in the description. |
-| Review | Someone else's pull request, checked out and tested locally. | A review posted on it. No pull request. |
+| Review | Someone else's pull request, tested in a container at the reviewed head. | A review posted on it. No pull request. |
 | Proof | The evidence slop.cash asks for, missing from one of the person's own pull requests. | The evidence added to that pull request. No new one. |
 
 **Never duplicate.**
@@ -560,7 +572,7 @@ counts as zero, after every priced one.
 
 **Evidence.**
 
-1. Nothing is submitted without proof.
+1. Sloperator checks the transcript for the commands and results behind a submission. For a fix tested in a box, a successful copy of the changes to that box must separate the failing and passing runs.
 2. For code, proof is the failure reproduced on the base branch and the repository's required tests passing on the fix. For a review, it is the pull request checked out and tested.
 3. A piece of work that cannot be proved is tried once more, then **dropped** (two attempts). Sloperator never invents work. Proved work that GitHub refuses to take (the fork, the push, the pull request, the review) is submitted three times in all, then dropped with that reason, and the next item is taken.
 4. A pull request's description carries the evidence in the form slop.cash asks for: change types, test results, proof of change, and the logs, screenshots or benchmarks its type calls for.
@@ -643,14 +655,14 @@ The pull request is never touched by that.
 
 **Withholding.**
 
-1. The person turns the option off for a project.
+1. The person turns off sharing for all of Contributor, or withholds an individual trace.
 2. Everything not yet stored stays on this Mac; a trace already cleaned goes back to kept.
 3. Nothing leaves with the option off. A trace already stored cannot be taken back.
-4. A withheld trace that has not been stored can be shared again; it is then cleaned and stored like any other.
+4. Once sharing is enabled, a person can explicitly share a withheld contribution trace again. It must still be cleaned and linked to an eligible pull request.
 
 **Discarding.** The person can remove the copy on this Mac of a trace that
 is kept, stored or refused; one waiting to be stored is withheld first. A
-stored trace stays in slop.cash, and the control says "from this Mac".
+stored trace stays in slop.cash, and the control says "from this computer". If local removal fails, the copy remains available for another attempt.
 
 ### States
 
@@ -679,8 +691,8 @@ UI with the same engine on a simulated host:
 made-up accounts, repositories, boxes and funded projects, with usage that
 climbs, accounts that run out and switch, pull requests that move through
 their stages and logs that scroll. It is a demonstration. It signs in to
-nothing, runs nothing and stores nothing, and a banner says so with the link
-to download the Mac app.
+nothing, runs nothing and stores nothing, and a banner says so with a link
+to the platform downloads and release notes. Reloading starts a fresh simulation.
 
 ## Out of scope for the product
 
@@ -692,6 +704,7 @@ providers beyond boat.dev; anything that moves money.
 
 | Area | Spec | What the spec decides |
 |---|---|---|
+| Terminal | [terminal](../tui/index.md) | Navigation, confirmation, lock ownership, shutdown and keyring selection. |
 | Accounts | [account](../app/accounts/index.md) | Sign-in states; the two windows; unknown; run out and come back; reset by the clock; renewal five minutes ahead; lapse; remove. |
 | Accounts | [roster](../app/accounts/roster.md) | The active account per provider; switching by hand; the run-out question; automatic switching, on by default; removal and its heir. |
 | GitHub | [GitHub accounts](../app/github/index.md) | One sign-in at a time; held accounts and token lapse; the active account; removal and its heir. |
@@ -707,5 +720,5 @@ providers beyond boat.dev; anything that moves money.
 | Traces | [slop.cash sign-in](../app/slop/index.md) | Ask, grant, expire; nothing written after the grant ends. |
 
 Not yet in a spec, and described here only as intent: the screens themselves,
-notifications, the first-run steps, import from `gh`, and the web build's
+notifications, the first-run steps and the web build's
 simulated host.

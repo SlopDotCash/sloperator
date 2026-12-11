@@ -236,15 +236,13 @@ export function nodeHost(options: NodeHostOptions): NodeHost {
       return yield* Effect.fail(failed(`open ${url}`, `${url} is not a link`));
     }
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return yield* Effect.fail(failed(`open ${url}`, `${parsed.protocol.replace(":", "")} links are not opened`));
+    if (parsed.username !== "" || parsed.password !== "") return yield* Effect.fail(failed("open", "credentials in links are not allowed"));
     board.opened(parsed.toString());
+    if (system === "Linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY) return;
     const searchedPath = yield* pathOf;
     const opener = system === "MacOS" ? "/usr/bin/open" : locate("xdg-open", searchedPath);
-    const display = system === "MacOS" || (env.DISPLAY ?? "") !== "" || (env.WAYLAND_DISPLAY ?? "") !== "";
-    if (opener === "" || !display) return yield* Effect.fail(failed(`open ${url}`, "no browser can be opened from this terminal: open the link shown yourself"));
-    const said = yield* ran({ what: `open ${url}`, spawn: { file: opener, args: [parsed.toString()], env: { ...env, PATH: searchedPath } }, timeout: 15 }).pipe(
-      Effect.catch((error) => (error.reason === "TimedOut" ? Effect.succeed({ code: 0, out: "", err: "" }) : Effect.fail(error))),
-    );
-    if (said.code !== 0) return yield* Effect.fail(failed(`open ${url}`, said.err.trim() || `${path.basename(opener)} exited with ${said.code}`));
+    if (opener === "") return;
+    yield* Effect.ignore(ran({ what: "open browser", spawn: { file: opener, args: [parsed.toString()], env: { ...env, PATH: searchedPath } }, timeout: 15 }));
   });
 
   const notify = (title: string, body: string): Effect.Effect<void, HostFailed> => Effect.gen(function* () {

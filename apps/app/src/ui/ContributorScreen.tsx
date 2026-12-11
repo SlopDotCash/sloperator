@@ -17,7 +17,7 @@ import { Dot, Failed, Out, Row, Screen, Tip, type Tone } from "./bits.tsx";
 import { type Acting, clock, contributorShown, money, providerNames, useAct, useDirectory, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
 import { SlopSignIn } from "./SlopSignIn.tsx";
-import { cycleOptions, kinds, pullOf, shownOf, traceAge, traceRef, traceShown, traceSize, traceStanding, useWaitingTraces, poolShown, feeAsked, traceChoices } from "./words.ts";
+import { cycleOptions, kinds, pullOf, shownOf, traceAge, traceRef, traceShown, traceSize, useTraceConsent, useWaitingTraces, poolShown, feeAsked, traceChoices } from "./words.ts";
 
 function ItemRow({ entry, fees }: { entry: ItemEntry; fees: readonly string[] }) {
   const { world } = useSloperator();
@@ -89,22 +89,23 @@ function TraceAge({ recordedAt }: { recordedAt: number }) {
 }
 
 interface TraceRowProps {
+  consent: ReturnType<typeof useTraceConsent>;
   entry: TraceEntry;
   opening: boolean;
   onOpen: (entry: TraceEntry) => void;
   onAskRemove: (entry: TraceEntry, stored: boolean) => void;
 }
 
-function TraceRow({ entry, opening, onOpen, onAskRemove }: TraceRowProps) {
+function TraceRow({ entry, consent, opening, onOpen, onAskRemove }: TraceRowProps) {
   const { world } = useSloperator();
   const { state } = useTrace(world.trace(entry.id));
   const { act, busy, failed, why } = useAct();
   const [expanded, setExpanded] = useState(false);
   if (!state) return null;
-  const now = traceStanding(state, entry);
+  const choices = traceChoices(state, entry, consent);
+  const now = choices.standing;
   const ref = traceRef(entry);
   const disabled = busy || opening;
-  const choices = traceChoices(state, entry);
   const hasReason = choices.why !== "";
   const subtitle = choices.subtitle;
   return (
@@ -156,11 +157,15 @@ function TraceRow({ entry, opening, onOpen, onAskRemove }: TraceRowProps) {
   );
 }
 
+const traceBatch = 25;
+
 function RecentTraces({ traces, waitingCount }: { traces: readonly TraceEntry[]; waitingCount: number }) {
   const { act, busy, failed, why } = useAct();
+  const consent = useTraceConsent();
   const [toggled, setToggled] = useState<boolean>();
   const [opened, setOpened] = useState<{ title: string; about: string; text: string }>();
   const [removing, setRemoving] = useState<{ entry: TraceEntry; stored: boolean }>();
+  const [visible, setVisible] = useState(traceBatch);
   const open = toggled ?? waitingCount > 0;
 
   const inspect = async (entry: TraceEntry) => {
@@ -200,15 +205,21 @@ function RecentTraces({ traces, waitingCount }: { traces: readonly TraceEntry[];
       {open && (
         traces.length === 0 ? <EmptyState title="No runs yet" /> : (
           <ul className="divide-y divide-border rounded-lg border border-border bg-card">
-            {traces.map((entry) => (
+            {traces.slice(0, visible).map((entry) => (
               <TraceRow
                 key={entry.id}
                 entry={entry}
+                consent={consent}
                 opening={busy}
                 onOpen={(found) => void inspect(found)}
                 onAskRemove={(target, stored) => setRemoving({ entry: target, stored })}
               />
             ))}
+            {traces.length > visible && (
+              <li className="flex justify-center p-2">
+                <Button size="sm" variant="ghost" onClick={() => setVisible((count) => count + traceBatch)}>Show older traces ({traces.length - visible} more)</Button>
+              </li>
+            )}
           </ul>
         )
       )}
@@ -249,7 +260,7 @@ function SettingsForm({ acting, queueTraces, waitingCount }: { acting: Acting; q
   const removed = settings.account !== "" && !accounts.some((account) => account.id === settings.account);
   const changed = model.trim() !== settings.model || prompt !== settings.prompt;
   const boatSignedIn = boat?.link === "SignedIn";
-  const starter = accounts.find((account) => account.id === settings.account)?.provider ?? Accounts.cycleProviders.find((provider) => accounts.some((account) => account.provider === provider)) ?? "Claude";
+  const starter = Accounts.contributorProvider(accounts, settings.account) ?? "Claude";
   const sharing = settings.traces && queueTraces;
   return (
     <form aria-label="Contributor settings" className="grid grid-cols-1 gap-x-4 gap-y-4 rounded-lg border border-border bg-card p-5 sm:grid-cols-2" onSubmit={(event) => { event.preventDefault(); void act(Contributor.configure({ model: model.trim(), prompt })); }}>
@@ -352,6 +363,7 @@ export function ContributorScreen() {
   const funded = useDirectory((directory) => directory.funded);
   const traces = useDirectory((directory) => directory.traces);
   const { held, at, next, model, prompt } = useDirectory((directory) => directory.contributor);
+  const provider = useDirectory((directory) => Accounts.contributorProvider(directory.accounts, directory.contributor.account));
   const overallLines = useDirectory((directory) => directory.logs.contributor);
   const waitingCount = useWaitingTraces(traces);
   const acting = useAct();
@@ -373,7 +385,7 @@ export function ContributorScreen() {
       </>}
     >
       <ContributorStatusBanner state={state} held={held} fallbackAt={at} next={next} hasFunded={funded.length > 0} />
-      <SettingsForm key={`${model}\0${prompt}`} acting={acting} queueTraces={state.traces} waitingCount={waitingCount} />
+      <SettingsForm key={`${provider ?? ""}\0${model}\0${prompt}`} acting={acting} queueTraces={state.traces} waitingCount={waitingCount} />
       <Failed tag={failed} why={why} />
       {ordered.length === 0 ? <EmptyState title="No funded project listed yet" /> : (
         <ul aria-label="Funded projects" className="divide-y divide-border rounded-lg border border-border bg-card">
