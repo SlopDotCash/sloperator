@@ -3,7 +3,7 @@ import { always, eventually, now } from "@antithesishq/bombadil";
 import { extract } from "@antithesishq/bombadil/browser";
 export * from "@antithesishq/bombadil/browser/defaults";
 
-const agrees = extract(({ window }) => {
+const agrees = extract(({ window, document }) => {
   interface Kept { readonly held: number; readonly active: string; readonly handles?: readonly string[]; readonly members?: readonly string[] }
   interface ProjectKept { readonly followed: boolean }
   interface QueueKept { readonly open: number; readonly dry: number; readonly current: string }
@@ -19,7 +19,7 @@ const agrees = extract(({ window }) => {
   }
   const read = (key: string): unknown => {
     try {
-      const raw = window.localStorage.getItem(key);
+      const raw = (window as Window & { sloperatorRead?: (name: string) => string | null }).sloperatorRead?.(key) ?? null;
       return raw === null ? null : JSON.parse(raw);
     } catch {
       return null;
@@ -37,6 +37,7 @@ const agrees = extract(({ window }) => {
   const boxes = directory?.boxes ?? [];
   const queue = read("queue") as QueueKept | null;
   return {
+    observed: !document.querySelector('nav[aria-label="Areas"]') || ("sloperatorRead" in window && typeof window.sloperatorRead === "function"),
     github: matches(github, (directory?.github ?? []).map((entry) => entry.handle), github?.handles),
     accounts: ["Claude", "ChatGPT", "Grok", "Antigravity"].every((provider) => {
       const roster = read(`roster/${provider}`) as Kept | null;
@@ -63,7 +64,7 @@ const pullTabs = extract(({ document, window }) => {
   interface ProjectsKept { readonly projects?: readonly { readonly id: string; readonly pulls?: readonly { readonly number: number }[] }[] }
   const read = (key: string): unknown => {
     try {
-      return JSON.parse(window.localStorage.getItem(key) ?? "null");
+      return JSON.parse((window as Window & { sloperatorRead?: (name: string) => string | null }).sloperatorRead?.(key) ?? "null");
     } catch {
       return null;
     }
@@ -80,6 +81,8 @@ const pullTabs = extract(({ document, window }) => {
 });
 
 export const pullRequestTabsAgreeWithTheirStages = always(now(() => pullTabs.current.shown).implies(eventually(() => pullTabs.current.agrees).within(5, "seconds")));
+
+export const observesTheRunningApp = always(() => agrees.current.observed);
 
 export const everyGitHubAccountHeldIsListed = always(() => agrees.current.github);
 

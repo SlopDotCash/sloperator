@@ -1,7 +1,7 @@
 import { Button, Card, CardTitle, cn } from "@repo/ui";
 import { ArrowUpRight, Box, Download, FileLock2, GitBranch, GitPullRequest, KeyRound, ShieldCheck, type LucideIcon } from "lucide-react";
 import { useState } from "react";
-import { appVersion, archDownload, debDownload, dmgDownload, releases, repoUrl, slopCashUrl } from "./here.ts";
+import { appVersion, archDownload, debDownload, dmgDownload, releases, repoUrl, slopCashUrl } from "./downloads.ts";
 import { type View, views } from "./route.ts";
 import { SlopMark, SlopWordmark } from "./SlopMark.tsx";
 
@@ -153,6 +153,10 @@ function HeroSection() {
           </a>
         </Button>
       </div>
+      <p className="mt-4 text-sm text-muted-foreground">
+        Linux packages are v{appVersion}. The macOS build can be older.{" "}
+        <a href={`${releases}/latest`} className={cn(linkStyle, "underline underline-offset-4")}>Check its version and signing notes</a>
+      </p>
       <Screens />
     </section>
   );
@@ -186,7 +190,7 @@ function LandingFooter() {
         <div className="flex items-center gap-2.5">
           <SlopMark size={20} />
           <SlopWordmark className="text-sm" />
-          <span className="font-mono text-faint">v{appVersion}</span>
+          <span className="font-mono text-faint">Web v{appVersion}</span>
         </div>
         <div className="flex flex-wrap items-center gap-5 font-medium">
           <a href={slopCashUrl} target="_blank" rel="noreferrer" className={linkStyle}>slop.cash</a>

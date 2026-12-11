@@ -1,73 +1,13 @@
-import { Context, type Fiber, Layer, ManagedRuntime } from "effect";
 import { StrictMode } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import * as Engine from "./engine.vibe";
-import * as SimulatedHost from "./host.sim.vibe";
-import * as TauriHost from "./host.tauri.ts";
-import * as Loop from "./loop.vibe";
+import { createRoot } from "react-dom/client";
 import "./main.css";
-import { simulation } from "./sim/index.ts";
-import { Here, type Sloperator } from "./ui/here.ts";
-import { Shell } from "./ui/Shell.tsx";
-import { worldOver } from "./world.ts";
+import { isDemoLocation } from "./ui/route.ts";
 
-interface Wiring {
-  readonly engine: typeof Engine;
-  readonly simulated: typeof SimulatedHost;
-  readonly tauri: typeof TauriHost;
-  readonly loop: typeof Loop;
+if ("__TAURI_INTERNALS__" in globalThis || isDemoLocation()) {
+  await import("./runtime.tsx");
+} else {
+  const mount = document.getElementById("root");
+  if (!mount) throw new Error("Missing #root element");
+  const { LandingPage } = await import("./ui/LandingPage.tsx");
+  createRoot(mount).render(<StrictMode><LandingPage /></StrictMode>);
 }
-
-type Saved = { readonly [Part in keyof Wiring]: Readonly<Record<string, unknown>> };
-
-const isWiring = (saved: Saved): saved is Wiring =>
-  Context.isKey(saved.engine.World) && typeof saved.simulated.simulatedHost === "function" && Layer.isLayer(saved.tauri.tauriHost) && typeof saved.tauri.inTauri === "boolean" && typeof saved.loop.run === "function";
-
-const isRoot = (value: unknown): value is Root =>
-  typeof value === "object" && value !== null && "render" in value && typeof value.render === "function" && "unmount" in value && typeof value.unmount === "function";
-
-const hotData: unknown = import.meta.hot?.data;
-const savedRoot: unknown = typeof hotData === "object" && hotData !== null && "root" in hotData ? hotData.root : undefined;
-const world = worldOver(localStorage);
-let sim: ReturnType<typeof simulation> | undefined;
-const mount = document.getElementById("root");
-if (!mount) throw new Error("Missing #root element");
-const root: Root = isRoot(savedRoot) ? savedRoot : createRoot(mount);
-let wiring: Wiring = { engine: Engine, simulated: SimulatedHost, tauri: TauriHost, loop: Loop };
-let running: { readonly here: Sloperator; readonly loop: Fiber.Fiber<unknown, unknown> } | undefined;
-let generation = 0;
-
-async function wire(next: Wiring): Promise<void> {
-  const token = ++generation;
-  const previous = running;
-  running = undefined;
-  previous?.loop.interruptUnsafe();
-  if (previous) await previous.here.engine.dispose().catch(() => undefined);
-  if (token !== generation) return;
-  const { engine, simulated, tauri, loop } = next;
-  const host = tauri.inTauri ? tauri.tauriHost : simulated.simulatedHost((sim ??= simulation()), 300);
-  const here: Sloperator = { world, simulated: !tauri.inTauri, engine: ManagedRuntime.make(Layer.mergeAll(Layer.succeed(engine.World, world), host)) };
-  wiring = next;
-  running = { here, loop: here.engine.runFork(loop.run()) };
-  root.render(<StrictMode><Here value={here}><Shell /></Here></StrictMode>);
-}
-
-const flush = () => { world.directory.flush(); };
-addEventListener("pagehide", flush);
-void wire(wiring);
-
-import.meta.hot?.dispose((data: Record<string, unknown>) => {
-  generation += 1;
-  removeEventListener("pagehide", flush);
-  data.root = root;
-  const previous = running;
-  running = undefined;
-  previous?.loop.interruptUnsafe();
-  void previous?.here.engine.dispose().catch(() => undefined);
-});
-
-import.meta.hot?.accept(["./engine.vibe", "./host.sim.vibe", "./host.tauri.ts", "./loop.vibe"], ([engine, simulated, tauri, loop]) => {
-  const saved = { engine: engine ?? wiring.engine, simulated: simulated ?? wiring.simulated, tauri: tauri ?? wiring.tauri, loop: loop ?? wiring.loop };
-  if (!isWiring(saved)) return import.meta.hot?.invalidate("engine.vibe, host.sim.vibe, host.tauri.ts or loop.vibe no longer exports what main.tsx wires");
-  return void wire(saved);
-});

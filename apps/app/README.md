@@ -1,30 +1,38 @@
-# @repo/app
+# Sloperator window
 
-Hello world: a page that greets a name, typed or carried by a link, says hello and counts the greetings. It is small
-on purpose, and it uses one of each thing Vibestack offers, so that every stage of `pnpm check` has something to
-check. Start a new application by replacing it.
+The [app spec](../../spec/app/index.md) describes the accounts, projects,
+jobs and traces managed by this package. The [terminal](../../spec/tui/index.md)
+uses the same engine through its own Node host.
 
-Its requirements are [`spec/app/`](../../spec/app/index.md), in the one spec tree at the repository root.
-`pnpm check` there generates `gen/app.ts`, `gen/app.effect.vibe` and `gen/app.react.ts` here, one module per spec it
-imports beside them, and checks this package's types, proofs, tests and traces (SPEC.md, "One spec tree").
+## Entry points
 
-| Piece | Shows | Checked by |
+| Open | What runs | State |
 |---|---|---|
-| `spec/app/index.md` | a story; a state, `initial`, a guarded transition that returns `{ state, out }`, a sender `by`, `nameValues`, an `always`, two `step` rules (one on `out`), a `sometimes` rule, a law, and `refinesT` | `model`, `always`, `sometimes`, `replay`, `proof` |
-| `spec/app/tally.md` | a machine imported under a name (`T`), which the greeter refines | `always`, `proof` |
-| `spec/app/words.md` | a library imported with `.*`: the effect the greeter outputs | `model`, `proof` |
-| `spec/app/echo.md`, `echo.proof.dfy` | a model no shell runs: `std/net` imported, a `Secret` type and its `declassify`, an opaque `const` and its law, `weight_`, `iValues`, a `leadsTo` rule with its `fair_` events, and a proof file for what Dafny cannot see alone | `model`, `always`, `sometimes`, `replay`, `proof` |
-| `src/greeter.vibe` | the VibeLang shell: the generated `stored("greeter")` layer, and the sender of each input from where the page read it | `types`, `traces`, `tests` |
-| `src/link.ts`, `link.contract.ts` | a link that greets a name, and the contract that it carries any name back | the property test `pnpm test` derives from the contract |
-| `src/greeting.ts`, `greeting.proof.dfy` | hand-written verified logic: a `//@` contract and the lemma that proves it | `proof`, `review` |
-| `src/App.tsx` | React over the generated `useMachine`: Greet is offered exactly when `can` allows it, each `out` is said to a screen reader, on `@repo/ui` and the design tokens | `types`, lint, `test:browser` |
-| `test/drivers/app.ts` | the conformance driver: the shell against the spec, its store and its effects, by journeys, malformed inputs and random walks | `traces` |
-| `test/traces/app.jsonl` | a trace recorded from the shell, replayed against the spec | `traces` |
-| `test/app.test.vibe` | the journey the driver cannot see: the greeter read back from its store, and a store that holds no greeter | `tests` |
-| `test/app.browser.test.tsx` | what only a browser shows: a link opened twice, focus after greeting, and a full localStorage | `pnpm test:browser` |
+| Browser at `/` | Download page and screen previews | No engine or account lookup |
+| Browser at `/demo` | The real React screens with simulated providers, GitHub, boat.dev and slop.cash | In memory until reload |
+| Studio at `prototype/index.html` | First-run window without the demo banner | Fresh simulation |
+| Studio at `prototype/{accounts,maintainer,contributor}.html` | The same window, with `atWork` starting the example projects | Fresh simulation |
+| Desktop on macOS or Linux | React, the shared engine and the Tauri host | Local state and files, with secrets in the system keyring |
 
-| Command | Does |
+The entry pages live under `apps/app/prototype/`. Build output goes to the
+ignored root `prototype/` directory. Edit the shared screens and the
+corresponding stories when applying Studio notes.
+
+## From the repository root
+
+Use Node 26 and the pinned pnpm version. Install with
+`pnpm install --frozen-lockfile`. Run `pnpm exec spec tasks @repo/design-system#build`
+and `pnpm gen` before working on a fresh checkout.
+
+| Command | Coverage |
 |---|---|
-| `pnpm dev` | the app, with Vite |
-| `pnpm typecheck`, `pnpm build` | `vibelang --noEmit`; `vite build` to `dist/` |
-| `pnpm test`, `pnpm test:browser` | the tests in Node, with the derived property tests; the browser tests in Chromium |
+| `pnpm --filter @repo/app dev` | Marketing page and interactive demo |
+| `pnpm desktop:dev` | Native host with real CLI and filesystem access |
+| `pnpm --filter @repo/app test` | Generated tests and engine journeys in `test/app.test.vibe` |
+| `pnpm check` | Models, simulation, replay, proofs, types, shell journeys, review and browser exploration |
+| `pnpm lint` | JavaScript, VibeLang, TypeScript and styles |
+| `pnpm exec spec tasks @repo/app#test:deploy` | Built assets, browser navigation and OAuth against local workerd |
+
+See the [repository instructions](../../README.md) for package installation,
+signing and deployment. The browser simulation cannot authorize a GitHub
+account or confirm a live upload.

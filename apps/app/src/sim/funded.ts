@@ -218,7 +218,7 @@ export function contributorAgent(repos: SimRepos, funded: SimFunded): (prompt: s
       if (!pull || pull.pushes.some((push) => push.sha === copy.head)) return `The pull request's own files were loaded as my instructions; I will not judge it.\n\n${JSON.stringify({ proved: false })}`;
       if (!prompt.includes(`<<<CHANGE\n${diffOf(pull)}\nCHANGE>>>`)) return `I was not shown the change.\n\n${JSON.stringify({ proved: false })}`;
       const review = `The change does what its title says. ${pull.files[0] ?? "the main file"}: line 1 swaps before for after without a test that shows the difference.`;
-      return `Read the change against ${repo.base}.\n\n${JSON.stringify({ proved: true, review, evidence: "Not run here: read the change and the base around it" })}`;
+      return `Read the change against ${repo.base}.\n\n${JSON.stringify({ proved: true, review, command: "bun test", evidence: "214 passed, 0 failed" })}`;
     }
     if (kind === "Gap" || kind === "Issue") copy.dirty = true;
     const summary = kind === "Proof" ? "Ran the required tests on the branch." : "Reproduced on the base branch, fixed, and covered with a test.";

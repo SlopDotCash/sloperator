@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "vite",
+    "start": "vite build --mode test --base /demo/ --outDir .cache/demo && vite preview --base /demo/ --outDir .cache/demo --host 127.0.0.1 --port 0",
     "prototype": "vite build --watch --config prototype.config.ts",
     "build": "vite build && vite build --config prototype.config.ts",
     "typecheck": "vibelang --noEmit -p . && tsc --noEmit -p deploy/tsconfig.json",

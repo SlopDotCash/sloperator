@@ -215,8 +215,12 @@ export effect function signOut() {
     const found = try boxNow(entry.id)
     if (found.phase === "Idle" || found.phase === "Stopping") try stopBox(entry.id)
   }
-  try link({ type: "signOut" })
-  try boat(["logout"])
+  const signedOut = try boat(["logout"])
+  if (signedOut.code !== 0) {
+    try refresh()
+    throw new BoatRefused({ why: whyNot(signedOut) })
+  }
+  if ((try linkNow()).link === "SignedIn") try link({ type: "signOut" })
   try edit((directory) => ({ ...directory, boat: { ...directory.boat, who: "" } }))
   try note(boatLog, "Signed out of boat.dev")
 }
@@ -298,7 +302,7 @@ effect function taken(id: string, needGb: number) {
   const memo = try here()
   const refused = (try listed()).boat.refused
   const effectiveNeed = fittedNeed(needGb, refused)
-  if (effectiveNeed !== needGb) try note(id, `boat.dev refuses ${sizeFor(needGb)} machines here; stepping down to ${sizeFor(effectiveNeed)}`)
+  if (effectiveNeed !== needGb) try note(id, `boat.dev refuses ${sizeFor(needGb)} on this plan. The fallback ${sizeFor(effectiveNeed)} has ${memoryOf(sizeFor(effectiveNeed))} GB for a ${needGb} GB job and may run out of memory.`, "Bad")
   let found = try boxNow(id)
   if (found.phase === "Busy") {
     if (memo.liveBusy.has(id)) throw new NoBox({ why: "its box already has a job" })
@@ -417,7 +421,8 @@ export effect function putInBox(id: string, dir: string) {
   const leaf = cleanDir.split("/").at(-1) || "work"
   const there = `/home/user/${leaf}`
   if (!safeRemotePath.test(there) || there.split("/").includes("..")) throw new NoBox({ why: `the remote path ${there} is not safe` })
-  try boat(["ssh", name, "--", `rm -rf '${there}' && mkdir -p '${there}'`])
+  const cleared = try boat(["ssh", name, "--", `rm -rf '${there}' && mkdir -p '${there}'`])
+  if (cleared.code !== 0) throw new NoBox({ why: `could not clean the remote checkout: ${whyNot(cleared)}` })
   const pushed = try boat(["push", name, cleanDir, "--to", there])
   if (pushed.code !== 0) throw new NoBox({ why: whyNot(pushed) })
   return { name, there }

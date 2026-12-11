@@ -4,7 +4,7 @@ import { Text } from "ink";
 import { useCallback, useState } from "react";
 import { type AccountEntry, type Acting, Accounts, Boat, BoatSpec, BoxSpec, CiMachine, CiSpec, Engine, GitHub, IssueMachine, IssueSpec, Maintainer, PrMachine, PrSpec, type ProjectEntry, ProjectMachine, ProjectSpec, type Provider, type PullEntry, type Repository, Words, dollars, failureOf, lasting, projectTold, providerNames, pullStageMeta, useAct, useBoat, useBox, useDirectory, useGitHub, useLocalGitHub, useProject, useRoster, useSloperator } from "@repo/app";
 import { type Tab, nextTab, previousTab } from "../../gen/tui.ts";
-import { type Asker, useAsker } from "./asking.ts";
+import { type Asker, type Question, useAsker } from "./asking.ts";
 import { logText } from "./clipboard.ts";
 import { failureRow, failureText } from "./failure.tsx";
 import { Dot, Rows, Said } from "./kit.tsx";
@@ -41,13 +41,20 @@ function ProjectList({ height, active, place }: { height: number; active: boolea
     const emptyTitle = !github?.active
       ? "Sign in to a GitHub account that maintains a repository"
       : projects.length > 0 ? "All maintainable repositories are already followed" : "No repositories this GitHub account may merge";
-    asker.ask({ kind: "Choosing", title: "Follow a repository", options: undefined, empty: emptyTitle, filter: true, pick: () => undefined });
+    const question: Question = { kind: "Choosing", title: "Follow a repository", options: undefined, empty: emptyTitle, filter: true, pick: () => undefined };
+    asker.ask(question);
     void engine.runPromiseExit(Maintainer.candidates()).then((exit) => {
       const repos = Exit.isSuccess(exit) ? exit.value : [];
       const failed = Exit.isFailure(exit) ? failureOf(exit.cause) : undefined;
-      asker.update((question) => (question.kind === "Choosing" && question.title === "Follow a repository"
-        ? { ...question, failed: failed === undefined || failed.tag === "" ? undefined : failureText(failed.tag, failed.why), options: repos.map((repo) => ({ id: repo.id, label: repo.id, detail: `${repo.base}${repo.isPrivate ? " · private" : ""}` })), pick: (id) => { const repo = repos.find((each) => each.id === id); if (repo) follow(repo); } }
-        : question));
+      asker.update(question, {
+        ...question,
+        failed: failed === undefined || failed.tag === "" ? undefined : failureText(failed.tag, failed.why),
+        options: repos.map((repo) => ({ id: repo.id, label: repo.id, detail: `${repo.base}${repo.isPrivate ? " · private" : ""}` })),
+        pick: (id) => {
+          const repo = repos.find((each) => each.id === id);
+          if (repo) follow(repo);
+        },
+      });
     });
   };
   const rows: Row[] = [];

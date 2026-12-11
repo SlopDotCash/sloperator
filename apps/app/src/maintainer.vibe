@@ -55,7 +55,6 @@ interface AgentChoice {
 interface PassInfo {
   sha?: string
   ci?: Pr["ci"]
-  changesRequested?: boolean
 }
 
 interface Flight {
@@ -65,6 +64,7 @@ interface Flight {
   readonly active: Map<string, Map<string, string>>
   readonly prBackoff: Map<string, BackoffEntry>
   readonly issueBackoff: Map<string, BackoffEntry>
+  readonly retryingIssues: Set<string>
   readonly transientSkips: Map<string, { readonly sha: string; readonly count: number }>
   readonly modelHold: Map<string, ModelHoldEntry>
   readonly modelMissing: Map<string, string>
@@ -73,7 +73,7 @@ interface Flight {
   readonly approvedRuns: Set<string>
   readonly failoverLogged: Map<string, string>
   readonly commitSeen: Map<string, { readonly sha: string; readonly at: number }>
-  readonly branchPolling: Set<string>
+  readonly branchPolling: Map<string, ReturnType<typeof readBranch>>
   readonly branchPollError: Map<string, string>
 }
 
@@ -135,6 +135,7 @@ const closeReasonLabels: Record<CloseReason, string> = {
 }
 const short = (sha: string) => sha.slice(0, 7)
 const madeBySloperator = (branch: string) => /^sloperator\/fix-(?:ci|issue)-/.test(branch)
+const ownedFix = (entry: ProjectEntry, pull: Repo.Pull) => ownPullRequest(Repo.sameName(pull.author, entry.handle), madeBySloperator(pull.branch), pull.fork)
 const onlyItsAuthorCanRewrite = /\b(?:squash|rebase|rewrite (?:the )?(?:commit )?history|force-push|interactive rebase|CLA)\b/i
 const asksForATitle = 'End your reply with one line of JSON and nothing after it: {"title":"..."}, the title of the pull request for this fix, written the way AGENTS.md and CONTRIBUTING.md ask pull request titles to be written.'
 const publishable = (text: string) => clean(text).slice(0, 2000)
@@ -151,7 +152,7 @@ const pulled = (pull: Repo.Pull, sha: string, said: string, guardedFiles: readon
 const issueEntryOf = (item: Repo.Issue, said: string): IssueEntry =>
   ({ number: item.number, title: item.title, author: item.author, url: item.url, said, updated: item.updatedAt })
 
-function flightOf(world: WorldShape) {
+function flightOf(world: WorldShape): Flight {
   const found = flights.get(world)
   if (found) return found
   const made: Flight = {
@@ -161,6 +162,7 @@ function flightOf(world: WorldShape) {
     active: new Map(),
     prBackoff: new Map(),
     issueBackoff: new Map(),
+    retryingIssues: new Set(),
     transientSkips: new Map(),
     modelHold: new Map(),
     modelMissing: new Map(),
@@ -169,7 +171,7 @@ function flightOf(world: WorldShape) {
     approvedRuns: new Set(),
     failoverLogged: new Map(),
     commitSeen: new Map(),
-    branchPolling: new Set(),
+    branchPolling: new Map(),
     branchPollError: new Map(),
   }
   flights.set(world, made)
@@ -189,6 +191,8 @@ function clearProjectFlight(flight: Flight, id: string) {
   const issuePrefix = `${id}!`
   const branchPrefix = `${id}:`
   for (const key of [...flight.prBackoff.keys()]) if (key.startsWith(prefix)) flight.prBackoff.delete(key)
+  for (const key of [...flight.retryingIssues]) if (key.startsWith(issuePrefix)) flight.retryingIssues.delete(key)
+  for (const key of [...flight.commitSeen.keys()]) if (key.startsWith(prefix)) flight.commitSeen.delete(key)
   for (const key of [...flight.issueBackoff.keys()]) if (key.startsWith(issuePrefix)) flight.issueBackoff.delete(key)
   for (const key of [...flight.transientSkips.keys()]) if (key.startsWith(prefix) || key.startsWith(issuePrefix)) flight.transientSkips.delete(key)
   for (const key of [...flight.expectedChecks.keys()]) if (key.startsWith(prefix)) flight.expectedChecks.delete(key)
@@ -199,6 +203,8 @@ function clearProjectFlight(flight: Flight, id: string) {
 
 function clearPullFlight(flight: Flight, id: string, number: number) {
   const key = prKeyOf(id, number)
+  flight.commitSeen.delete(key)
+  for (const pending of flight.approvedRuns) if (pending.startsWith(`${key}:`)) flight.approvedRuns.delete(pending)
   flight.prBackoff.delete(key)
   flight.transientSkips.delete(key)
   flight.expectedChecks.delete(key)
@@ -525,6 +531,19 @@ export effect function setFixCi(id: string, on: boolean) {
 }
 
 export effect function pollBranch(id: string, branch: string) {
+  const pending = flightOf(try World).branchPolling
+  const key = branchKeyOf(id, branch)
+  const read = try Effect.cached(ensuring(readBranch(id, branch), sync(() => { pending.delete(key) })))
+  const shared = try sync(() => {
+    const active = pending.get(key)
+    if (active) return active
+    pending.set(key, read)
+    return read
+  })
+  return try shared
+}
+
+effect function readBranch(id: string, branch: string) {
   const world = try World
   const entry = try entryOf(id)
   const run = try Repo.branchRun(entry.handle, id, branch)
@@ -590,21 +609,14 @@ effect function pollBranchLogged(id: string, branch: string) {
   const world = try World
   const flight = flightOf(world)
   const key = branchKeyOf(id, branch)
-  if (flight.branchPolling.has(key)) return
-  try sync(() => { flight.branchPolling.add(key) })
-  try ensuring(
-    effect {
-      pollBranch(id, branch) catch effect (error) => {
-        if (error instanceof HostFailed && reasonOf(error) === "Offline") return
-        const detail = whyOf(error)
-        if (flight.branchPollError.get(key) !== detail) {
-          try sync(() => { flight.branchPollError.set(key, detail) })
-          try note(id, `${branch}: CI poll failed. ${detail}`, "Bad")
-        }
-      }
-    },
-    sync(() => { flight.branchPolling.delete(key) }),
-  )
+  pollBranch(id, branch) catch effect (error) => {
+    if (error instanceof HostFailed && reasonOf(error) === "Offline") return
+    const detail = whyOf(error)
+    if (flight.branchPollError.get(key) !== detail) {
+      try sync(() => { flight.branchPollError.set(key, detail) })
+      try note(id, `${branch}: CI poll failed. ${detail}`, "Bad")
+    }
+  }
 }
 
 export effect function pollAllBranches() {
@@ -728,9 +740,11 @@ export effect function closePr(id: string, number: number) {
 export effect function retryIssue(id: string, number: number) {
   const world = try World
   const state = try issueNow(id, number)
-  if (canRetryIssue(state)) try issueSend(id, number, { type: "retry" })
+  if (!canRetryIssue(state)) return
+  try issueSend(id, number, { type: "retry" })
   try sync(() => {
     const flight = flightOf(world)
+    flight.retryingIssues.add(issueKeyOf(id, number))
     flight.issueBackoff.delete(issueKeyOf(id, number))
     flight.transientSkips.delete(issueKeyOf(id, number))
   })
@@ -1127,7 +1141,7 @@ effect function reviewed(id: string, entry: ProjectEntry, now: Project, pull: Re
     const posts = postsAReview(postedVerdicts, verdict)
     const posted = posts ? try postReview(id, entry.handle, pull.number, pull.sha, body) : false
     const after = try pr(id, pull.number, { type: "judge", verdict, mayRun: boxless === "" && pushable, guardedPolicy: now.guardedPolicy, handlingMode: now.handlingMode })
-    const own = ownPullRequest(Repo.sameName(pull.author, entry.handle), madeBySloperator(pull.branch), pull.fork)
+    const own = ownedFix(entry, pull)
     if (verdict === "AskAuthor" && after.stage === "WaitingForAuthor" && own) return try answeredAsAuthor(id, entry, pull, said)
     if (after.stage === "WaitingForAuthor") try note(id, `#${pull.number}: ${posted ? "review posted" : posts ? "the review could not be posted" : `the same review is already on ${short(pull.sha)}`}; waiting for author to push updates${!pushable && now.handlingMode === "FixAndMerge" ? ` (maintainer edits disabled on ${pull.branch})` : ""}`)
     else if (!posts) try note(id, `#${pull.number}: the same review is already on ${short(pull.sha)}, so none was posted again`)
@@ -1365,6 +1379,7 @@ effect function fixed(id: string, entry: ProjectEntry, now: Project, pull: Repo.
         try setPullBackoff(id, pull.number, pull.sha)
         return ""
       }
+      const pushedGuarded = try Repo.localGuardedFiles(entry.handle, wt.dir, pull.base, turn.sha)
       const rawRefusal = Repo.push(entry.handle, wt.dir, pull.headRepo, pull.branch) |> Effect.as(%, "") catch effect (error) => {
         if (error._tag !== "GitFailed") throw error
         return publishable(error.why) || "git refused"
@@ -1379,7 +1394,6 @@ effect function fixed(id: string, entry: ProjectEntry, now: Project, pull: Repo.
         try setPullBackoff(id, pull.number, pull.sha)
         return ""
       }
-      const pushedGuarded = try Repo.localGuardedFiles(entry.handle, wt.dir, pull.base, turn.sha)
       const touches = pushedGuarded.length > 0
       const heldForGuarded = touches && !mayTouchGuarded(true, state.outside, now.guardedPolicy)
       try sync(() => clearPullFlight(flight, id, pull.number))
@@ -1409,8 +1423,8 @@ effect function ciOf(id: string, entry: ProjectEntry, number: number, sha: strin
   return readCi(try Repo.checksAt(entry.handle, id, sha), now - seen)
 }
 
-effect function told(id: string, entry: ProjectEntry, number: number, sha: string, prefetchedCi?: Pr["ci"]) {
-  const ci = prefetchedCi ?? (try ciOf(id, entry, number, sha))
+effect function told(id: string, entry: ProjectEntry, number: number, sha: string) {
+  const ci = try ciOf(id, entry, number, sha)
   if (!canReportCi(try pullNow(id, number), ci)) return ci
   try pr(id, number, { type: "reportCi", ci })
   const words: Record<Pr["ci"], string> = { NoChecks: "has no checks", Pending: "is running", Passing: "passed", Failing: "failed" }
@@ -1445,20 +1459,20 @@ effect function startConflictRepair(id: string, entry: ProjectEntry, now: Projec
   return false
 }
 
-effect function landed(id: string, entry: ProjectEntry, now: Project, pull: Repo.Pull, sha: string, provider: Provider = now.provider, mergedBases?: Set<string>) {
-  const world = try World
-  const flight = flightOf(world)
+effect function recordMerge(id: string, number: number, sha: string) {
+  const flight = flightOf(try World)
+  try pr(id, number, { type: "merged" })
+  try sync(() => clearPullFlight(flight, id, number))
+  const existing = (try entryOf(id)).pulls.find((held) => held.number === number)
+  if (existing && existing.refusal !== "") try keep(id, { ...existing, refusal: "" })
+  try note(id, `#${number}: merged at ${short(sha)}`, "Good")
+}
+
+effect function landed(id: string, entry: ProjectEntry, now: Project, pull: Repo.Pull, sha: string, provider: Provider, answer: Repo.Merge, pushable: boolean) {
+  const flight = flightOf(try World)
   const prKey = prKeyOf(id, pull.number)
-  const live = try Repo.pullState(entry.handle, id, pull.number)
-  if (!live.merged) mergedBases?.add(pull.base)
-  const answer = live.merged ? { merged: true, why: "", conflict: false, pendingChecks: false, raced: false } : try Repo.mergePinned(entry.handle, id, pull.number, sha, pull.base)
   if (answer.merged) {
-    mergedBases?.add(pull.base)
-    try pr(id, pull.number, { type: "merged" })
-    try sync(() => clearPullFlight(flight, id, pull.number))
-    const existing = (try entryOf(id)).pulls.find((held) => held.number === pull.number)
-    if (existing && existing.refusal !== "") try keep(id, { ...existing, refusal: "" })
-    try note(id, `#${pull.number}: merged at ${short(sha)}`, "Good")
+    try recordMerge(id, pull.number, sha)
     return false
   }
   if (answer.pendingChecks && now.waitForCi) {
@@ -1479,7 +1493,7 @@ effect function landed(id: string, entry: ProjectEntry, now: Project, pull: Repo
   }
   const baseWhy = answer.raced ? `${publishable(pull.base)} kept moving: GitHub refused the merge ${maxMergeRaces} times in a row because the base branch was modified` : publishable(answer.why)
   if (answer.conflict) {
-    return try startConflictRepair(id, entry, now, pull, baseWhy, live.pushable, provider)
+    return try startConflictRepair(id, entry, now, pull, baseWhy, pushable, provider)
   }
   const hint = try GitHub.writeAccessHint(entry.handle, id, answer.why)
   const detail = baseWhy !== "" ? `${baseWhy}${hint}` : ""
@@ -1490,61 +1504,68 @@ effect function landed(id: string, entry: ProjectEntry, now: Project, pull: Repo
   return false
 }
 
-effect function requested(id: string, entry: ProjectEntry, number: number, prefetched?: boolean) {
-  const wants = prefetched ?? (try Repo.changesRequested(entry.handle, id, number))
+effect function requested(id: string, entry: ProjectEntry, number: number) {
+  const wants = try Repo.changesRequested(entry.handle, id, number)
   if (!canReportChangesRequested(try pullNow(id, number), wants)) return wants
   try pr(id, number, { type: "reportChangesRequested", requested: wants })
   if (wants) try note(id, `#${number}: a human reviewer requested changes; holding merge`, "Bad")
   return wants
 }
 
-effect function merged(id: string, entry: ProjectEntry, now: Project, pull: Repo.Pull, provider: Provider, passInfo?: PassInfo, mergedBases?: Set<string>) {
-  const world = try World
-  const flight = flightOf(world)
+effect function merged(id: string, entry: ProjectEntry, pull: Repo.Pull, provider: Provider) {
+  const flight = flightOf(try World)
   const prKey = prKeyOf(id, pull.number)
   const sha = try reviewedSha(id, pull.number)
-  const cachedCi = passInfo?.ci
-  const cachedReq = passInfo?.changesRequested
-  if (passInfo) {
-    passInfo.ci = undefined
-    passInfo.changesRequested = undefined
-  }
-  try told(id, entry, pull.number, sha, cachedCi)
-  try requested(id, entry, pull.number, cachedReq)
-  const state = try pullNow(id, pull.number)
-  if (state.stage === "Approved" && !state.guarded && state.ci === "Pending") {
-    const approveKey = `${prKey}:${sha}`
-    if (!flight.approvedRuns.has(approveKey)) {
-      try sync(() => { flight.approvedRuns.add(approveKey) })
-      const approvedCount = Repo.approveActionRequiredRuns(entry.handle, id, sha) catch () => 0
-      if (approvedCount > 0) try note(id, `#${pull.number}: approved ${approvedCount} pending workflow ${approvedCount === 1 ? "run" : "runs"} for ${short(sha)}`, "Good")
+  if (sha === "" || sha !== pull.sha) return false
+  let pushable = false
+  const confirm = effect {
+    const [live] = try Effect.all([
+      Repo.pullState(entry.handle, id, pull.number),
+      told(id, entry, pull.number, sha),
+      requested(id, entry, pull.number),
+    ], { concurrency: 3 })
+    const now = try projectNow(id)
+    if (!now.followed || now.phase === "Stopped" || now.phase === "Held" || !live.open || live.draft || live.sha !== sha || (live.base !== "" && live.base !== pull.base)) return false
+    const state = try pullNow(id, pull.number)
+    if (state.stage === "Approved" && !state.guarded && state.ci === "Pending") {
+      const approveKey = `${prKey}:${sha}`
+      if (!flight.approvedRuns.has(approveKey)) {
+        try sync(() => { flight.approvedRuns.add(approveKey) })
+        const approvedCount = Repo.approveActionRequiredRuns(entry.handle, id, sha) catch () => 0
+        if (approvedCount > 0) try note(id, `#${pull.number}: approved ${approvedCount} pending workflow ${approvedCount === 1 ? "run" : "runs"} for ${short(sha)}`, "Good")
+      }
     }
-  }
-  if (state.stage === "Approved" && state.ci === "Failing") return true
-  if (!canMerge(state, now.waitForCi, now.guardedPolicy)) return false
-  const live = try Repo.pullState(entry.handle, id, pull.number)
-  if (!live.open || live.sha !== sha) return false
-  if (live.mergeableUnknown) {
-    const prev = flight.mergeableDefer.get(prKey)
-    const count = prev && prev.sha === sha ? prev.count + 1 : 1
-    if (count <= maxMergeableDefers) {
-      try sync(() => { flight.mergeableDefer.set(prKey, { sha, count }) })
-      try note(id, `#${pull.number}: waiting for GitHub to finish computing mergeability`)
+    if (!canMerge(state, now.waitForCi, now.guardedPolicy)) return false
+    if (live.mergeableUnknown) {
+      const prev = flight.mergeableDefer.get(prKey)
+      const count = prev && prev.sha === sha ? prev.count + 1 : 1
+      if (count <= maxMergeableDefers) {
+        try sync(() => { flight.mergeableDefer.set(prKey, { sha, count }) })
+        try note(id, `#${pull.number}: waiting for GitHub to finish computing mergeability`)
+        return false
+      }
+    }
+    try sync(() => { flight.mergeableDefer.delete(prKey) })
+    if (live.conflict) {
+      try startConflictRepair(id, entry, now, pull, "", live.pushable, provider, live.mergeableState === "behind")
       return false
     }
-  }
-  try sync(() => { flight.mergeableDefer.delete(prKey) })
-  if (live.conflict) return try startConflictRepair(id, entry, now, pull, "", live.pushable, provider, live.mergeableState === "behind")
-  const taskKey = `pr:${pull.number}`
-  try setTask(id, taskKey, `Merging #${pull.number}`)
-  return try ensuring(effect {
+    pushable = live.pushable
+    try setTask(id, `pr:${pull.number}`, `Merging #${pull.number}`)
     try note(id, `#${pull.number}: asking GitHub to merge ${short(sha)}${state.ci === "Pending" ? " without waiting for CI" : ""}`)
     try pr(id, pull.number, { type: "merge", waitForCi: now.waitForCi, guardedPolicy: now.guardedPolicy })
-    return try landed(id, entry, now, pull, sha, provider, mergedBases)
-  }, ignore(clearTask(id, taskKey)))
+    return true
+  }
+  return try ensuring(effect {
+    const answer = try Repo.mergePinned(entry.handle, id, pull.number, sha, pull.base, confirm)
+    if (answer) return try landed(id, entry, try projectNow(id), pull, sha, provider, answer, pushable)
+    const after = try pullNow(id, pull.number)
+    return after.stage === "Fixing" || (after.stage === "Approved" && after.ci === "Failing")
+  }, ignore(clearTask(id, `pr:${pull.number}`)))
 }
 
-effect function resumed(id: string, entry: ProjectEntry, now: Project, pull: Repo.Pull, provider: Provider, mergedBases?: Set<string>) {
+effect function resumed(id: string, entry: ProjectEntry, pull: Repo.Pull, provider: Provider) {
+  const flight = flightOf(try World)
   const sha = try reviewedSha(id, pull.number)
   const live = try Repo.pullState(entry.handle, id, pull.number)
   if (!live.open && !live.merged) {
@@ -1552,8 +1573,19 @@ effect function resumed(id: string, entry: ProjectEntry, now: Project, pull: Rep
     try note(id, `#${pull.number}: closed on GitHub by someone else`)
     return false
   }
-  if (live.merged || live.sha === sha) {
-    return try landed(id, entry, now, pull, sha, provider, mergedBases)
+  if (live.merged) {
+    if (live.sha !== sha || sha === "") {
+      try pr(id, pull.number, { type: "mergeExternally" })
+      try sync(() => clearPullFlight(flight, id, pull.number))
+      try note(id, `#${pull.number}: a different head was merged on GitHub`)
+      return false
+    }
+    try recordMerge(id, pull.number, sha)
+    return false
+  }
+  if (live.sha === sha && sha !== "") {
+    try pr(id, pull.number, { type: "deferMerge" })
+    return try merged(id, entry, pull, provider)
   }
   const files = try Repo.guardedFiles(entry.handle, entry.id, pull.number)
   try note(id, `#${pull.number}: new commits (${short(live.sha)}) arrived while it was merging. Nothing was merged; it is reviewed again`, "Bad")
@@ -1563,7 +1595,7 @@ effect function resumed(id: string, entry: ProjectEntry, now: Project, pull: Rep
   return true
 }
 
-effect function driven(id: string, entry: ProjectEntry, pull: Repo.Pull, allPulls: readonly Repo.Pull[], choice: AgentChoice, passInfo?: PassInfo, mergedBases?: Set<string>) {
+effect function driven(id: string, entry: ProjectEntry, pull: Repo.Pull, allPulls: readonly Repo.Pull[], choice: AgentChoice, passInfo?: PassInfo) {
   const world = try World
   const flight = flightOf(world)
   const prKey = prKeyOf(id, pull.number)
@@ -1593,7 +1625,7 @@ effect function driven(id: string, entry: ProjectEntry, pull: Repo.Pull, allPull
         going = (try pullNow(id, pull.number)).stage !== "Fixing"
       }
     } else if (state.stage === "Merging") {
-      going = try resumed(id, entry, now, head, choice.provider, mergedBases)
+      going = try resumed(id, entry, head, choice.provider)
       if (going) sha = (try entryOf(id)).pulls.find((held) => held.number === pull.number)?.sha ?? sha
     } else if (state.ci === "Failing") {
       try note(id, `#${pull.number}: approved, and its CI fails`)
@@ -1614,7 +1646,7 @@ effect function driven(id: string, entry: ProjectEntry, pull: Repo.Pull, allPull
         try note(id, `#${pull.number}: review posted; waiting for author to push updates${!pushable && now.handlingMode === "FixAndMerge" ? ` (maintainer edits disabled on ${pull.branch})` : ""}`)
       }
       try handed(id, pull.number, after, boxless)
-    } else going = try merged(id, entry, now, head, choice.provider, passInfo, mergedBases)
+    } else going = try merged(id, entry, head, choice.provider)
   }
 }
 
@@ -1637,7 +1669,13 @@ effect function found(id: string, entry: ProjectEntry, pull: Repo.Pull, passMap:
     try keep(id, pulled(pull, pull.sha, "", files))
     try note(id, `#${pull.number}: reopened on GitHub${isGuarded ? ` (changes guarded files: ${formatGuarded(files)})` : ""}. It is reviewed from the start`)
   } else if (!known) {
-    const files = state.guarded ? (try Repo.guardedFiles(entry.handle, entry.id, pull.number)) : []
+    const files = try Repo.guardedFiles(entry.handle, entry.id, pull.number)
+    if (isOpen(state)) {
+      if (state.stage === "Merging") try pr(id, pull.number, { type: "deferMerge" })
+      try pr(id, pull.number, { type: "pushed", guarded: files.length > 0 })
+      try sync(() => clearPullFlight(flight, id, pull.number))
+      try note(id, `#${pull.number}: the recorded head was missing. Reviewing ${short(pull.sha)} again`)
+    }
     try keep(id, pulled(pull, pull.sha, "", files))
   } else if (known.sha !== pull.sha && isOpen(state) && state.stage !== "Merging") {
     const files = try Repo.guardedFiles(entry.handle, entry.id, pull.number)
@@ -1656,21 +1694,12 @@ effect function found(id: string, entry: ProjectEntry, pull: Repo.Pull, passMap:
   }
   const after = try pullNow(id, pull.number)
   const info: PassInfo = { sha: pull.sha }
-  const needsCi = after.stage === "Approved" || (isOpen(after) && after.stage !== "NeedsPerson" && after.stage !== "WaitingForAuthor" && after.ci === "Pending")
-  const needsReq = after.stage === "Approved"
-  if (needsCi && needsReq) {
-    const [ci, req] = try Effect.all([
-      told(id, entry, pull.number, pull.sha),
-      requested(id, entry, pull.number),
-    ], { concurrency: 2 })
-    info.ci = ci
-    info.changesRequested = req
-  } else if (needsCi) {
+  if (after.stage === "Approved" && (after.ci === "Pending" || after.changesRequested || after.ci === "Failing")) {
+    try Effect.all([told(id, entry, pull.number, pull.sha), requested(id, entry, pull.number)], { concurrency: 2 })
+  } else if ((after.stage === "Found" || after.stage === "Reviewing" || after.stage === "Fixing") && after.ci === "Pending") {
     info.ci = try told(id, entry, pull.number, pull.sha)
-  } else if (needsReq) {
-    info.changesRequested = try requested(id, entry, pull.number)
   }
-  if (info.ci !== undefined || info.changesRequested !== undefined) passMap.set(pull.number, info)
+  passMap.set(pull.number, info)
 }
 
 effect function gone(id: string, entry: ProjectEntry, known: PullEntry) {
@@ -1680,10 +1709,8 @@ effect function gone(id: string, entry: ProjectEntry, known: PullEntry) {
   const live = try Repo.pullState(entry.handle, id, known.number)
   if (live.open) return
   try sync(() => clearPullFlight(flightOf(world), id, known.number))
-  if (state.stage === "Merging" && live.merged) {
-    try pr(id, known.number, { type: "merged" })
-    if (known.refusal !== "") try keep(id, { ...known, refusal: "" })
-    return try note(id, `#${known.number}: merged at ${short(known.sha)}`, "Good")
+  if (state.stage === "Merging" && live.merged && known.sha !== "" && known.sha === live.sha) {
+    return try recordMerge(id, known.number, known.sha)
   }
   if (live.merged && canMergeExternally(state)) {
     try pr(id, known.number, { type: "mergeExternally" })
@@ -1760,7 +1787,7 @@ effect function mended(id: string, entry: ProjectEntry, now: Project, branch: st
         try Repo.push(entry.handle, wt.dir, id, head, true)
         return Repo.openPull(entry.handle, id, { title: titled(turn.text, `Fix CI on ${branch}`), body: fixBody, head, base: branch }) catch effect (openError) => {
           if (openError instanceof GitHubRefused && openError.status === 422) {
-            const existing = (Repo.openPulls(entry.handle, id) catch (): readonly Repo.Pull[] => []).find((candidate) => candidate.base === branch && candidate.branch === head)
+            const existing = (Repo.openPulls(entry.handle, id) catch (): readonly Repo.Pull[] => []).find((candidate) => ownedFix(entry, candidate) && candidate.base === branch && candidate.branch === head)
             if (existing) return { number: existing.number, url: existing.url, sha: existing.sha } satisfies Repo.Opening
           }
           throw openError
@@ -1800,21 +1827,20 @@ effect function mended(id: string, entry: ProjectEntry, now: Project, branch: st
 effect function still(id: string, entry: ProjectEntry, branch: string, expectedSha: string) {
   const now = try projectNow(id)
   if (!now.followed || now.phase === "Stopped" || !watches(now, branch) || (try watchNow(id, branch)).health !== "Fixing") return false
-  if (expectedSha === "") return true
+  if (expectedSha === "") return false
   const liveSha = Repo.branchHead(entry.handle, id, branch) catch () => ""
-  return liveSha === "" || liveSha === expectedSha
+  return liveSha === expectedSha
 }
 
-effect function kept(id: string, entry: ProjectEntry, branch: string, allOpen: readonly Repo.Pull[], choice: AgentChoice) {
+effect function kept(id: string, entry: ProjectEntry, branch: string, run: Repo.BranchRun, allOpen: readonly Repo.Pull[], choice: AgentChoice) {
   try aligned(id, branch)
   const now = try projectNow(id)
   if (!watches(now, branch) || now.phase === "Stopped" || now.phase === "Held") return
-  const run = (try pollBranch(id, branch)).run
-  if (run.notFound) return
+  if (run.notFound || run.sha === "" || entry.branchShas[branch] !== run.sha || entry.branchStatus[branch]?.ci !== run.ci) return
   const before = try watchNow(id, branch)
   const expectedHead = `sloperator/fix-ci-${branch}-${run.run > 0 ? run.run : short(run.sha)}`
-  const exactFixPull = allOpen.find((pull) => pull.base === branch && pull.branch === expectedHead)
-  const fixPull = exactFixPull ?? allOpen.find((pull) => pull.base === branch && pull.branch.startsWith(`sloperator/fix-ci-${branch}-`))
+  const exactFixPull = allOpen.find((pull) => ownedFix(entry, pull) && pull.base === branch && pull.branch === expectedHead)
+  const fixPull = exactFixPull ?? allOpen.find((pull) => ownedFix(entry, pull) && pull.base === branch && pull.branch.startsWith(`sloperator/fix-ci-${branch}-`))
   if (before.health === "Fixing" && fixPull) {
     try watch(id, branch, { type: "propose" })
     try amend(id, (held) => ({
@@ -1894,8 +1920,11 @@ effect function foundIssue(id: string, entry: ProjectEntry, item: Repo.Issue, al
   const after = try issueNow(id, item.number)
   if (after.stage !== "Found") return
   const expectedBranch = issueBranchName(item.number)
-  const ownFixPull = allOpen.find((pull) => pull.branch === expectedBranch || pull.branch.startsWith(`${expectedBranch}-`))
+  const flight = flightOf(try World)
+  const key = issueKeyOf(id, item.number)
+  const ownFixPull = allOpen.find((pull) => ownedFix(entry, pull) && pull.base === entry.base && (pull.branch === expectedBranch || pull.branch.startsWith(`${expectedBranch}-`)))
   if (ownFixPull && canAdoptPull(after, ownFixPull.number)) {
+    flight.retryingIssues.delete(key)
     try issueSend(id, item.number, { type: "adoptPull", pullNumber: ownFixPull.number })
     try keepIssue(id, issueEntryOf(item, `Fix pull request #${ownFixPull.number} is already open`))
     try note(id, `Issue #${item.number}: adopted existing fix pull request #${ownFixPull.number}`, "Good")
@@ -1904,23 +1933,20 @@ effect function foundIssue(id: string, entry: ProjectEntry, item: Repo.Issue, al
   const refPattern = issueClosingPattern(item.number)
   const existingPr = allOpen.find((pull) => refPattern.test(`${pull.title}\n${pull.body}`))
   if (existingPr && canSkipExisting(after)) {
+    flight.retryingIssues.delete(key)
     try issueSend(id, item.number, { type: "skipExisting" })
     try keepIssue(id, issueEntryOf(item, `Already addressed by open pull request #${existingPr.number}`))
     try note(id, `Issue #${item.number}: skipped (open PR #${existingPr.number} already addresses it)`)
     return
   }
-  if (item.comments > 0) {
-    const comments = Repo.issueComments(entry.handle, id, item.number) catch (): readonly Repo.IssueComment[] => []
+  if (item.comments > 0 && !flight.retryingIssues.has(key)) {
+    const comments = try Repo.issueComments(entry.handle, id, item.number)
     for (const comment of comments) {
+      if (!Repo.sameName(comment.author, entry.handle)) continue
       const openedMatch = issuePrOpenedMarker.exec(comment.body)
       if (openedMatch) {
         const prNum = Number(openedMatch[1])
-        if (Number.isFinite(prNum) && prNum > 0 && allOpen.some((pull) => pull.number === prNum) && canAdoptPull(after, prNum)) {
-          try issueSend(id, item.number, { type: "adoptPull", pullNumber: prNum })
-          try keepIssue(id, issueEntryOf(item, `Fix pull request #${prNum} was already opened`))
-          try note(id, `Issue #${item.number}: adopted existing pull request #${prNum}`, "Good")
-          return
-        }
+        if (allOpen.some((pull) => pull.number === prNum)) continue
         if (canSkipExisting(after)) {
           try issueSend(id, item.number, { type: "skipExisting" })
           try keepIssue(id, issueEntryOf(item, `Already handled by Sloperator (PR #${prNum})`))
@@ -1951,6 +1977,7 @@ effect function goneIssue(id: string, entry: ProjectEntry, known: IssueEntry) {
   }
   if (live.state === "open") return
   if (canCloseIssue(state)) {
+    flightOf(try World).retryingIssues.delete(issueKeyOf(id, known.number))
     try issueSend(id, known.number, { type: "close" })
     try note(id, `Issue #${known.number}: closed on GitHub`)
   }
@@ -2047,7 +2074,8 @@ effect function triagedIssue(id: string, entry: ProjectEntry, now: Project, item
     const currentState = try issueNow(id, item.number)
     if (!canTriage(currentState, verdict)) return false
     const after = try issueSend(id, item.number, { type: "triage", verdict })
-    const hasMarker = commentsList.some((comment) => issueHandledMarker.test(comment.body))
+    if (after.stage !== "Fixing") flight.retryingIssues.delete(issueKey)
+    const hasMarker = commentsList.some((comment) => Repo.sameName(comment.author, entry.handle) && issueHandledMarker.test(comment.body))
     if (verdict === "AskHuman") {
       if (!hasMarker) {
         const listedReasons = reasons.length === 0 ? "" : `\n\n${reasons.map((reason) => `- ${reason}`).join("\n")}`
@@ -2080,6 +2108,24 @@ effect function triagedIssue(id: string, entry: ProjectEntry, now: Project, item
   }, ignore(clearTask(id, taskKey)))
 }
 
+effect function issueCurrent(id: string, entry: ProjectEntry, item: Repo.Issue) {
+  const live = Repo.issue(entry.handle, id, item.number) catch () => undefined
+  const now = try projectNow(id)
+  const state = try issueNow(id, item.number)
+  if (live?.state === "closed") {
+    if (canCloseIssue(state)) try issueSend(id, item.number, { type: "close" })
+    flightOf(try World).retryingIssues.delete(issueKeyOf(id, item.number))
+    try note(id, `Issue #${item.number}: closed on GitHub before the fix could be proposed`)
+    return false
+  }
+  if (!live || live.number !== item.number || live.updatedAt !== item.updatedAt || live.title !== item.title || live.body !== item.body || live.comments !== item.comments || !now.followed || now.phase === "Stopped" || now.phase === "Held" || !now.watchIssues || state.stage !== "Fixing") {
+    if (canDeferIssueFix(state)) try issueSend(id, item.number, { type: "deferFix" })
+    try note(id, `Issue #${item.number}: issue changed or could not be verified. Deferring the fix`)
+    return false
+  }
+  return true
+}
+
 effect function fixedIssue(id: string, entry: ProjectEntry, now: Project, item: Repo.Issue, state: IssueState, choice: AgentChoice) {
   const world = try World
   const flight = flightOf(world)
@@ -2089,12 +2135,7 @@ effect function fixedIssue(id: string, entry: ProjectEntry, now: Project, item: 
   const issueKey = issueKeyOf(id, item.number)
   try setTask(id, taskKey, `Fixing issue #${item.number} (${state.attempts + 1}/${maxIssueAttempts})`)
   return try ensuring(effect {
-    const live = Repo.issue(entry.handle, id, item.number) catch () => undefined
-    if (live && live.state === "closed") {
-      if (canCloseIssue(try issueNow(id, item.number))) try issueSend(id, item.number, { type: "close" })
-      try note(id, `Issue #${item.number}: closed on GitHub before fix started`)
-      return
-    }
+    if (!(try issueCurrent(id, entry, item))) return
     try note(id, `Issue #${item.number}: implementing fix on ${head}, try ${state.attempts + 1} of ${maxIssueAttempts}`)
     const { base, ref } = try Repo.fetchBranchRef(entry.handle, "maintainer", id, entry.base)
     const wt = try Repo.openWorktree(entry.handle, "maintainer", id, slot, ref, head)
@@ -2186,12 +2227,13 @@ effect function fixedIssue(id: string, entry: ProjectEntry, now: Project, item: 
         return
       }
       let authDeferred = false
+      if (!(try issueCurrent(id, entry, item))) return
       const prBody = `Fixes #${item.number}\n\nSloperator's automated bug fix for #${item.number}.`
       const opened = effect {
         try Repo.push(entry.handle, wt.dir, id, head, true)
         return Repo.openPull(entry.handle, id, { title: titled(turn.text, `Fix #${item.number}: ${item.title}`), body: prBody, head, base: entry.base }) catch effect (openError) => {
           if (openError instanceof GitHubRefused && openError.status === 422) {
-            const existing = (Repo.openPulls(entry.handle, id) catch (): readonly Repo.Pull[] => []).find((candidate) => candidate.base === entry.base && candidate.branch === head)
+            const existing = (Repo.openPulls(entry.handle, id) catch (): readonly Repo.Pull[] => []).find((candidate) => ownedFix(entry, candidate) && candidate.base === entry.base && candidate.branch === head)
             if (existing) return { number: existing.number, url: existing.url, sha: existing.sha } satisfies Repo.Opening
           }
           throw openError
@@ -2216,6 +2258,7 @@ effect function fixedIssue(id: string, entry: ProjectEntry, now: Project, item: 
         return
       }
       if (!opened) return
+      flight.retryingIssues.delete(issueKey)
       if (canProposeIssue(try issueNow(id, item.number), opened.number)) {
         try issueSend(id, item.number, { type: "propose", pullNumber: opened.number })
       }
@@ -2301,13 +2344,16 @@ effect function round(id: string, probeModelHold: boolean = false) {
   const concurrency = Math.max(minParallel, Math.min(maxParallel, latest.parallel))
   const passMap = new Map<number, PassInfo>()
   try Effect.forEach(pulls, (pull) => spared(id, `#${pull.number}`, found(id, entry, pull, passMap)), { concurrency })
-  const missing = entry.pulls.filter((known) => !allOpen.some((pull) => pull.number === known.number))
+  const openNumbers = new Set(allOpen.map((pull) => pull.number))
+  const missing = entry.pulls.filter((known) => !openNumbers.has(known.number))
   try Effect.forEach(missing, (known) => spared(id, `#${known.number}`, gone(id, entry, known)), { concurrency })
   const advancedBases = new Map<string, string>()
+  const branchRuns = new Map<string, Repo.BranchRun>()
   const extraBases = [...new Set(pulls.map((pull) => pull.base))].filter((base) => !latest.branches.includes(base))
   try Effect.all([
     Effect.forEach(latest.branches, (branch) => spared(id, branch, effect {
       const polled = try pollBranch(id, branch)
+      branchRuns.set(branch, polled.run)
       if (polled.advanced) advancedBases.set(branch, polled.run.sha)
     }), { concurrency }),
     Effect.forEach(extraBases, (base) => spared(id, base, effect {
@@ -2321,15 +2367,23 @@ effect function round(id: string, probeModelHold: boolean = false) {
   ], { concurrency: 2 })
   let openIssues: readonly Repo.Issue[] = []
   if (latest.watchIssues) {
-    openIssues = Repo.issues(entry.handle, id) catch effect (error) => {
+    const foundIssues = Repo.issues(entry.handle, id) catch effect (error) => {
       if (holds(error)) throw error
       try note(id, `Issues poll stopped: ${whyOf(error)}. It is tried again next pass`, "Bad")
-      return [] as readonly Repo.Issue[]
+      return undefined
     }
-    const latestEntryForIssues = try entryOf(id)
-    try Effect.forEach(openIssues, (item) => spared(id, `Issue #${item.number}`, foundIssue(id, latestEntryForIssues, item, allOpen)), { concurrency })
-    const missingIssues = (latestEntryForIssues.issues ?? []).filter((known) => !openIssues.some((item) => item.number === known.number))
-    try Effect.forEach(missingIssues, (known) => spared(id, `Issue #${known.number}`, goneIssue(id, latestEntryForIssues, known)), { concurrency })
+    if (foundIssues) {
+      const latestEntryForIssues = try entryOf(id)
+      const seen = new Set(foundIssues.map((item) => item.number))
+      const ready = new Set<number>()
+      try Effect.forEach(foundIssues, (item) => spared(id, `Issue #${item.number}`, effect {
+        try foundIssue(id, latestEntryForIssues, item, allOpen)
+        ready.add(item.number)
+      }), { concurrency })
+      openIssues = foundIssues.filter((item) => ready.has(item.number))
+      const missingIssues = (latestEntryForIssues.issues ?? []).filter((known) => !seen.has(known.number))
+      try Effect.forEach(missingIssues, (known) => spared(id, `Issue #${known.number}`, goneIssue(id, latestEntryForIssues, known)), { concurrency })
+    }
   }
   if ((try listed()).github.find((held) => held.handle === entry.handle)?.via === "Cli") {
     try ignore(GitHub.healStaleOAuth(entry.handle, id, new Set(pulls.map((pull) => pull.number))))
@@ -2369,20 +2423,19 @@ effect function round(id: string, probeModelHold: boolean = false) {
       }
     }
   }
-  const mergedBases = new Set<string>()
   const workItems: ReadonlyArray<
-    { readonly kind: "ci"; readonly branch: string }
+    { readonly kind: "ci"; readonly branch: string; readonly run: Repo.BranchRun }
     | { readonly kind: "pr"; readonly pull: Repo.Pull }
     | { readonly kind: "issue"; readonly issue: Repo.Issue }
   > = [
-    ...latest.branches.map((branch) => ({ kind: "ci" as const, branch })),
-    ...pulls.map((pull) => ({ kind: "pr" as const, pull })),
+    ...Array.from(branchRuns, ([branch, run]) => ({ kind: "ci" as const, branch, run })),
+    ...pulls.filter((pull) => passMap.has(pull.number)).map((pull) => ({ kind: "pr" as const, pull })),
     ...openIssues.map((item) => ({ kind: "issue" as const, issue: item })),
   ]
   try ensuring(
     Effect.forEach(workItems, (item) => effect {
-      if (item.kind === "ci") try spared(id, item.branch, effect { try kept(id, try entryOf(id), item.branch, allOpen, choice) })
-      else if (item.kind === "pr") try spared(id, `#${item.pull.number}`, effect { try driven(id, try entryOf(id), item.pull, pulls, choice, passMap.get(item.pull.number), mergedBases) })
+      if (item.kind === "ci") try spared(id, item.branch, effect { try kept(id, try entryOf(id), item.branch, item.run, allOpen, choice) })
+      else if (item.kind === "pr") try spared(id, `#${item.pull.number}`, effect { try driven(id, try entryOf(id), item.pull, pulls, choice, passMap.get(item.pull.number)) })
       else try spared(id, `Issue #${item.issue.number}`, effect { try drivenIssue(id, try entryOf(id), item.issue, allOpen, choice) })
     }, { concurrency }),
     effect {

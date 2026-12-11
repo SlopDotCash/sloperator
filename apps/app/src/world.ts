@@ -253,7 +253,7 @@ const unreadableKey = "directory.unreadable";
 const logPrefix = "log/";
 const corruptPrefix = "corrupt/";
 const maxCorruptBackupBytes = 65536;
-const directoryCompareKeys = (Object.keys(emptyDirectory) as (keyof Directory)[]).filter((name) => name !== "logs" && name !== "at");
+const directoryCompareKeys = (Object.keys(emptyDirectory) as (keyof Directory)[]).filter((name) => name !== "logs" && name !== "at" && name !== "signing" && name !== "pairing");
 const decodeDirectory = Schema.decodeUnknownOption(Directory);
 const decodeLog = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(LogLine)));
 
@@ -320,7 +320,7 @@ function shelfOver(storage: Storage): Shelf {
     }
     return true;
   };
-  const putDirectory = (): boolean => (unreadable ? false : put(directoryKey, JSON.stringify({ ...held, logs: {} })));
+  const putDirectory = (): boolean => (unreadable ? false : put(directoryKey, JSON.stringify({ ...held, logs: {}, signing: "", pairing: nothingPairedAnywhere })));
   const shrunk = (): void => {
     clearStoredLogs();
     held = { ...held, logs: Object.fromEntries(Object.entries(held.logs).map(([key, lines]) => [key, lines.slice(-linesWhenFull)])) };
@@ -484,7 +484,9 @@ export function worldOver(storage: Storage): World {
     if (provider === "Antigravity" && storage.getItem("roster/Antigravity") === null) {
       const legacy = storage.getItem("roster/Gemini");
       if (legacy !== null) {
-        trySet(storage, "roster/Antigravity", legacy);
+        if (cells.has("roster/Gemini") || !trySet(storage, "roster/Antigravity", legacy)) {
+          return cell("roster/Gemini", Roster, rosterSeed(provider));
+        }
         storage.removeItem("roster/Gemini");
       }
     }

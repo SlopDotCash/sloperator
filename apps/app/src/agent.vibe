@@ -186,6 +186,21 @@ function isImportantEvent(event: unknown): boolean {
     || type.includes("error")
 }
 
+const omittedOutput = /^(?:\[\.\.\. output truncated: \d+ bytes omitted \.\.\.\]|… \d+ bytes dropped …)$/
+
+function restoredLines(output: string, emitted: number, important: readonly { line: string; at: number }[]): string[] {
+  const lines = output.split(/\r?\n/)
+  const gap = lines.findIndex((line) => omittedOutput.test(line))
+  if (gap < 0) return lines
+  const end = lines.length - (lines.at(-1) === "" ? 1 : 0)
+  const tail = emitted - (end - gap - 1)
+  const missing = important.filter(({ at, line }) =>
+    (at >= gap || (at === gap - 1 && lines[at] !== line)) &&
+    (at < tail || (at === tail && lines[gap + 1] !== line)))
+  lines.splice(gap, 1, ...missing.map((item) => item.line))
+  return lines
+}
+
 function agyDeltaOf(event: unknown): string | undefined {
   if (worded(at(event, "event")) !== "step_update") return undefined
   const stepUpdate = at(event, "step_update")
@@ -467,7 +482,8 @@ effect function attempt(job: Job, tried: readonly string[]): Turn!(NoAccount | O
   const effectiveJob: Job = resolved.model === job.model ? job : { ...job, model: resolved.model }
   const startedAt = try seconds()
   const { args, input } = headless[entry.provider](effectiveJob, entry)
-  const liveImportant: string[] = []
+  const liveImportant: Array<{ line: string; at: number }> = []
+  let emitted = 0
   let agyDeltaBuf = ""
   const appendLog = (rawText: string) => {
     const text = clean(rawText).trim()
@@ -480,9 +496,10 @@ effect function attempt(job: Job, tried: readonly string[]): Turn!(NoAccount | O
     for (const part of pending.split("\n")) appendLog(part)
   }
   const ran = try Accounts.agentCli(entry, args, { input, cwd: job.cwd === "" ? undefined : job.cwd, timeout: runTimeoutSeconds }, (line) => {
+    const at = emitted++
     const event = parsed(line)
     if (isImportantEvent(event)) {
-      liveImportant.push(line)
+      liveImportant.push({ line, at })
       if (liveImportant.length > 64) liveImportant.shift()
     }
     const delta = agyDeltaOf(event)
@@ -507,11 +524,7 @@ effect function attempt(job: Job, tried: readonly string[]): Turn!(NoAccount | O
     if (text !== "") world.directory.edit((directory) => appended(directory, job.log, { at: Math.max(startedAt, directory.at), text, tone: "Plain" }))
   })
   try sync(flushAgyDelta)
-  const rawLines = ran.out.split("\n")
-  const tailSeen = new Set(rawLines.slice(-128))
-  const lines = liveImportant.some((important) => !tailSeen.has(important))
-    ? [...rawLines, ...liveImportant.filter((important) => !tailSeen.has(important))]
-    : rawLines
+  const lines = restoredLines(ran.out, emitted, liveImportant)
   const { outcome, reading, model } = scanned(lines, ran.code, ran.err)
   if (outcome._tag !== "SignedOut" && Object.keys(reading).length > 0) try inner(Accounts.took(entry.id, reading))
   if (outcome._tag === "NoModel") throw new ModelUnavailable({ model: effectiveJob.model || model, why: outcome.why })

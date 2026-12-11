@@ -608,7 +608,7 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
       }), url));
     }
     if (rest[2] === "reviews" && ask.method === "GET") {
-      return answered(paged(pull.reviews.map((review) => ({ user: { login: review.login, type: review.type ?? "User" }, state: review.state, body: review.body ?? "", commit_id: review.commit_id ?? "" })), url));
+      return answered(paged(pull.reviews.map((review, index) => ({ id: index + 1, user: { login: review.login, type: review.type ?? "User" }, state: review.state, body: review.body ?? "", commit_id: review.commit_id ?? "" })), url));
     }
     if (rest[2] === "merge" && ask.method === "PUT") return writes ? merge(state, repo, pull, now, sentJson(ask)) : answered({ message: "Must have admin rights to Repository." }, 403);
     if (rest[0] === "issues" && rest[2] === "comments" && ask.method === "GET") {
@@ -889,7 +889,10 @@ export function git(github: SimGitHub, state: SimRepos): Part {
         case "diff": {
           if (rest.includes("--name-only")) {
             const files = copy.changedFiles ?? ["src/columns.ts"];
-            return ran(files.length === 0 ? "" : `${files.join("\n")}\n`);
+            const pull = pullForSha(repo, rest.at(-1)?.split("...").at(-1) ?? "");
+            const paths = rest.includes("--no-renames") && pull ? [...new Set([...files, ...Object.values(pull.renamed)])] : files;
+            const separator = rest.includes("-z") ? "\0" : "\n";
+            return ran(paths.length === 0 ? "" : paths.join(separator) + separator);
           }
           const isStat = rest.includes("--stat");
           const range = rest.filter((word) => !word.startsWith("-")).at(-1) ?? "";

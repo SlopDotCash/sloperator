@@ -1,4 +1,4 @@
-export function memoryStorage(): Storage {
+export function memoryStorage(maxKeys = Infinity): Storage {
   const held = new Map<string, string>();
   return {
     get length() { return held.size; },
@@ -6,6 +6,9 @@ export function memoryStorage(): Storage {
     getItem: (key) => held.get(key) ?? null,
     key: (index) => [...held.keys()][index] ?? null,
     removeItem: (key) => { held.delete(key); },
-    setItem: (key, value) => { held.set(key, value); },
+    setItem: (key, value) => {
+      if (!held.has(key) && held.size >= maxKeys) throw new Error("Storage is full");
+      held.set(key, value);
+    },
   };
 }

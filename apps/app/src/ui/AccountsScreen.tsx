@@ -276,6 +276,7 @@ function Offer({ entry, provider, acting }: ProviderShared & { entry: AccountEnt
 
 function AccountRow({ entry, provider, acting, signingIn, onAgain, onRemove }: ProviderShared & { entry: AccountEntry }) {
   const { world } = useSloperator();
+  const renewing = useDirectory((directory) => directory.signing === entry.id);
   const { state } = useAccount(world.account(entry.id));
   const roster = useRoster(world.roster(provider));
   if (!state || !roster.state) return null;
@@ -307,7 +308,7 @@ function AccountRow({ entry, provider, acting, signingIn, onAgain, onRemove }: P
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {state.login === "Lapsed" && <Button size="sm" disabled={acting.busy || signingIn} onClick={() => onAgain(entry)}>Sign in again</Button>}
         {roster.can({ type: "choose", id: entry.id, spent: !room(state) }) && <Button variant="outline" size="sm" disabled={acting.busy} onClick={() => void acting.act(Accounts.choose(entry.id))}>Make active</Button>}
-        <Button variant="ghost" size="sm" className="w-8 px-0" disabled={acting.busy} aria-label={`Remove ${entry.label}`} onClick={() => onRemove(entry)}><X size={16} aria-hidden="true" /></Button>
+        <Button variant="ghost" size="sm" className="w-8 px-0" disabled={acting.busy || renewing} aria-label={`Remove ${entry.label}`} onClick={() => onRemove(entry)}><X size={16} aria-hidden="true" /></Button>
       </div>
     </Row>
   );

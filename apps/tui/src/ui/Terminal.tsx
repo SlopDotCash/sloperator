@@ -2,7 +2,7 @@
 import type { ManagedRuntime } from "effect";
 import { Box, Text, useInput, useWindowSize } from "ink";
 import { useState, useSyncExternalStore } from "react";
-import { type Tone, Words, useDirectory, useQueue, useSloperator } from "@repo/app";
+import { type LogLine, type Tone, Words, useDirectory, useQueue, useSloperator } from "@repo/app";
 import type { Machine } from "../../gen/tui.effect.vibe";
 import { useMachine } from "../../gen/tui.react.ts";
 import type { Area } from "../../gen/tui.ts";
@@ -70,11 +70,12 @@ export function Terminal({ cell, board, support, onQuit }: TerminalProps) {
   const { columns, rows: height } = useWindowSize();
   const [question, setQuestion] = useState<{ readonly asked: Question; readonly turn: number }>();
   const [turn, setTurn] = useState(0);
-  const [dismissedBad, setDismissedBad] = useState(0);
+  const [dismissedBad, setDismissedBad] = useState<LogLine>();
   const [dismissedUnreadable, setDismissedUnreadable] = useState(false);
   const [dismissedKeeper, setDismissedKeeper] = useState(false);
   const pinned = useSyncExternalStore(board.subscribe, board.get);
   const appLogs = useDirectory((directory) => directory.logs.app);
+  const latestBad = appLogs?.findLast((line) => line.tone === "Bad");
   const asking = state !== undefined && state.asking !== "NotAsking";
   const free = state !== undefined && !asking && !state.quitting;
 
@@ -88,7 +89,7 @@ export function Terminal({ cell, board, support, onQuit }: TerminalProps) {
       setQuestion({ asked, turn: turn + 1 });
       void send({ type: "ask", asking: asked.kind });
     },
-    update: (change) => { setQuestion((now) => (now ? { ...now, asked: change(now.asked) } : now)); },
+    update: (original, asked) => { setQuestion((now) => (now?.asked === original ? { ...now, asked } : now)); },
   };
   const answered = () => {
     setQuestion(undefined);
@@ -122,7 +123,7 @@ export function Terminal({ cell, board, support, onQuit }: TerminalProps) {
       return stop;
     }
     if (name === "D") {
-      setDismissedBad(appLogs?.length ?? 0);
+      setDismissedBad(latestBad);
       setDismissedUnreadable(true);
       setDismissedKeeper(true);
       board.dismiss();
@@ -131,14 +132,13 @@ export function Terminal({ cell, board, support, onQuit }: TerminalProps) {
   }, { isActive: free });
 
   if (!state) return <Text color="gray">Starting…</Text>;
-  const latestBad = appLogs ? [...appLogs].reverse().find((line) => line.tone === "Bad") : undefined;
   const banners: { readonly key: string; readonly tone: Tone; readonly text: string }[] = [];
   if (simulated) banners.push({ key: "demo", tone: "Idle", text: "A demonstration: it signs in to nothing, runs nothing and stores nothing." });
   if (world.directory.unreadable && !dismissedUnreadable) banners.push({ key: "unreadable", tone: "Bad", text: "What Sloperator had stored could not be read, so it started empty. The old copy is kept under “directory.unreadable”. D dismisses." });
-  if (latestBad && (appLogs?.length ?? 0) > dismissedBad && state.area !== "Diagnostics") banners.push({ key: "bad", tone: "Bad", text: `✗ ${latestBad.text} · 5 diagnostics · D dismisses` });
+  if (latestBad && latestBad !== dismissedBad && state.area !== "Diagnostics") banners.push({ key: "bad", tone: "Bad", text: `✗ ${latestBad.text} · 5 diagnostics · D dismisses` });
   if (pinned.keeperWarning !== "" && !dismissedKeeper) banners.push({ key: "keeper", tone: "Warn", text: `${pinned.keeperWarning} 5 shows where sign-ins are kept · D dismisses.` });
   if (pinned.notice) banners.push({ key: "notice", tone: "Live", text: `${pinned.notice.title}: ${pinned.notice.body}` });
-  if (pinned.opened !== "") banners.push({ key: "opened", tone: "Live", text: `Opened in your browser; if nothing opened, open it yourself: ${pinned.opened}` });
+  if (pinned.opened !== "") banners.push({ key: "opened", tone: "Live", text: `Open in your browser · D dismisses · ${pinned.opened}` });
   const bannerLines = banners.reduce((total, banner) => total + Math.max(1, Math.ceil(banner.text.length / Math.max(20, columns))), 0);
   const attention = pinned.attention.length > 0 ? pinned.attention.join(" · ") : "";
   const bodyHeight = Math.max(4, height - 1 - bannerLines - (attention === "" ? 1 : 2));

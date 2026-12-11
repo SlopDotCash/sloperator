@@ -750,3 +750,30 @@ share presentation code, but they cannot verify OS keyrings, tray lifecycle,
 provider billing, GitHub permission changes or Apple distribution. The
 terminal shares the engine and has its own navigation machine, vault,
 process host and lock. Its interactive journeys need independent coverage.
+
+### What the first implementation uncovered
+
+The model proofs still passed at the baseline. Most failures were at a
+boundary where an external read, a saved directory and an action can
+describe different instants. In addition to the cases above, recovery now
+repairs GitHub membership against a readable directory, interrupted pairing
+returns to idle, and a failed move to the vault preserves the source.
+Refreshing a local sign-in with a different identity invalidates its cached
+usage. Provider changes through account addition or removal use the same
+model selection behavior as an explicit switch.
+
+A production build exposed a separate compatibility defect. Vite succeeded
+but emitted a broken dynamic import when the workspace forced Rolldown
+1.4.0 into Vite 8.3.5. Loading the built Worker in Chromium reproduced a
+syntax error. Pinning only Vite's copy to a compatible 1.2.19 lets the
+landing page skip the engine and the demo start on demand. The Worker
+journey now checks the import boundary, sign-in, reload and return link.
+Bombadil runs against a built demo with a test-only reader because a cold
+development server could still be compiling when exploration began.
+
+The first focused runs covered 22 Maintainer cases, eight account cases,
+16 Contributor, trace and container cases and four Worker cases. These
+sets overlap. The simulated services allow interrupting a merge, replacing
+a head or revoking consent at deterministic points. They give no evidence
+that a particular live account has the permissions to perform these
+operations. A remote request already accepted cannot be recalled.

@@ -19,9 +19,9 @@ schema Head { sha: string; ref: string; repo: HeadRepo | null }
 schema Base { ref: string }
 schema Merging { allow_merge_commit?: boolean | null; allow_squash_merge?: boolean | null; allow_rebase_merge?: boolean | null }
 schema PullFound { number: number; title: string; body?: string | null; html_url: string; draft?: boolean; user: Login | null; author_association: string; head: Head; base: Base }
-schema PullNow { state: string; merged: boolean; head: Head; maintainer_can_modify?: boolean; mergeable?: boolean | null; mergeable_state?: string | null }
-schema PullReview { user: Login | null; state: string; body?: string | null; submitted_at?: string | null; commit_id?: string | null }
-schema PullComment { user: Login | null; body?: string | null; path?: string; line?: number | null; created_at?: string }
+schema PullNow { draft?: boolean; base?: Base; state: string; merged: boolean; head: Head; maintainer_can_modify?: boolean; mergeable?: boolean | null; mergeable_state?: string | null }
+schema PullReview { id?: number; user: Login | null; state: string; body?: string | null; submitted_at?: string | null; commit_id?: string | null }
+schema PullComment { id?: number; user: Login | null; body?: string | null; path?: string; line?: number | null; created_at?: string }
 schema CommitHead { sha: string }
 schema FileFound { filename: string; previous_filename?: string }
 schema CheckOutput { title?: string | null; summary?: string | null; text?: string | null }
@@ -64,6 +64,8 @@ export interface Pull {
 }
 
 export interface PullState {
+  readonly draft: boolean
+  readonly base: string
   readonly open: boolean
   readonly merged: boolean
   readonly sha: string
@@ -150,7 +152,7 @@ const maxFailedRuns = 4
 const perPage = 100
 const fileListPages = 30
 const listPages = 10
-const repoListPages = 50
+const pageConcurrency = 4
 const longestTitle = 256
 const longestBody = 65536
 const reviewDiffLimit = 120_000
@@ -208,12 +210,29 @@ effect function shaped<S extends Schema.ConstraintDecoder<unknown>>(shape: S, va
   return found.value
 }
 
-effect function paged<T, E, R>(read: (page: number) => readonly T[]!E!R, pages: number) {
+export effect function paged<T, E, R>(read: (page: number) => readonly T[]!E!R, pages: number = Infinity) {
   const items: T[] = []
-  for (let page = 1; page <= pages; page++) {
-    const found = try read(page)
-    items.push(...found)
-    if (found.length < perPage) return { items, complete: true }
+  const seen = new Set<string>()
+  let page = 1
+  while (page <= pages) {
+    const count = Number.isFinite(pages) ? 1 : Math.min(pageConcurrency, page)
+    const batch = try Effect.forEach(Array.from({ length: count }, (_, offset) => page + offset), read, { concurrency: pageConcurrency })
+    for (const found of batch) {
+      items.push(...found)
+      if (found.length < perPage) return { items, complete: true }
+      if (!Number.isFinite(pages)) {
+        const signature = JSON.stringify(found.map((item) => {
+          if (typeof item !== "object" || item === null) return item
+          if ("id" in item && item.id !== undefined) return item.id
+          if ("number" in item) return item.number
+          if ("full_name" in item) return item.full_name
+          return item
+        }))
+        if (seen.has(signature)) throw new Unreadable({ what: "repeated GitHub page" })
+        seen.add(signature)
+      }
+    }
+    page += count
   }
   return { items, complete: false }
 }
@@ -239,7 +258,7 @@ const pullOf = (repo: string, found: PullFound): Pull => {
 export effect function maintainable(handle: string) {
   const found = (try paged((page) => effect {
     return try shaped(Schema.Array(RepoFound), try github(handle, "GET", paging("/user/repos?sort=pushed&affiliation=owner,collaborator,organization_member", page)), "repositories")
-  }, repoListPages)).items
+  })).items
   return found
     .filter((repo) => repo.permissions?.admin || repo.permissions?.maintain || repo.permissions?.push)
     .map((repo): Repository => ({ id: repo.full_name, base: repo.default_branch, isPrivate: repo.private }))
@@ -248,7 +267,7 @@ export effect function maintainable(handle: string) {
 export effect function openPulls(handle: string, repo: string) {
   const found = (try paged((page) => effect {
     return try shaped(Schema.Array(PullFound), try github(handle, "GET", paging(`/repos/${repo}/pulls?state=open&sort=created&direction=asc`, page)), "pull requests")
-  }, listPages)).items
+  })).items
   return found.map((pull) => pullOf(repo, pull))
 }
 
@@ -260,7 +279,7 @@ export effect function pullState(handle: string, repo: string, number: number) {
   const mergeableState = (found.mergeable_state ?? "").toLowerCase()
   const mergeableUnknown = found.mergeable === null || mergeableState === "unknown"
   const conflict = mergeableState === "dirty" || mergeableState === "behind" || (mergeable === false && mergeableState !== "blocked" && mergeableState !== "draft")
-  return { open: found.state === "open", merged: found.merged, sha: found.head.sha, pushable, mergeable, mergeableState, mergeableUnknown, conflict } satisfies PullState
+  return { open: found.state === "open", draft: found.draft ?? false, base: found.base?.ref ?? "", merged: found.merged, sha: found.head.sha, pushable, mergeable, mergeableState, mergeableUnknown, conflict } satisfies PullState
 }
 
 export effect function guardedFiles(handle: string, repo: string, number: number) {
@@ -382,12 +401,9 @@ const isHuman = (user: Login | null) => user !== null && user.type !== "Bot" && 
 
 export effect function changesRequested(handle: string, repo: string, number: number) {
   try validRepo(repo)
-  const reviews = paged((page) => effect {
+  const reviews = (try paged((page) => effect {
     return try shaped(Schema.Array(PullReview), try github(handle, "GET", paging(`/repos/${repo}/pulls/${number}/reviews`, page)), "reviews")
-  }, listPages) |> Effect.map(%, (found) => found.items) catch effect (error) => {
-    if (error instanceof GitHubRefused && (error.status === 404 || error.status === 410)) return [] as readonly PullReview[]
-    throw error
-  }
+  })).items
   const latest = new Map<string, string>()
   for (const item of reviews) {
     const user = item.user
@@ -403,7 +419,7 @@ export effect function pullFeedback(handle: string, repo: string, number: number
   const reviewsEff = effect {
     return paged((page) => effect {
       return try shaped(Schema.Array(PullReview), try github(handle, "GET", paging(`/repos/${repo}/pulls/${number}/reviews`, page)), "reviews")
-    }, listPages) |> Effect.map(%, (found) => found.items) catch effect (error) => {
+    }) |> Effect.map(%, (found) => found.items) catch effect (error) => {
       if (error instanceof GitHubRefused && (error.status === 404 || error.status === 410)) return [] as readonly PullReview[]
       throw error
     }
@@ -413,7 +429,7 @@ export effect function pullFeedback(handle: string, repo: string, number: number
     : effect {
       return paged((page) => effect {
         return try shaped(Schema.Array(PullComment), try github(handle, "GET", paging(`/repos/${repo}/pulls/${number}/comments`, page)), "review comments")
-      }, listPages) |> Effect.map(%, (found) => found.items) catch effect (error) => {
+      }) |> Effect.map(%, (found) => found.items) catch effect (error) => {
         if (error instanceof GitHubRefused && (error.status === 404 || error.status === 410)) return [] as readonly PullComment[]
         throw error
       }
@@ -423,7 +439,7 @@ export effect function pullFeedback(handle: string, repo: string, number: number
     : effect {
       return paged((page) => effect {
         return try shaped(Schema.Array(PullComment), try github(handle, "GET", paging(`/repos/${repo}/issues/${number}/comments`, page)), "issue comments")
-      }, listPages) |> Effect.map(%, (found) => found.items) catch effect (error) => {
+      }) |> Effect.map(%, (found) => found.items) catch effect (error) => {
         if (error instanceof GitHubRefused && (error.status === 404 || error.status === 410)) return [] as readonly PullComment[]
         throw error
       }
@@ -484,7 +500,7 @@ export effect function reviewsLeft(handle: string, repo: string, number: number,
   try validRepo(repo)
   const reviews = (try paged((page) => effect {
     return try shaped(Schema.Array(PullReview), try github(handle, "GET", paging(`/repos/${repo}/pulls/${number}/reviews`, page)), "reviews")
-  }, listPages)).items
+  })).items
   return reviews
     .filter((item) => (item.user?.login ?? "").toLowerCase() === handle.toLowerCase() && item.commit_id === sha)
     .map((item) => item.body ?? "")
@@ -564,9 +580,12 @@ effect function cachedMergeMethod(handle: string, repo: string) {
   return method
 }
 
-export effect function mergePinned(handle: string, repo: string, number: number, sha: string, base: string) {
+export effect function mergePinned<E = never, R = never>(handle: string, repo: string, number: number, sha: string, base: string, confirm?: boolean!E!R) {
   const method = try cachedMergeMethod(handle, repo)
-  return try repoLock(`merge:${repo.toLowerCase()}:${base}`, mergeOnce(handle, repo, number, sha, method))
+  return try repoLock(`merge:${repo.toLowerCase()}:${base}`, effect {
+    if (confirm && !(try confirm)) return undefined
+    return try mergeOnce(handle, repo, number, sha, method)
+  })
 }
 
 effect function mergeOnce(handle: string, repo: string, number: number, sha: string, method: MergeMethod) {
@@ -824,13 +843,14 @@ export effect function issues(handle: string, repo: string) {
   try validRepo(repo)
   const found = (try paged((page) => effect {
     return try shaped(Schema.Array(IssueFound), try github(handle, "GET", paging(`/repos/${repo}/issues?state=open&sort=created&direction=asc`, page)), "issues")
-  }, listPages)).items
+  })).items
   return found.filter((foundIssue) => foundIssue.pull_request === undefined).map(issueOf)
 }
 
 export effect function issue(handle: string, repo: string, number: number) {
   try validRepo(repo)
   const found = try shaped(IssueFound, try github(handle, "GET", `/repos/${repo}/issues/${number}`), "issue")
+  if (found.state !== "open" && found.state !== "closed") throw new Unreadable({ what: "issue state" })
   return issueOf(found)
 }
 
@@ -838,7 +858,7 @@ export effect function issueComments(handle: string, repo: string, number: numbe
   try validRepo(repo)
   const found = paged((page) => effect {
     return try shaped(Schema.Array(IssueCommentFound), try github(handle, "GET", paging(`/repos/${repo}/issues/${number}/comments`, page)), "issue comments")
-  }, listPages) |> Effect.map(%, (result) => result.items) catch effect (error) => {
+  }) |> Effect.map(%, (result) => result.items) catch effect (error) => {
     if (error instanceof GitHubRefused && (error.status === 404 || error.status === 410)) return [] as readonly IssueCommentFound[]
     throw error
   }
@@ -1112,9 +1132,9 @@ export effect function pullDiff(handle: string, dir: string, repo: string, numbe
 }
 
 export effect function localGuardedFiles(handle: string, dir: string, baseBranch: string, sha: string) {
-  const out = git(handle, dir, ["diff", "--name-only", `origin/${baseBranch}...${sha}`], diffSeconds) catch () => ""
+  const out = try gitRaw(handle, dir, ["diff", "--name-only", "--no-renames", "-z", `origin/${baseBranch}...${sha}`], diffSeconds)
   const matched: string[] = []
-  for (const file of out.split("\n").map((line) => line.trim()).filter((line) => line !== "")) {
+  for (const file of out.split("\0").filter((path) => path !== "")) {
     if (guards(file) && !matched.includes(file)) matched.push(file)
   }
   return matched

@@ -20,6 +20,7 @@ interface Item {
   readonly tool?: unknown;
   readonly args?: unknown;
   readonly callId?: unknown;
+  readonly failed?: boolean;
 }
 
 interface Call {
@@ -36,6 +37,7 @@ interface Step {
   path?: string;
   cwd?: string;
   call?: Call;
+  failed?: boolean;
   redactArgs?: boolean;
   redactSource?: boolean;
   redactOutside?: boolean;
@@ -588,6 +590,7 @@ function stepsOf(items: readonly Item[]): Step[] {
       e.tool = it.tool;
       e.args = it.args;
     } else if (it.kind === "tool_result") {
+      if (it.failed) e.failed = true;
       const call = typeof it.callId === "string" ? calls.get(it.callId) : undefined;
       if (call && !(typeof call.name === "string" && toolName.test(call.name))) continue;
       if (call && typeof call.name === "string") {
@@ -623,7 +626,7 @@ function readClaudeCode(lines: readonly string[], sidechain = false): Step[] {
       } else if (b.type === "tool_use" && r.type === "assistant") {
         items.push({ kind: "tool_call", t, cwd, tool: b.name, args: b.input, callId: b.id });
       } else if (b.type === "tool_result" && r.type === "user") {
-        items.push({ kind: "tool_result", t, cwd, text: resultText(b.content), callId: b.tool_use_id });
+        items.push({ kind: "tool_result", t, cwd, text: resultText(b.content), callId: b.tool_use_id, failed: b.is_error === true });
       }
     }
   }

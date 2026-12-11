@@ -14,6 +14,7 @@ export function TracesArea({ height, active }: { height: number; active: boolean
   const asker = useAsker();
   const traces = useDirectory((directory) => directory.traces);
   const at = useDirectory((directory) => directory.at);
+  const consent = Words.useTraceConsent();
   const waitingCount = Words.useWaitingTraces(traces);
   const slopRows = useSlopRows(waitingCount);
   const acting = useAct();
@@ -27,10 +28,10 @@ export function TracesArea({ height, active }: { height: number; active: boolean
   for (const entry of traces) {
     const state = states.get(entry.id);
     if (!state) continue;
-    const now = Words.traceStanding(state, entry);
+    const choices = Words.traceChoices(state, entry, consent);
+    const now = choices.standing;
     const shown = Words.traceShown[now];
     const ref = Words.traceRef(entry);
-    const choices = Words.traceChoices(state, entry);
     const hasReason = choices.why !== "";
     const open = expanded.includes(entry.id);
     const actions: Action[] = [];

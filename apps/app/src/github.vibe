@@ -180,6 +180,30 @@ effect function machineNow() {
   return try within(world.github, effect { return try (try Machine).get() })
 }
 
+export effect function reconcileGitHub() {
+  const world = try World
+  const directory = try listed()
+  try within(world.github, effect {
+    const machine = try Machine
+    const initial = try machine.get()
+    if (initial.signingIn) try machine.send({ type: "abandonSignIn" })
+    if (world.directory.unreadable) return
+    const handles = new Set(directory.github.map((entry) => entry.handle).filter((handle) => handle !== ""))
+    for (const handle of handles) {
+      if (initial.handles.includes(handle)) continue
+      try machine.send({ type: "startSignIn" })
+      try machine.send({ type: "finishSignIn", handle, known: false })
+    }
+    for (const handle of initial.handles) {
+      if (handle === initial.active || handles.has(handle)) continue
+      try machine.send({ type: "removeOther", handle })
+    }
+    if (initial.active !== "" && !handles.has(initial.active)) {
+      try machine.send({ type: "removeActive", heir: [...handles][0] ?? "" })
+    }
+  })
+}
+
 effect function cliToken(handle: string) {
   const host = try Host
   const ran = try host.run({ program: "gh", args: ["auth", "token", "--hostname", "github.com", "--user", handle], timeout: ghSeconds })

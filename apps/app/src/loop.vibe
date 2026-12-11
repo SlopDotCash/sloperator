@@ -12,14 +12,14 @@ import { Machine as IssueMachine } from "../gen/app__maintainer__issue.effect.vi
 import type { Why as IssueWhy } from "../gen/app__maintainer__issue.ts"
 import { Machine as PrMachine } from "../gen/app__maintainer__pr.effect.vibe"
 import { type Why, mayTouchGuarded } from "../gen/app__maintainer__pr.ts"
-import { Machine as SlopMachine } from "../gen/app__slop.effect.vibe"
+import { Machine as SlopMachine, mayWrite } from "../gen/app__slop.effect.vibe"
 import { Machine as TraceMachine } from "../gen/app__traces.effect.vibe"
 import { waitsForSignIn } from "../gen/app__traces.ts"
 import * as Accounts from "./accounts.vibe"
 import * as Boat from "./boat.vibe"
 import * as Contributor from "./contributor.vibe"
 import { World, edit, listed, note, seconds, stamp, told, within } from "./engine.vibe"
-import { GitHubRefused, describeGitHubRefusal } from "./github.vibe"
+import { GitHubRefused, describeGitHubRefusal, reconcileGitHub } from "./github.vibe"
 import { Host } from "./host.vibe"
 import * as Maintainer from "./maintainer.vibe"
 import * as Slop from "./slop.vibe"
@@ -32,7 +32,6 @@ const ciPollEvery = 6
 const pruneEvery = 12
 const maxFinishedPulls = 25
 const maxTerminalIssues = 50
-const maxTerminalTraces = 50
 const sleepJumpSeconds = 60
 const tickLimit = Duration.minutes(5)
 const providers: readonly Provider[] = ["Claude", "ChatGPT", "Grok", "Antigravity"]
@@ -146,10 +145,13 @@ export effect function needsNow(): Need[]!!World {
   const queue = try within(world.queue, effect { return try (try QueueMachine).get() })
   if (queue.on && directory.contributor.held !== "") needs.push({ key: `contributor/${directory.contributor.held}`, area: "Contributor", text: `Contributor is held: ${directory.contributor.held}` })
   if (queueShown(queue, directory.at) === "ShownStalled") needs.push({ key: "contributor/stalled", area: "Contributor", text: "Contributor stalled" })
+  const slop = try within(world.slop, effect { return try (try SlopMachine).get() })
+  if (!directory.contributor.traces || !queue.traces || slop.link === "Asking" || mayWrite(slop, try seconds())) return needs
   let waiting = 0
   for (const entry of directory.traces) {
+    if (entry.kind !== "Contributor") continue
     const trace = try within(try sync(() => world.trace(entry.id)), effect { return try (try TraceMachine).get() })
-    if (waitsForSignIn(trace)) waiting += 1
+    if (!trace.sending && waitsForSignIn(trace)) waiting += 1
   }
   if (waiting > 0) needs.push({ key: "traces/waiting", area: "Contributor", text: `${waiting} ${waiting === 1 ? "trace waits" : "traces wait"} for your approval on slop.cash` })
   return needs
@@ -191,7 +193,6 @@ effect function beatActive(now: number) {
 
 export effect function pruneHistory() {
   const world = try World
-  const host = try Host
   for (const entry of (try listed()).projects) {
     if (entry.pulls.length > maxFinishedPulls) {
       const proposedNumbers = new Set(Object.values(entry.proposedPulls ?? {}).map((pull) => pull.number))
@@ -222,7 +223,7 @@ export effect function pruneHistory() {
       const terminalIssues: number[] = []
       for (const item of trackedIssues) {
         const state = try within(try sync(() => world.issue(entry.id, item.number)), effect { return try (try IssueMachine).get() })
-        if (state.stage === "Closed" || state.stage === "Skipped") terminalIssues.push(item.number)
+        if (state.stage === "Closed") terminalIssues.push(item.number)
       }
       if (terminalIssues.length > maxTerminalIssues) {
         terminalIssues.sort((one, other) => one - other)
@@ -235,29 +236,6 @@ export effect function pruneHistory() {
       }
     }
   }
-  const traces = (try listed()).traces
-  if (traces.length > maxTerminalTraces) {
-    const terminal: { readonly id: string; readonly at: number; readonly path: string }[] = []
-    for (const entry of traces) {
-      const state = try within(try sync(() => world.trace(entry.id)), effect { return try (try TraceMachine).get() })
-      const finished = state.stage === "Stored"
-        || state.stage === "Refused"
-        || state.discarded
-        || (entry.kind === "Maintainer" && !waitsForSignIn(state) && !state.sending && state.stage !== "Recording")
-        || (state.stage === "Kept" && !state.share)
-      if (finished) terminal.push({ id: entry.id, at: entry.at, path: entry.path })
-    }
-    if (terminal.length > maxTerminalTraces) {
-      terminal.sort((one, other) => one.at - other.at)
-      const evict = terminal.slice(0, terminal.length - maxTerminalTraces)
-      const evictIds = new Set(evict.map((item) => item.id))
-      try edit((directory) => ({ ...directory, traces: directory.traces.filter((entry) => !evictIds.has(entry.id)) }))
-      for (const item of evict) {
-        if (item.path !== "") host.remove(item.path) catch () => undefined
-        try promise(() => world.forget(`trace/${item.id}`))
-      }
-    }
-  }
 }
 
 export effect function recovered() {
@@ -267,10 +245,7 @@ export effect function recovered() {
     pairing: nothingPairedAnywhere,
     projects: directory.projects.map((project) => (project.doing === "" && (project.activeCount ?? 0) === 0 ? project : { ...project, doing: "", activeCount: 0 })),
   }))
-  try ignore(within(world.github, effect {
-    const machine = try GitHubMachine
-    if ((try machine.get()).signingIn) try machine.send({ type: "abandonSignIn" })
-  }))
+  try ignore(reconcileGitHub())
   try ignore(within(world.slop, effect {
     const machine = try SlopMachine
     if ((try machine.get()).link === "Asking") try machine.send({ type: "giveUp" })

@@ -18,7 +18,7 @@ export type Question =
 
 export interface Asker {
   ask(this: void, question: Question): void;
-  update(this: void, change: (question: Question) => Question): void;
+  update(this: void, original: Question, next: Question): void;
 }
 
 export const AskContext = createContext<Asker | undefined>(undefined);

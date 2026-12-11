@@ -3,6 +3,7 @@ import { useCallback, useState, useSyncExternalStore } from "react";
 import { type Account, full, hasSession, room } from "../../gen/app__accounts.ts";
 import { type Size, milliDollarsPerHourOf } from "../../gen/app__boat.ts";
 import type { Phase } from "../../gen/app__boat__box.ts";
+import { useMachine as useQueue } from "../../gen/app__contributor.react.ts";
 import { type Item, type Stage as ItemStage, droppedAsRefused } from "../../gen/app__contributor__item.ts";
 import { Machine as ProjectMachine } from "../../gen/app__maintainer.effect.vibe";
 import type { CycleScope, GuardedPolicy, HandlingMode, Phase as ProjectPhase, Project, Shown } from "../../gen/app__maintainer.ts";
@@ -12,13 +13,14 @@ import { type Issue, type Stage as IssueStage, enabled as enabledIssue } from ".
 import { Machine as PrMachine } from "../../gen/app__maintainer__pr.effect.vibe";
 import { type Ci, type Pr, type Stage, type Why, enabled as enabledPr, maxAttempts, mayTouchGuarded } from "../../gen/app__maintainer__pr.ts";
 import { Machine as TraceMachine } from "../../gen/app__traces.effect.vibe";
+import { useMachine as useSlop } from "../../gen/app__slop.react.ts";
 import { type Slop, enabled as enabledSlop, mayWrite } from "../../gen/app__slop.ts";
 import { type Trace, enabled as enabledTrace, onThisMac, waitsForSignIn } from "../../gen/app__traces.ts";
 import { cycleProviders, providers } from "../accounts.vibe";
 import { confines } from "../agent.vibe";
 import type { AccountEntry, BranchCi, BranchStatus, FundedEntry, IssueEntry, ItemEntry, Pairing, ProjectEntry, ProposedPull, Provider, PullEntry, TraceEntry } from "../world.ts";
 import type { Tone } from "./bits.tsx";
-import { type VendorSignInSnapshot, createIncrementalStore, issueShown, money, providerNames, pullCloseReasons, pullStageMeta, resetting, useSloperator } from "./here.ts";
+import { type VendorSignInSnapshot, createIncrementalStore, issueShown, money, providerNames, pullCloseReasons, pullStageMeta, resetting, useDirectory, useSloperator } from "./here.ts";
 
 export type Standing = { tone: Tone; label: string };
 
@@ -228,7 +230,7 @@ export const staged: Record<ItemStage, { tone: Tone; label: string }> = {
   Dropped: { tone: "Bad", label: "Dropped: no proof" },
 };
 
-export type TraceStanding = "Recording" | "Sending" | "Stored" | "StoredOnly" | "Refused" | "Withheld" | "Waiting" | "Here";
+export type TraceStanding = "Recording" | "Sending" | "Stored" | "StoredOnly" | "Refused" | "Withheld" | "Waiting" | "Queued" | "Here";
 
 export const traceShown: Record<TraceStanding, { tone: Tone; label: string }> = {
   Recording: { tone: "Live", label: "Recording" },
@@ -238,15 +240,26 @@ export const traceShown: Record<TraceStanding, { tone: Tone; label: string }> = 
   Refused: { tone: "Bad", label: "Refused by slop.cash" },
   Withheld: { tone: "Idle", label: "Withheld" },
   Waiting: { tone: "Warn", label: "Waiting for your approval on slop.cash" },
+  Queued: { tone: "Live", label: "Queued for upload to slop.cash" },
   Here: { tone: "Idle", label: "Stays on this computer" },
 };
 
-export function traceStanding(state: Trace, entry: TraceEntry): TraceStanding {
+export function useTraceConsent() {
+  const { world } = useSloperator();
+  const queue = useQueue(world.queue).state;
+  const slop = useSlop(world.slop).state;
+  const enabled = useDirectory((directory) => directory.contributor.traces);
+  const granted = useDirectory((directory) => slop !== undefined && mayWrite(slop, directory.at));
+  return { sharing: enabled && queue?.traces === true, granted };
+}
+
+export function traceStanding(state: Trace, entry: TraceEntry, granted = false): TraceStanding {
   if (state.sending) return "Sending";
   if (state.stage === "Stored") return state.discarded ? "StoredOnly" : "Stored";
   if (state.stage === "Refused" || state.stage === "Recording") return state.stage;
   if (!state.share) return "Withheld";
-  return entry.kind === "Contributor" && waitsForSignIn(state) ? "Waiting" : "Here";
+  if (entry.kind !== "Contributor" || !waitsForSignIn(state)) return "Here";
+  return granted ? "Queued" : "Waiting";
 }
 
 export function traceSize(bytes: number): string {
@@ -264,7 +277,8 @@ export function useWaitingTraces(traces: readonly TraceEntry[]): number {
   const { world } = useSloperator();
   const [store] = useState(() => createIncrementalStore<string, boolean>());
   useSyncExternalStore(store.subscribeLifecycle, store.lifecycleSnapshot, store.lifecycleSnapshot);
-  const idsKey = traces.filter((entry) => entry.kind === "Contributor").map((entry) => entry.id).join("\0");
+  const { sharing } = useTraceConsent();
+  const idsKey = sharing ? traces.filter((entry) => entry.kind === "Contributor").map((entry) => entry.id).join("\0") : "";
   const subscribe = useCallback((notify: () => void) => store.subscribe(notify, () => {
     const ids = idsKey === "" ? [] : idsKey.split("\0");
     store.sync(
@@ -274,12 +288,12 @@ export function useWaitingTraces(traces: readonly TraceEntry[]): number {
         const runtime = world.trace(id);
         if (runtime.cachedContext === undefined) return undefined;
         const now = runtime.runSyncExit(Effect.flatMap(TraceMachine, (machine) => machine.get()));
-        return Exit.isSuccess(now) ? waitsForSignIn(now.value) : undefined;
+        return Exit.isSuccess(now) ? !now.value.sending && waitsForSignIn(now.value) : undefined;
       },
       (id, onValue) => world.trace(id).runFork(
         Effect.gen(function* () {
           const machine = yield* TraceMachine;
-          yield* Stream.runForEach(machine.changes, (state) => Effect.sync(() => { onValue(waitsForSignIn(state)); }));
+          yield* Stream.runForEach(machine.changes, (state) => Effect.sync(() => { onValue(!state.sending && waitsForSignIn(state)); }));
         }),
       ),
     );
@@ -574,6 +588,7 @@ export const traceChips: Record<TraceStanding, string> = {
   Refused: "Refused",
   Withheld: "Withheld",
   Waiting: "Waiting",
+  Queued: "Queued",
   Here: "Local",
 };
 
@@ -627,6 +642,7 @@ export function startProviders(saved: Provider, chosen: Provider, accounts: read
 }
 
 export interface TraceChoices {
+  readonly standing: TraceStanding;
   readonly open: boolean;
   readonly withhold: boolean;
   readonly share: boolean;
@@ -635,14 +651,15 @@ export interface TraceChoices {
   readonly subtitle: string;
 }
 
-export function traceChoices(state: Trace, entry: TraceEntry): TraceChoices {
-  const now = traceStanding(state, entry);
+export function traceChoices(state: Trace, entry: TraceEntry, consent: ReturnType<typeof useTraceConsent>): TraceChoices {
+  const now = traceStanding(state, entry, consent.granted);
   const contributing = entry.kind === "Contributor" && (state.linked || state.stage === "Recording");
   const why = now === "Refused" || now === "Withheld" ? entry.why : "";
   return {
+    standing: now,
     open: onThisMac(state),
     withhold: contributing && enabledTrace(state, { type: "withhold" }),
-    share: contributing && enabledTrace(state, { type: "shareAgain" }),
+    share: consent.sharing && contributing && enabledTrace(state, { type: "shareAgain" }),
     remove: enabledTrace(state, { type: "discard" }),
     why,
     subtitle: why === "" ? traceShown[now].label : `${traceShown[now].label} · ${why}`,

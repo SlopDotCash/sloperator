@@ -5,7 +5,9 @@ import { useMachine as useQueue } from "../../gen/app__contributor.react.ts";
 import { AccountsScreen } from "./AccountsScreen.tsx";
 import { Boundary, Dot, Out } from "./bits.tsx";
 import { ContributorScreen } from "./ContributorScreen.tsx";
-import { dmgDownload, useDirectory, useSloperator } from "./here.ts";
+import type { LogLine } from "../world.ts";
+import { releases } from "./downloads.ts";
+import { useDirectory, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
 import { MaintainerScreen } from "./MaintainerScreen.tsx";
 import { type View, views } from "./route.ts";
@@ -51,21 +53,21 @@ function Shown({ view, project, onPickProject }: { view: View; project: string; 
 
 export interface AppProps {
   start?: View;
-  onExitDemo?: () => void;
+  demo?: boolean;
 }
 
-export function App({ start = "Accounts", onExitDemo }: AppProps = {}) {
+export function App({ start = "Accounts", demo = false }: AppProps = {}) {
   const [view, setView] = useState<View>(start);
   const [project, setProject] = useState("");
   const [dismissedUnreadable, setDismissedUnreadable] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
-  const [dismissedAppLogCount, setDismissedAppLogCount] = useState(0);
+  const [dismissedBad, setDismissedBad] = useState<LogLine>();
   const { world } = useSloperator();
   const needs = useDirectory((directory) => directory.needs);
   const appLogs = useDirectory((directory) => directory.logs.app);
   const appLogCount = appLogs?.length ?? 0;
-  const latestBadLog = appLogs ? [...appLogs].reverse().find((line) => line.tone === "Bad") : undefined;
-  const showBadBanner = latestBadLog !== undefined && appLogCount > dismissedAppLogCount && !diagnosticsOpen;
+  const latestBadLog = appLogs?.findLast((line) => line.tone === "Bad");
+  const showBadBanner = latestBadLog !== undefined && latestBadLog !== dismissedBad && !diagnosticsOpen;
 
   const go = (next: View, target?: string) => {
     setView(next);
@@ -74,19 +76,18 @@ export function App({ start = "Accounts", onExitDemo }: AppProps = {}) {
 
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
-      {onExitDemo && (
+      {demo && (
         <p role="status" className="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-border bg-muted px-4 py-2 text-center text-xs font-medium text-muted-foreground">
           <span>A demonstration: it signs in to nothing, runs nothing and stores nothing.</span>
-          <Out href={dmgDownload} className="font-bold text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:text-primary">
-            Download for macOS
+          <Out href={releases} className="font-bold text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:text-primary">
+            Downloads and release notes
           </Out>
-          <button
-            type="button"
-            onClick={onExitDemo}
+          <a
+            href="/"
             className="rounded-sm font-medium text-muted-foreground underline decoration-border-strong underline-offset-4 transition-colors duration-fast ease-standard outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             Back to overview
-          </button>
+          </a>
         </p>
       )}
       {world.directory.unreadable && !dismissedUnreadable && (
@@ -100,7 +101,7 @@ export function App({ start = "Accounts", onExitDemo }: AppProps = {}) {
           <span className="min-w-0 flex-1 truncate font-mono text-xs">{latestBadLog.text}</span>
           <div className="flex shrink-0 items-center gap-1.5">
             <Button variant="outline" size="sm" onClick={() => setDiagnosticsOpen(true)}>Diagnostics</Button>
-            <Button variant="ghost" size="sm" onClick={() => setDismissedAppLogCount(appLogCount)}>Dismiss</Button>
+            <Button variant="ghost" size="sm" onClick={() => setDismissedBad(latestBadLog)}>Dismiss</Button>
           </div>
         </Alert>
       )}

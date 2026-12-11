@@ -49,6 +49,7 @@ schema CycleCap { cycleId: string; monthlyCapMinor: string }
 schema Reward { kind: string; monthlyCapMinor?: string; monthlyCapDisplay?: string; cycleCaps?: CycleCap[] }
 schema Asset { symbol: string; decimals: number }
 schema Listed { id: string; status: string; repositories: Repository[]; reward?: Reward; rewardAsset?: Asset }
+schema Projects { projects: Listed[] }
 schema Vault { freeBalance: string | null }
 schema Vaulted { projectId: string; vaults: Vault[] }
 schema PoolFunding { projects: Vaulted[] }
@@ -168,8 +169,13 @@ effect function read<A>(url: string, decode: (input: unknown) => Option.Option<A
   return found.value
 }
 
+export effect function grantUntil() {
+  const state = try held()
+  return mayWrite(state, try seconds()) ? state.until : 0
+}
+
 export effect function signedIn() {
-  return mayWrite(try held(), try seconds())
+  return (try grantUntil()) > 0
 }
 
 export effect function bearer() {
@@ -259,8 +265,9 @@ effect function fundedBy(row: Cleared, listed: ReadonlyArray<Listed>, vaults: Re
     throw error
   }
   if (answer === undefined) return []
-  const detail = Option.getOrElse(Schema.decodeUnknownOption(Detail)(answer), (): Detail => ({ project: found, skillsPublished: false }))
-  if (!detail.skillsPublished || detail.project.status !== "active") return []
+  const detail = Schema.decodeUnknownOption(Detail)(answer)
+  if (Option.isNone(detail) || detail.value.project.id !== found.id) throw new SlopRefused({ status: 200, code: "unreadable", why: `Unreadable listing for ${found.id}` })
+  if (!detail.value.skillsPublished || detail.value.project.status !== "active") return []
   const manifestUrl = Effect.try(() => new URL("skill-manifest.json", row.project_url.endsWith("/") ? row.project_url : `${row.project_url}/`).toString()) catch () => `${slopSite}/projects/${found.id}/skill-manifest.json`
   const manifest = read(manifestUrl, Schema.decodeUnknownOption(Manifest)) catch (): Manifest => ({ revision: "" })
   const memo = try here()
@@ -283,9 +290,8 @@ effect function fundedBy(row: Cleared, listed: ReadonlyArray<Listed>, vaults: Re
 
 export effect function fundedProjects() {
   const cleared = try read(`${slopSite}/.well-known/slop/projects.json`, Schema.decodeUnknownOption(Discovery))
-  const everything = try read(`${slopSite}/api/v1/projects`, loose)
+  const listed = (try read(`${slopSite}/api/v1/projects`, Schema.decodeUnknownOption(Projects))).projects
   const funding = try read(`${slopSite}/api/v1/pool-funding`, Schema.decodeUnknownOption(PoolFunding))
-  const listed = (Array.isArray(everything.projects) ? everything.projects : []).flatMap((each: unknown) => Option.toArray(Schema.decodeUnknownOption(Listed)(each)))
   const month = monthOf(try seconds())
   const found = try forEach(cleared.projects, (row) => fundedBy(row, listed, funding.projects, month), { concurrency: 4 })
   return found.flat().sort((one, other) => other.pool - one.pool || one.id.localeCompare(other.id))
