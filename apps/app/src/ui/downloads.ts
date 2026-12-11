@@ -1,4 +1,4 @@
-export const appVersion = "0.1.8";
+export const appVersion = "0.1.9";
 export const releases = "https://github.com/SlopDotCash/sloperator/releases";
 export const dmgDownload = "https://github.com/SlopDotCash/sloperator/releases/latest/download/Sloperator.dmg";
 export const archDownload = `${releases}/download/v${appVersion}/Sloperator-x86_64.pkg.tar.zst`;
