@@ -33,7 +33,7 @@ for n in $(seq 1 "$ROUNDS"); do
       lsof -n -p "$parent" > "$DIAG/lsof-parent-$n-$parent.txt" 2>&1
       for peer in $(lsof -n -a -p "$v" -d 0 | awk 'NR>1 {print $NF}' | sed 's/^->//'); do
         echo "== stdin of $v: peer $peer is held by:"; grep -F "$peer" "$DIAG/lsof-unix-$n.txt"
-        self=$(lsof -n -a -p "$v" -d 0 | awk 'NR>1 {print $(NF-1)}')
+        self=$(lsof -n -a -p "$v" -d 0 | awk 'NR>1 {print $(NF-2)}')
         echo "== and its own end $self appears in:"; grep -F "$self" "$DIAG/lsof-unix-$n.txt"
       done | tee "$DIAG/holders-$n.txt"
       echo "== parent $parent sample (top)"; grep -E "uv_run|kevent|spawn|SpawnSync|uv__|write|read" "$DIAG/sample-parent-$n-$parent.txt" | head -40
