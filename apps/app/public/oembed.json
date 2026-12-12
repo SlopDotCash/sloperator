@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "type": "photo",
+  "title": "Sloperator — Automatic repository maintenance and contribution.",
+  "provider_name": "Sloperator",
+  "provider_url": "https://app.slop.cash/",
+  "url": "https://app.slop.cash/sloperator-card.png",
+  "width": 1200,
+  "height": 630
+}

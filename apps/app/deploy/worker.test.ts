@@ -207,11 +207,39 @@ test("serves built SPA, security headers, fallback route, and JS assets inside l
   yield* Effect.promise(async () => {
     const browser = await chromium.launch();
     try {
+      const heading = "Automatic repository maintenance and contribution.";
+      const card = "https://app.slop.cash/sloperator-card.png";
+      const preview = await browser.newPage({ javaScriptEnabled: false });
+      await preview.goto(url);
+      for (const [property, content] of Object.entries({
+        "og:title": `Sloperator — ${heading}`,
+        "og:url": "https://app.slop.cash/",
+        "og:image": card,
+        "og:image:width": "1200",
+        "og:image:height": "630",
+      })) {
+        expect(await preview.locator(`head meta[property="${property}"]`).getAttribute("content")).toBe(content);
+      }
+      expect(await preview.locator('head meta[name="twitter:card"]').getAttribute("content")).toBe("summary_large_image");
+      expect(await preview.locator('head link[rel="alternate"][type="application/json+oembed"]').getAttribute("href")).toBe("https://app.slop.cash/oembed.json");
+      const embed = await preview.request.get(`${url}/oembed.json`);
+      expect(embed.status()).toBe(200);
+      expect(embed.headers()["content-type"]).toContain("application/json");
+      expect(await embed.json()).toMatchObject({ type: "photo", version: "1.0", url: card, width: 1200, height: 630 });
+      const image = await preview.goto(`${url}/sloperator-card.png`);
+      expect(image?.status()).toBe(200);
+      expect(image?.headers()["content-type"]).toContain("image/png");
+      expect(await preview.locator("img").evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight])).toEqual([1200, 630]);
+      await preview.close();
+
       const page = await browser.newPage();
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
       await page.goto(url);
-      await page.getByRole("heading", { level: 1 }).waitFor();
+      await page.getByRole("heading", { level: 1, name: heading, exact: true }).waitFor();
+      const copy = (await page.locator("body").innerText()).replace(/\s+/g, " ");
+      expect(copy).toContain("Sloperator manages multiple subscriptions from each provider");
+      expect(copy).toContain("earn money contributing to slop.cash projects.");
       const mac = page.getByRole("link", { name: "macOS", exact: true });
       expect(await mac.getAttribute("href")).toMatch(/releases\/latest\/download\/Sloperator\.dmg$/);
       expect(await page.evaluate(() => performance.getEntriesByType("resource").some((item) => item.name.includes("/runtime-")))).toBe(false);
