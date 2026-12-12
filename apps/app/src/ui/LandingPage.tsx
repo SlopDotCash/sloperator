@@ -127,11 +127,11 @@ function Screens() {
 function HeroSection() {
   return (
     <section className="mx-auto flex max-w-6xl flex-col items-center px-5 pt-14 pb-12 text-center sm:px-8 sm:pt-20 sm:pb-16">
-      <h1 className="max-w-4xl font-display text-4xl leading-[1.06] font-extrabold tracking-tight text-foreground sm:text-5xl lg:text-6xl">
-        Operate your coding subscriptions without hitting a wall.
+      <h1 className="max-w-4xl font-display text-4xl leading-[1.06] font-extrabold tracking-tight text-balance text-foreground sm:text-5xl lg:text-6xl">
+        Automatic repository maintenance and contribution.
       </h1>
-      <p className="mt-5 max-w-2xl text-base leading-relaxed text-muted-foreground sm:text-lg">
-        A desktop app that switches between your Claude, ChatGPT, Grok and Antigravity plans, and keeps your repositories reviewed and merged.
+      <p className="mt-5 max-w-2xl text-base leading-relaxed text-pretty text-muted-foreground sm:text-lg">
+        Sloperator manages multiple subscriptions from each provider so you can effectively handle issues as they arrive, automatically review and merge pull requests, and earn money contributing to slop.cash projects.
       </p>
       <div id="download" className="mt-8 flex scroll-mt-24 flex-wrap items-center justify-center gap-3">
         <Button asChild size="lg">
