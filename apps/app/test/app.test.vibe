@@ -1171,7 +1171,7 @@ it.effect('Contributor checks later pages for an existing human review and decli
 })
 
 it.effect('Contributor requires observed passing tests, a failed reproduction for code and an unchanged proof checkout (spec/app/contributor/item.md, "Nothing is submitted without proof")', () => effect {
-  const comparisons = ["base failure", "head failure", "inline failure", "missing baseline", "red head", "wrong base"]
+  const comparisons = ["base failure", "head failure", "inline failure", "chained check", "missing baseline", "red head", "wrong base"]
   for (const scenario of ["missing", "negative", "modified", "no reproduction", "failed", "unrelated", "no sync", "failed sync", ...comparisons]) {
     const { sim, layer } = funding()
     const boxed = scenario.endsWith("sync")
@@ -1182,7 +1182,7 @@ it.effect('Contributor requires observed passing tests, a failed reproduction fo
       if (!prompt.includes("Work item:") || scenario === "missing") return undefined
       if (beforeAfter) return [
         ...(scenario === "missing baseline" ? [] : [{ command: "pnpm check", output: "Exit code 1\nFAIL README Current phase", failed: true }]),
-        { command: "pnpm check", output: scenario === "red head" ? "1 failed" : "214 passed", failed: scenario === "red head" },
+        { command: scenario === "chained check" ? "gh pr list; pnpm check" : "pnpm check", output: scenario === "red head" ? "1 failed" : "214 passed", failed: scenario === "red head" },
       ]
       const box = /Run every project command there: boat ssh (\S+) -- 'cd (\S+) &&/.exec(prompt)
       if (box) {
