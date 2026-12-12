@@ -153,10 +153,6 @@ function HeroSection() {
           </a>
         </Button>
       </div>
-      <p className="mt-4 text-sm text-muted-foreground">
-        Linux packages are v{appVersion}. The macOS build can be older.{" "}
-        <a href={`${releases}/latest`} className={cn(linkStyle, "underline underline-offset-4")}>Check its version and signing notes</a>
-      </p>
       <Screens />
     </section>
   );
