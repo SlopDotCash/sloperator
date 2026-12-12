@@ -1171,7 +1171,7 @@ it.effect('Contributor checks later pages for an existing human review and decli
 })
 
 it.effect('Contributor requires observed passing tests, a failed reproduction for code and an unchanged proof checkout (spec/app/contributor/item.md, "Nothing is submitted without proof")', () => effect {
-  const comparisons = ["base failure", "head failure", "missing baseline", "red head", "wrong base"]
+  const comparisons = ["base failure", "head failure", "inline failure", "missing baseline", "red head", "wrong base"]
   for (const scenario of ["missing", "negative", "modified", "no reproduction", "failed", "unrelated", "no sync", "failed sync", ...comparisons]) {
     const { sim, layer } = funding()
     const boxed = scenario.endsWith("sync")
@@ -1202,7 +1202,7 @@ it.effect('Contributor requires observed passing tests, a failed reproduction fo
       if (copy && (code || scenario === "modified")) copy.dirty = true
       const command = scenario === "unrelated" ? "echo tests-passed" : "pnpm check"
       const base = scenario === "wrong base" ? "6198c4d61" : copy?.head
-      const observed = `pnpm check. On base ${base}: FAIL (exit 1). After the fix: PASS, 214 checks.${scenario === "head failure" ? " Additional tests failed." : ""}`
+      const observed = `pnpm check. On base ${base}: FAIL (exit 1). After the fix: ${scenario === "inline failure" ? "FAIL" : "PASS, 214 checks"}.${scenario === "head failure" ? " Additional tests failed." : ""}`
       const evidence = `Change types: non-ui\nTest results: ${beforeAfter ? observed : scenario === "negative" ? "not run" : "passed"}\nProof of change: covered`
       return JSON.stringify({ proved: true, command, baseCommand: command, evidence })
     })
@@ -1216,6 +1216,11 @@ it.effect('Contributor requires observed passing tests, a failed reproduction fo
       try Contributor.setOn(true)
       try queueTicks(4)
       const failed = try stages("asi")
+      if (scenario === "negative" || scenario === "missing baseline") {
+        const reason = scenario === "negative" ? "The evidence is empty or reports a check that did not run" : "No matching test reproduced the failure on the base"
+        const messages = logLines(try listed(), "asi", /^(No proof for|Dropped )/)
+        try Effect.try(() => assert.deepStrictEqual(messages.map((message) => message.endsWith(reason)), [true, true]))
+      }
       if (scenario === "base failure") {
         try Effect.try(() => assert.deepStrictEqual([failed, mine(sim, asi).length], [["issue/41 Done proved with a pull request"], 2]))
         continue
