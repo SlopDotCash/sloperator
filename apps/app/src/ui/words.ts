@@ -232,6 +232,8 @@ export const staged: Record<ItemStage, { tone: Tone; label: string }> = {
 
 export type TraceStanding = "Recording" | "Sending" | "Stored" | "StoredOnly" | "Refused" | "Withheld" | "Waiting" | "Queued" | "Here";
 
+export const traceStorageTip = "Automatically upload cleaned traces for new PRs to slop.cash. Storage is private and permanent. Sign-in may open in your browser.";
+
 export const traceShown: Record<TraceStanding, { tone: Tone; label: string }> = {
   Recording: { tone: "Live", label: "Recording" },
   Sending: { tone: "Live", label: "Storing in slop.cash" },

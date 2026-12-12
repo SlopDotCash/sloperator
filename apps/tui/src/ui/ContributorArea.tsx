@@ -88,6 +88,7 @@ export function ContributorArea({ height, active }: { height: number; active: bo
     line: <Text>  <Text color={sharing ? "green" : "gray"}>{sharing ? "[x]" : "[ ]"}</Text> Store contribution traces{waitingCount > 0 ? <Text color="yellow"> · {waitingCount} waiting (4 shows them)</Text> : null}</Text>,
     actions: busy ? [] : [{ key: " ", label: sharing ? "stop storing traces" : "store traces", run: () => void act(Contributor.configure({ traces: !sharing })) }],
   });
+  rows.push({ id: "settings/traces-help", wrap: true, line: <Text color="gray">  {Words.traceStorageTip}</Text> });
   rows.push(...slopRows);
 
   const contributorLog = logs.contributor ?? [];

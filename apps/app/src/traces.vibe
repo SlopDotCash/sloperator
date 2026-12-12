@@ -1,5 +1,6 @@
 // spec/app/traces/index.md, "Story: Store my traces in slop.cash"; spec/app/traces/index.md, "An upload under way is finished or given up, and the trace is not withheld meanwhile"; spec/app/traces/index.md, "A withheld trace that has not been stored can be shared again"; spec/app/traces/index.md, "The copy on this Mac can be discarded, and what slop.cash holds is not touched by that"
 import * as Semaphore from "effect/Semaphore"
+import { Machine as SlopMachine, sameTraceOwner, startForTraces } from "../gen/app__slop.effect.vibe"
 import { Machine as Queue } from "../gen/app__contributor.effect.vibe"
 import { Machine as GitHubMachine } from "../gen/app__github.effect.vibe"
 import type { Event } from "../gen/app__traces.effect.vibe"
@@ -21,6 +22,7 @@ export interface Run {
   readonly pull: number
   readonly transcript: string
   readonly share: boolean
+  readonly author?: string
   readonly kind?: TraceEntry["kind"]
   readonly repo?: string
   readonly url?: string
@@ -39,10 +41,12 @@ export error NotWaiting { id: string }
 
 schema Created { serverRunId: string; state?: string }
 schema Intended { uploadUrl: string }
+schema TraceGrant { githubLogin: string }
+schema PullOwner { user: { login: string } }
 schema Licensed { license: { spdx_id: string } }
 
 const client = "sloperator"
-const clientVersion = "0.1.9"
+const clientVersion = "0.1.10"
 const terms = "private-trace-v4"
 export const mediaOf = (entry: Pick<TraceEntry, "path">) => (entry.path.endsWith(".ndjson") ? sessionContentType : "text/plain")
 const retrySeconds = 60
@@ -323,6 +327,26 @@ effect function sent(entry: TraceEntry, token: string, until: number, size: Meas
   return why
 }
 
+function grantOwner(token: string) {
+  const payload = /^v1\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+$/.exec(token)?.[1]
+  const decoded = Schema.decodeUnknownOption(Schema.StringFromBase64Url)(payload)
+  const claims = Option.flatMap(decoded, Schema.decodeUnknownOption(Schema.fromJsonString(TraceGrant)))
+  return Option.isSome(claims) ? claims.value.githubLogin.toLowerCase() : ""
+}
+
+effect function pullOwner(entry: TraceEntry) {
+  if (entry.author) return entry.author.toLowerCase()
+  if (entry.pull <= 0 || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(entry.repo)) return ""
+  const host = try Host
+  const answer = host.request({
+    method: "GET", url: `https://api.github.com/repos/${entry.repo}/pulls/${entry.pull}`,
+    headers: { accept: "application/vnd.github+json", "user-agent": client }, timeout: 10,
+  }) catch () => undefined
+  if (answer?.status !== 200) return ""
+  const owner = Schema.decodeUnknownOption(PullOwner)(parsed(answer.body))
+  return Option.isSome(owner) ? owner.value.user.login.toLowerCase() : ""
+}
+
 effect function uploading(id: string) {
   const host = try Host
   const entry = try entryOf(id)
@@ -331,12 +355,14 @@ effect function uploading(id: string) {
   const logKey = try traceLogOf(entry)
   const until = try Slop.grantUntil()
   const token = try Slop.bearer()
+  const author = try pullOwner(entry)
+  const owner = sameTraceOwner(author, grantOwner(token))
   const text = try host.read(entry.path)
   const found = try sync(() => leaks(text))
   const size = try sync(() => measured(text))
   const changed = entry.sha256 !== "" && (size.sha256 !== entry.sha256 || size.bytes !== entry.bytes)
-  if (text === "" || changed || found.length > 0) {
-    const why = text === "" ? "its file is gone" : changed ? "the file has changed since it was cleaned" : `the cleaned file still holds ${found.join(", ")}`
+  if (!owner || text === "" || changed || found.length > 0) {
+    const why = !owner ? "The slop.cash sign-in could not be matched to the GitHub pull request author" : text === "" ? "its file is gone" : changed ? "the file has changed since it was cleaned" : `the cleaned file still holds ${found.join(", ")}`
     try send(id, { type: "withhold" })
     try change(id, { why })
     try note(logKey, `The trace of #${entry.pull} stays on this computer: ${why}`, "Bad")
@@ -391,7 +417,7 @@ export effect function capture(run: Run): string!HostFailed!(World | Host) {
     let count = 1
     while (listing.traces.some((each) => each.id === `run-${at}-${count}-trace`)) count += 1
     id = `run-${at}-${count}-trace`
-    const entry: TraceEntry = { id, project: run.project, pull: run.pull || pullOf(url), at, bytes: size.bytes, kind, repo: run.repo ?? run.project, url, node: run.node ?? "", path: `${folder}/${id}.ndjson`, sha256: size.sha256, provider: run.provider ?? "", model: run.model ?? "", why: "", retryAt: 0 }
+    const entry: TraceEntry = { id, author: run.author ?? "", project: run.project, pull: run.pull || pullOf(url), at, bytes: size.bytes, kind, repo: run.repo ?? run.project, url, node: run.node ?? "", path: `${folder}/${id}.ndjson`, sha256: size.sha256, provider: run.provider ?? "", model: run.model ?? "", why: "", retryAt: 0 }
     return { ...listing, traces: [entry, ...listing.traces] }
   })
   try orDie(send(id, { type: "record", share }))
@@ -482,13 +508,25 @@ export effect function recoverOrphaned() {
   }
 }
 
-export effect function tick() {
+const requestedKey = "traces/requested"
+
+effect function markRequested(requested: boolean) {
+  if (((try listed()).kept[requestedKey] !== undefined) === requested) return
+  try edit((directory) => {
+    const { [requestedKey]: _previous, ...kept } = directory.kept
+    return { ...directory, kept: requested ? { ...kept, [requestedKey]: "yes" } : kept }
+  })
+}
+
+effect function drain() {
   const flying = try flyingOf()
   try Slop.tick()
   const now = try seconds()
   const enabled = try sharing()
   const canUpload = enabled && (try Slop.signedIn())
   let stored = 0
+  let queued = false
+  let due = false
   for (const entry of (try listed()).traces) {
     if (entry.kind !== "Contributor" || flying.has(entry.id)) continue
     let state = try held(entry.id)
@@ -499,15 +537,39 @@ export effect function tick() {
       continue
     }
     if (!enabled && canWithhold(state)) try ignore(withhold(entry.id))
-    if (!canUpload || !waitsForSignIn(state) || (entry.retryAt ?? 0) > now) continue
+    if (!enabled || !waitsForSignIn(state)) continue
+    queued = true
+    if ((entry.retryAt ?? 0) > now) continue
+    due = true
+    if (!canUpload) continue
     const outcome = upload(entry.id) catch () => "Waiting" as const
     if (outcome === "Stored") stored += 1
   }
-  return stored
+  if (!queued || canUpload) try markRequested(false)
+  return { stored, due }
+}
+
+export effect function tick() {
+  return (try drain()).stored
+}
+
+export effect function automatic() {
+  const { due } = try drain()
+  if (!due) return
+  const world = try World
+  const signIn = try within(world.slop, effect { return try (try SlopMachine).get() })
+  const requested = (try listed()).kept[requestedKey] !== undefined
+  if (!startForTraces(signIn, try sharing(), due, requested)) return
+  try markRequested(true)
+  try Slop.signIn()
+  try markRequested(false)
+  try tick()
 }
 
 export effect function approve() {
+  try markRequested(true)
   const until = try Slop.signIn()
+  try markRequested(false)
   try edit((directory) => ({ ...directory, traces: directory.traces.map((each) => ({ ...each, retryAt: 0 })) }))
   try tick()
   return until

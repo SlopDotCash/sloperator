@@ -17,7 +17,7 @@ import { Dot, Failed, Out, Row, Screen, Tip, type Tone } from "./bits.tsx";
 import { type Acting, clock, contributorShown, money, providerNames, useAct, useDirectory, useSloperator } from "./here.ts";
 import { LogView } from "./LogView.tsx";
 import { SlopSignIn } from "./SlopSignIn.tsx";
-import { cycleOptions, kinds, pullOf, shownOf, traceAge, traceRef, traceShown, traceSize, useTraceConsent, useWaitingTraces, poolShown, feeAsked, traceChoices } from "./words.ts";
+import { cycleOptions, kinds, pullOf, shownOf, traceAge, traceRef, traceShown, traceSize, traceStorageTip, useTraceConsent, useWaitingTraces, poolShown, feeAsked, traceChoices } from "./words.ts";
 
 function ItemRow({ entry, fees }: { entry: ItemEntry; fees: readonly string[] }) {
   const { world } = useSloperator();
@@ -317,11 +317,13 @@ function SettingsForm({ acting, queueTraces, waitingCount }: { acting: Acting; q
       <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
         <Checkbox
           id="contributor-traces"
+          aria-describedby="contributor-traces-help"
           checked={sharing}
           disabled={busy}
           onCheckedChange={(checked) => void act(Contributor.configure({ traces: checked === true }))}
         />
         <Label htmlFor="contributor-traces">Store contribution traces</Label>
+        <p id="contributor-traces-help" className="w-full text-xs text-muted-foreground">{traceStorageTip}</p>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4 sm:col-span-2">
         <div>
