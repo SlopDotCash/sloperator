@@ -358,7 +358,7 @@ function workAsk(project: FundedEntry, entry: ItemEntry, handle: string, branch:
     "Do not commit, push, open a pull request, comment, or open or claim an issue: Sloperator submits your work once it is proved. If an open pull request by someone else already does this, stop and give its number as takenBy.",
     "Run all install, build, and test commands synchronously and wait for them to finish before outputting your final summary. Never spawn background jobs or exit while commands are still running.",
     `Nothing is submitted without proof. Set proved to false when you could not reproduce the failure or the required tests do not pass; never invent a result. The evidence is plain text, one line per field:\n${evidenceForm}`,
-    "Use direct, separate test commands. Give the exact command for the passing tests as command. For code also give the test that failed before the fix as baseCommand. When using boat, copy only the part after cd and &&.",
+    "Use direct, separate, single-line test commands without shell chains, pipes or redirects. Copy the passing command exactly as command. For code, copy the failing command exactly as baseCommand, even when it is identical. When using boat, copy only the part after cd and &&. Put passing results in Test results and describe the failing baseline in Proof of change.",
     `End with one JSON object and nothing after it: {"proved":true,"summary":"What changed and why, for the description","command":"pnpm check","baseCommand":"pnpm test","evidence":"…","takenBy":0}`,
     workPlace(place),
   ].filter((part) => part !== "").join("\n\n")
@@ -711,7 +711,10 @@ const testFailed = /\b(?:[1-9]\d* (?:tests? )?(?:failed|failures?)|tests? failed
 const testLike = (command: string) => !/[;&|`<>\n]|\$\(|^(?:echo|printf|cat|head|tail|ls|true|false|git)\b/.test(command) && /(?:test|check|verify|spec|lint|build|jest|mocha|tox|prove|rspec|gradle|mvn|xunit|unittest)/i.test(command)
 
 function tested(done: Done, place: Place, command: string, evidence: string, baseCommand?: string) {
-  if (!testLike(command) || (baseCommand !== undefined && !testLike(baseCommand)) || evidence === "" || missingTest.test(evidence) || testFailed.test(evidence.split("Proof of change:")[0] ?? "")) return false
+  if (!testLike(command) || (baseCommand !== undefined && !testLike(baseCommand)) || evidence === "" || missingTest.test(evidence)) return false
+  const results = evidence.split("Proof of change:")[0] ?? ""
+  const fixed = baseCommand === undefined ? results : results.replace(/\bon base ([a-f0-9]{7,64}):\s*fail(?:ed)?\s*\(exit (?:code )?[1-9]\d*\)/i, (report, sha: string) => done.before.startsWith(sha) ? "" : report)
+  if (testFailed.test(fixed)) return false
   const expected = (line: string) => place.boxed ? `boat ssh ${place.name} -- 'cd ${place.there} && ${line}'` : line
   const push = place.boxed && baseCommand !== undefined ? `boat push ${place.name} . --to ${place.there}` : ""
   let reproduced = baseCommand === undefined
