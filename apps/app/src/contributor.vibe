@@ -358,7 +358,7 @@ function workAsk(project: FundedEntry, entry: ItemEntry, handle: string, branch:
     "Do not commit, push, open a pull request, comment, or open or claim an issue: Sloperator submits your work once it is proved. If an open pull request by someone else already does this, stop and give its number as takenBy.",
     "Run all install, build, and test commands synchronously and wait for them to finish before outputting your final summary. Never spawn background jobs or exit while commands are still running.",
     `Nothing is submitted without proof. Set proved to false when you could not reproduce the failure or the required tests do not pass; never invent a result. The evidence is plain text, one line per field:\n${evidenceForm}`,
-    "Use direct, separate test commands. Give the exact command for the passing tests as command. For code also give the test that failed before the fix as baseCommand. When using boat, copy only the part after cd and &&.",
+    "Run each test in its own shell tool call, on one line. Never combine it with setup, git, gh, pipes or redirects. Before reporting success, check that the entire command in the passing tool call matches command. If it was part of a longer command, run the test alone and wait for its result. For code, copy the separate failing command exactly as baseCommand, even when it is identical. When using boat, compare and copy only the part after cd and &&. Put your passing checks in Test results and the failing baseline in Proof of change. Identify independently run checks by who ran them and their actual status. Never count pending checks as passing.",
     `End with one JSON object and nothing after it: {"proved":true,"summary":"What changed and why, for the description","command":"pnpm check","baseCommand":"pnpm test","evidence":"…","takenBy":0}`,
     workPlace(place),
   ].filter((part) => part !== "").join("\n\n")
@@ -710,8 +710,12 @@ const missingTest = /\b(?:not (?:run|tested|executed|reproduced)|did not (?:run|
 const testFailed = /\b(?:[1-9]\d* (?:tests? )?(?:failed|failures?)|tests? failed|exit (?:code )?[1-9]\d*)\b|^FAIL\b/im
 const testLike = (command: string) => !/[;&|`<>\n]|\$\(|^(?:echo|printf|cat|head|tail|ls|true|false|git)\b/.test(command) && /(?:test|check|verify|spec|lint|build|jest|mocha|tox|prove|rspec|gradle|mvn|xunit|unittest)/i.test(command)
 
-function tested(done: Done, place: Place, command: string, evidence: string, baseCommand?: string) {
-  if (!testLike(command) || (baseCommand !== undefined && !testLike(baseCommand)) || evidence === "" || missingTest.test(evidence) || testFailed.test(evidence.split("Proof of change:")[0] ?? "")) return false
+function testProblem(done: Done, place: Place, command: string, evidence: string, baseCommand?: string) {
+  if (!testLike(command) || (baseCommand !== undefined && !testLike(baseCommand))) return "Expected direct single-line test commands"
+  if (evidence === "" || missingTest.test(evidence)) return "The evidence is empty or reports a check that did not run"
+  const results = evidence.split("Proof of change:")[0] ?? ""
+  const headResults = baseCommand === undefined ? results : results.replace(/\bon base ([a-f0-9]{7,64}):\s*fail(?:ed)?\s*\(exit (?:code )?[1-9]\d*\)/i, (report, sha: string) => done.before.startsWith(sha) ? "" : report)
+  if (testFailed.test(headResults) || /:\s*fail(?:ed)?\b/i.test(headResults)) return "The reported test results include a failure"
   const expected = (line: string) => place.boxed ? `boat ssh ${place.name} -- 'cd ${place.there} && ${line}'` : line
   const push = place.boxed && baseCommand !== undefined ? `boat push ${place.name} . --to ${place.there}` : ""
   let reproduced = baseCommand === undefined
@@ -735,7 +739,9 @@ function tested(done: Done, place: Place, command: string, evidence: string, bas
     }
     if (line === expected(command)) passed = reproduced && copied && !failed && !refused
   }
-  return passed
+  if (!reproduced) return "No matching test reproduced the failure on the base"
+  if (!copied) return "The container did not receive the changes after reproduction"
+  return passed ? "" : "No matching test passed on the final change. Run the test in its own shell call"
 }
 
 effect function attemptedIn(project: FundedEntry, entry: ItemEntry, handle: string, state: ItemState) {
@@ -748,7 +754,7 @@ effect function attemptedIn(project: FundedEntry, entry: ItemEntry, handle: stri
     try say(project.id, `Working on ${named(entry)}, attempt ${state.attempts + 1} of ${maxAttempts}`)
     try sendItem(entry.id, { type: "begin" })
   }
-  if (ready.ask === "") return { trace: "", text: "", sha: ready.sha, takenBy: 0, proved: false }
+  if (ready.ask === "") return { trace: "", text: "", sha: ready.sha, takenBy: 0, problem: "The pull request has no readable change" }
   const { done, place } = try ran(project, entry, handle, dir, ready)
   const provider = done.provider
   const startProvider = settings.account !== "" ? directory.accounts.find((each) => each.id === settings.account)?.provider : undefined
@@ -760,7 +766,8 @@ effect function attemptedIn(project: FundedEntry, entry: ItemEntry, handle: stri
     const review = try cleaned((outcome.review ?? "").trim())
     const command = (outcome.command ?? "").trim()
     const trace = try captured(project, entry.number, done, fallbackModel, done.after, false)
-    return { trace, text: `${review}\n\nTest results: ${try cleaned(command)} — ${evidence}\n\nReviewed at ${ready.sha}`, sha: ready.sha, takenBy, proved: outcome.proved && review !== "" && place.boxed && tested(done, place, command, evidence) }
+    const problem = !outcome.proved || review === "" || !place.boxed ? "No verified container review was returned" : testProblem(done, place, command, evidence)
+    return { trace, text: `${review}\n\nTest results: ${try cleaned(command)} — ${evidence}\n\nReviewed at ${ready.sha}`, sha: ready.sha, takenBy, problem }
   }
   const commit = makesCode(entry.kind) ? try Repo.commitAll(handle, dir, entry.title) : ""
   const trace = try captured(project, entry.number, done, fallbackModel, commit || done.after, makesCode(entry.kind))
@@ -774,7 +781,11 @@ effect function attemptedIn(project: FundedEntry, entry: ItemEntry, handle: stri
     : `## Evidence\n\n${evidence}`
   const checked = ready.sha !== "" && done.before === ready.sha && done.after === ready.sha && committed
   const baseCommand = makesCode(entry.kind) ? (outcome.baseCommand ?? "").trim() : undefined
-  return { trace, text, sha: ready.sha, takenBy, proved: outcome.proved && formed(evidence) && checked && tested(done, place, (outcome.command ?? "").trim(), evidence, baseCommand) }
+  const problem = !outcome.proved ? "The agent returned no proof"
+    : !formed(evidence) ? "The evidence is missing required fields"
+    : !checked ? "The checkout or commit did not match the task"
+    : testProblem(done, place, (outcome.command ?? "").trim(), evidence, baseCommand)
+  return { trace, text, sha: ready.sha, takenBy, problem }
 }
 
 effect function attempted(project: FundedEntry, entry: ItemEntry, handle: string, state: ItemState) {
@@ -814,9 +825,10 @@ effect function work(project: FundedEntry, entry: ItemEntry, handle: string) {
     }
     if (attempt === undefined) return
     if (attempt.takenBy > 0 && (try factsOf(project, handle)).pulls.some((pull) => pull.number === attempt.takenBy && pull.author !== handle)) return try overtaken(project, entry)
-    if (!attempt.proved) {
+    if (attempt.problem !== "") {
       const after = try sendItem(entry.id, { type: "failToProve" })
-      return try say(project.id, after.stage === "Dropped" ? `Dropped ${named(entry)}: it could not be proved in ${after.attempts} attempts` : `No proof for ${named(entry)}: one more attempt`, "Bad")
+      const status = after.stage === "Dropped" ? `Dropped ${named(entry)} after ${after.attempts} attempts` : `No proof for ${named(entry)}, one more attempt`
+      return try say(project.id, `${status}: ${attempt.problem}`, "Bad")
     }
     text = attempt.text
     trace = attempt.trace
