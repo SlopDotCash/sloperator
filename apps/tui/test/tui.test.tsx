@@ -433,10 +433,12 @@ it('Turns the contributor on, works the best paid funded project first, shows ea
 
 it('Keeps each run\'s trace, waits for approval on slop.cash before storing one, and lets the person read, withhold, share or remove it (spec/app/traces/index.md, "Story: Store my traces in slop.cash"; spec/app/slop/index.md, "Story: Sign in to slop.cash")', async () => {
   const tui = await contributing();
+  tui.sim.slop.approves = false;
   await tui.press("o");
   tui.loops();
   for (let step = 0; step < 24; step += 1) await tui.time("30 seconds");
   await tui.press("4");
+  expect(tui.sim.host.opened.filter((url) => url.startsWith("https://identity.slop.cash/"))).toHaveLength(1);
   await tui.sees(/traces waiting for upload/);
   await tui.sees(/Waiting .*Waiting for your approval on slop\.cash/);
   await tui.focusOn("traces waiting for upload");

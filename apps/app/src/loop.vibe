@@ -32,7 +32,6 @@ const pruneEvery = 12
 const maxFinishedPulls = 25
 const maxTerminalIssues = 50
 const sleepJumpSeconds = 60
-const tickLimit = Duration.minutes(5)
 const providers: readonly Provider[] = ["Claude", "ChatGPT", "Grok", "Antigravity"]
 
 const whys: Record<Why, string> = {
@@ -90,8 +89,8 @@ effect function once<A, E, R>(flying: Set<string>, name: string, program: A!E!R)
   try ensuring(guarded(name, program), sync(() => flying.delete(name)))
 }
 
-function limited<A, E, R>(program: A!E!R) {
-  return timeoutOrElse(program, { duration: tickLimit, orElse: () => Effect.fail(new Slow({ why: "it took longer than 5 minutes and was stopped" })) })
+function limited<A, E, R>(program: A!E!R, minutes: number = 5) {
+  return timeoutOrElse(program, { duration: Duration.minutes(minutes), orElse: () => Effect.fail(new Slow({ why: `it took longer than ${minutes} minutes and was stopped` })) })
 }
 
 export effect function needsNow(): Need[]!!World {
@@ -274,7 +273,7 @@ export effect function pass(flying: Set<string>, turn: number, tray: Tray) {
   if (turn % ciPollEvery === 0) fork once(flying, "CI poll", limited(Maintainer.pollAllBranches()))
   if (turn > 0 && turn % pruneEvery === 0) fork once(flying, "Prune", limited(pruneHistory()))
   fork once(flying, "Containers", limited(Boat.tick()))
-  fork once(flying, "Traces", limited(Traces.tick()))
+  fork once(flying, "Traces", limited(Traces.automatic(), 7))
   fork guarded("Maintainer", Maintainer.tick())
   fork once(flying, "Contributor", Contributor.tick())
   fork once(flying, "Needs you", announced(tray))

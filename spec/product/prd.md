@@ -649,10 +649,10 @@ trace is kept on the Mac. This happens whatever the option says.
 **Sharing.**
 
 1. A cleaned trace is linked to the pull request its run opened.
-2. Storing needs a slop.cash sign-in that is still good. If there is none, the trace waits on the Mac and Contributor shows an inline prompt ("Waiting for your approval on slop.cash").
-3. When traces wait, the person approves on slop.cash's own page (good for five minutes). The person approves, never the agent. No persistent "Approve on slop.cash" button clutters the screen when nothing is waiting.
-4. What slop.cash grants lasts ten minutes. Everything waiting is stored within that time. Nothing is written after it ends; Sloperator asks again when it next has something to store.
-5. The trace shows as stored.
+2. With sharing on, Sloperator automatically uploads each eligible trace under a valid slop.cash grant. Without one, it opens slop.cash sign-in once when an upload is due. No action is needed in Sloperator.
+3. The sign-in page is good for five minutes. If GitHub or slop.cash requests confirmation, the person decides. Cancellation, failure or timeout keeps the batch local until the person retries or the queue empties. Restarting does not reopen the page for that batch.
+4. Each grant lasts ten minutes. After expiry Sloperator starts a new sign-in only when an upload is due. It never writes with an expired grant.
+5. Verify the grant's GitHub login against the pull request author before sending any trace. A mismatch keeps the trace local. A completed upload shows as stored.
 6. While a trace is on its way it cannot be withheld. What slop.cash accepted shows as stored even if the sign-in ended meanwhile; an upload that failed or was cut short waits again.
 
 **Refused.** slop.cash can refuse a trace: too large, or not in the form it

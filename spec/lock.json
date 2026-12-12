@@ -754,14 +754,19 @@
     },
     "spec/app/slop/index.md": {
       "@document": [
-        "e40d86e2c5bd"
+        "5d6eba0eba27"
       ],
       "## Story: Sign in to slop.cash": [
-        "261417d78973"
+        "d3b2faaf0600"
       ],
       "Story: Sign in to slop.cash / The sign-in is absent, waiting for my approval, or granted until a time": [
         "e96c87ebd4d1",
         "fbf588cac404"
+      ],
+      "Story: Sign in to slop.cash / Start sign-in once for eligible traces waiting to upload": [
+        "4c01c3937863",
+        "0d1f75aa4660",
+        "5c66a2cf4f7b"
       ],
       "Story: Sign in to slop.cash / A grant ends at its time, and nothing is written after it": [
         "e3b0c44298fc",

@@ -3,15 +3,15 @@
 Whether Sloperator may write to slop.cash for the person: record a run and
 store its trace. Reading the funded projects needs no sign-in. slop.cash
 signs a person in through GitHub, on its own page, and what it grants lasts
-ten minutes; Sloperator asks again on the Contributor screen only when
-contribution traces wait to be stored, and the person, never the agent,
-approves each time.
+ten minutes. When an eligible trace is due, Sloperator starts sign-in
+automatically if needed. GitHub and slop.cash decide whether the person
+needs to interact with the page. Sloperator never answers on their behalf.
 Why: [PRD, Traces](../../product/prd.md#traces).
 
 ## Story: Sign in to slop.cash
 
-> As a contributor, I want to approve Sloperator on slop.cash's own page, so
-> that my runs and traces are recorded under my name.
+> As a contributor, I want Sloperator to upload eligible traces automatically
+> under my name, with slop.cash handling sign-in when needed.
 
 ### The sign-in is absent, waiting for my approval, or granted until a time
 
@@ -33,6 +33,26 @@ pure def canGrant(s: Slop, until: int): bool = s.link == Asking and until > 0
 pure def grant(s: Slop, until: int): Slop = { link: Granted, until: until }
 pure def canGiveUp(s: Slop): bool = s.link == Asking
 pure def giveUp(s: Slop): Slop = { ...s, link: SignedOut }
+```
+
+### Start sign-in once for eligible traces waiting to upload
+
+When sharing is on, a cleaned and linked contribution that is due for
+upload starts sign-in automatically if there is no grant or sign-in in
+progress. One request covers all waiting traces. A cancelled, failed or
+expired request leaves them here for a manual retry, even across restarts.
+A grant or an empty queue clears that reminder. Only slop.cash can grant
+access. Before any upload, the GitHub login on the grant must match the
+pull request author. An unknown or different login keeps the trace local.
+
+```quint
+pure def sameTraceOwner(author: str, login: str): bool =
+  author != "" and author == login
+pure def startForTraces(s: Slop, sharing: bool, due: bool, requested: bool): bool =
+  canAsk(s) and sharing and due and not(requested)
+pure def lawOnlyAskOnceForEligibleTraces(s: Slop, sharing: bool, due: bool, requested: bool): bool =
+  startForTraces(s, sharing, due, requested) implies
+    (s.link == SignedOut and sharing and due and not(requested))
 ```
 
 ### A grant ends at its time, and nothing is written after it

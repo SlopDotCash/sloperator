@@ -199,7 +199,8 @@ function signIns(slop: SimSlop, ask: Ask, at: number): Answer | undefined {
     const expires = slop.assertions.get(header);
     slop.assertions.delete(header);
     if (expires === undefined || at >= expires) return refused(401, "unauthorized", "Identity authentication failed");
-    const token = `sim-slop-session-${slop.sessions.size + 1}`;
+    const payload = btoa(JSON.stringify({ githubLogin: slop.login })).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    const token = `v1.${payload}.session-${slop.sessions.size + 1}`;
     slop.sessions.set(token, at + sessionSeconds * 1000);
     return answered({ token, tokenType: "Bearer", expiresAt: new Date(at + sessionSeconds * 1000).toISOString() });
   }

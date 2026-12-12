@@ -522,7 +522,7 @@ effect function surveyed(project: FundedEntry, handle: string) {
   try Repo.checkOutBranch(handle, dir, project.base)
   const facts = try factsOf(project, handle)
   const done = try asked(project, handle, dir, inventoryAsk(project, handle, facts), true, unplaced)
-  try captured(project, 0, done, "", done.after, false)
+  try captured(project, handle, 0, done, "", done.after, false)
   const said = Schema.decodeUnknownOption(Inventory)(lastObject(done.text))
   if (Option.isNone(said)) throw new Held({ why: "the inventory was not readable" })
   const blank = { evidence: "", result: "", trace: "" }
@@ -654,10 +654,10 @@ effect function submitted(project: FundedEntry, entry: ItemEntry, facts: Facts, 
   }
 }
 
-effect function captured(project: FundedEntry, number: number, done: Done, fallbackModel: string, endCommit: string, eligible: boolean) {
+effect function captured(project: FundedEntry, handle: string, number: number, done: Done, fallbackModel: string, endCommit: string, eligible: boolean) {
   const settings = (try listed()).contributor
   return Traces.capture({
-    project: slopIdOf(project.id), repo: project.repo, pull: number, transcript: done.transcript, share: eligible && settings.traces, kind: "Contributor", url: "",
+    project: slopIdOf(project.id), repo: project.repo, author: handle, pull: number, transcript: done.transcript, share: eligible && settings.traces, kind: "Contributor", url: "",
     provider: done.provider, model: done.model || fallbackModel, account: done.account, checkout: done.checkout, startCommit: done.before, endCommit,
   }) catch effect (error) => {
     try note(logOf(project.id), `The trace could not be saved: ${error.why}`, "Bad")
@@ -765,12 +765,12 @@ effect function attemptedIn(project: FundedEntry, entry: ItemEntry, handle: stri
   if (entry.kind === "Review") {
     const review = try cleaned((outcome.review ?? "").trim())
     const command = (outcome.command ?? "").trim()
-    const trace = try captured(project, entry.number, done, fallbackModel, done.after, false)
+    const trace = try captured(project, handle, entry.number, done, fallbackModel, done.after, false)
     const problem = !outcome.proved || review === "" || !place.boxed ? "No verified container review was returned" : testProblem(done, place, command, evidence)
     return { trace, text: `${review}\n\nTest results: ${try cleaned(command)} — ${evidence}\n\nReviewed at ${ready.sha}`, sha: ready.sha, takenBy, problem }
   }
   const commit = makesCode(entry.kind) ? try Repo.commitAll(handle, dir, entry.title) : ""
-  const trace = try captured(project, entry.number, done, fallbackModel, commit || done.after, makesCode(entry.kind))
+  const trace = try captured(project, handle, entry.number, done, fallbackModel, commit || done.after, makesCode(entry.kind))
   const committed = makesCode(entry.kind) ? commit !== "" : try Repo.isClean(handle, dir)
   const wanted = project.wanted.includes(entry.url) ? `Slop-Wanted: ${entry.url}\n\n` : ""
   const closing = entry.kind === "Issue" ? `Closes #${entry.number}\n\n` : ""

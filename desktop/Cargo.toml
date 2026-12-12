@@ -1,6 +1,6 @@
 [package]
 name = "sloperator"
-version = "0.1.9"
+version = "0.1.10"
 description = "Sloperator desktop host"
 edition = "2021"
 rust-version = "1.85"

@@ -1481,10 +1481,10 @@ const transcript = jsonl([
   { type: "result", subtype: "success", is_error: false, result: "Done" },
 ])
 
-const contribution = { project: "asi", repo: "SlopDotCash/asi", pull: 7, url: "https://github.com/SlopDotCash/asi/pull/7", node: "PR_kwDOSlop7", kind: "Contributor" as const, provider: "Claude", model: "claude-fable-5", account: "claude-00000001", checkout: root, startCommit: started, endCommit: ended, transcript, share: true }
+const contribution = { author: me, project: "asi", repo: "SlopDotCash/asi", pull: 7, url: "https://github.com/SlopDotCash/asi/pull/7", node: "PR_kwDOSlop7", kind: "Contributor" as const, provider: "Claude", model: "claude-fable-5", account: "claude-00000001", checkout: root, startCommit: started, endCommit: ended, transcript, share: true }
 
 const exported = [
-  { format: "slop-session-v1", source: "client-file", client: "sloperator", detectedClient: "claude-code", clientVersion: "0.1.9", provider: "Claude", model: "claude-fable-5", repository: "SlopDotCash/asi", startCommit: started, endCommit: ended, startedAt: at(1), endedAt: at(9), cleaner: "slop-session-cleaner-1", licence: "MIT", repoFilesKept: true, contentGuard: "capped", counts: { OUTSIDE_REPO: 1, SOURCE: 4, CREDENTIAL: 3, EMAIL: 1 }, rules: "https://slop.cash/protocol/private-trace-v4.md" },
+  { format: "slop-session-v1", source: "client-file", client: "sloperator", detectedClient: "claude-code", clientVersion: "0.1.10", provider: "Claude", model: "claude-fable-5", repository: "SlopDotCash/asi", startCommit: started, endCommit: ended, startedAt: at(1), endedAt: at(9), cleaner: "slop-session-cleaner-1", licence: "MIT", repoFilesKept: true, contentGuard: "capped", counts: { OUTSIDE_REPO: 1, SOURCE: 4, CREDENTIAL: 3, EMAIL: 1 }, rules: "https://slop.cash/protocol/private-trace-v4.md" },
   { t: at(1), kind: "user", text: "Fix #41: retry the planner when a tool call times out" },
   { t: at(2), kind: "assistant", text: "I will reproduce it in src/planner.ts first." },
   { t: at(2), kind: "assistant", text: "[REDACTED:OUTSIDE_REPO]" },
@@ -1558,6 +1558,52 @@ it.effect('Approve on slop.cash, let the ten minutes pass, and store a waiting t
         [1, trace("Stored", true, true), [{ project: "asi", pulls: [contribution.url], finalized: true, structure: "session_export", doubling: "eligible", leaked: false }]],
       ],
     ))
+  }
+  const automatic = try sync(() => simulation())
+  const pages = () => automatic.host.opened.filter((url) => url.startsWith("https://identity.slop.cash/")).length
+  const storage = try sync(() => memoryStorage())
+  provide fresh(automatic, storage) {
+    try signedInClaude(automatic)
+    const kept = try Traces.capture({ ...contribution, share: false })
+    const unlinked = try Traces.capture({ ...contribution, url: "" })
+    try Traces.capture({ project: "asi", pull: 1, transcript, share: true })
+    const loop = fork run()
+    try TestClock.adjust("10 seconds")
+    try Effect.try(() => assert.deepStrictEqual([pages(), sent(automatic)], [0, []]))
+    const unknown = try Traces.capture({ ...contribution, author: "", pull: 191, url: "https://github.com/SlopDotCash/asi/pull/191", node: "PR_kwDOSlop191" })
+    const other = try Traces.capture({ ...contribution, author: "different-author", pull: 10, url: "https://github.com/SlopDotCash/asi/pull/10", node: "PR_kwDOSlop10" })
+    const first = try Traces.capture({ ...contribution, author: me.toUpperCase() })
+    const second = try Traces.capture({ ...contribution, pull: 8, url: "https://github.com/SlopDotCash/asi/pull/8", node: "PR_kwDOSlop8" })
+    try TestClock.adjust("20 seconds")
+    const stored = [pages(), (try traceNow(first)).stage, (try traceNow(second)).stage, (try traceNow(kept)).stage, (try traceNow(unlinked)).stage, sent(automatic).length]
+    try Effect.try(() => assert.deepStrictEqual(stored, [1, "Stored", "Stored", "Kept", "Cleaned", 2]))
+    const mismatch = [(try traceNow(unknown)).share, (try traceNow(other)).share, (try listed()).traces.find((entry) => entry.id === other)?.why]
+    try Effect.try(() => assert.deepStrictEqual(mismatch, [false, false, "The slop.cash sign-in could not be matched to the GitHub pull request author"]))
+    try TestClock.adjust("610 seconds")
+    try Effect.try(() => assert.strictEqual(pages(), 1))
+    automatic.slop.approves = false
+    try Traces.link(unlinked, "https://github.com/SlopDotCash/asi/pull/9", "PR_kwDOSlop9")
+    try TestClock.adjust("10 seconds")
+    const asking = (try slopNow()).link
+    try Slop.giveUp()
+    try TestClock.adjust("20 seconds")
+    const cancelled = [asking, pages(), (try slopNow()).link, try Traces.waiting(unlinked), sent(automatic).length]
+    try Effect.try(() => assert.deepStrictEqual(cancelled, ["Asking", 2, "SignedOut", true, 2]))
+    try Fiber.interrupt(loop)
+    const world = try World
+    try sync(() => world.directory.flush())
+  }
+  provide fresh(automatic, storage) {
+    automatic.slop.approves = true
+    const loop = fork run()
+    try TestClock.adjust("15 seconds")
+    try Effect.try(() => assert.deepStrictEqual([pages(), sent(automatic).length], [2, 2]))
+    try approved()
+    try TestClock.adjust("10 seconds")
+    try Fiber.interrupt(loop)
+    const resumed = (try listed()).traces.find((entry) => entry.node === "PR_kwDOSlop9")?.id ?? ""
+    const retried = [pages(), (try traceNow(resumed)).stage, sent(automatic).length]
+    try Effect.try(() => assert.deepStrictEqual(retried, [3, "Stored", 3]))
   }
 })
 
@@ -1947,7 +1993,7 @@ it.effect('Contributor runs end to end into eligible slop.cash session exports a
       const after = try Repo.commitAll(me, dir, `Vendor ${provider}`)
       const traceId = try Traces.capture({
         project: "asi", repo: asi, pull: pullNumber, url: `https://github.com/${asi}/pull/${pullNumber}`, node: `PR_Vendor${pullNumber}`,
-        kind: "Contributor", provider, model: done.model, account: done.account, checkout: dir, startCommit: done.before, endCommit: after, transcript: done.transcript, share: true,
+        kind: "Contributor", author: me, provider, model: done.model, account: done.account, checkout: dir, startCommit: done.before, endCommit: after, transcript: done.transcript, share: true,
       })
       const run = sim.slop.runs.find((each) => each.pulls.includes(`https://github.com/${asi}/pull/${pullNumber}`))
       const head = parsed((run?.trace ?? "").split("\n")[0] ?? "") as Record<string, unknown>
@@ -2266,9 +2312,14 @@ it.effect('CLI checks treat an unconfigured git shim as missing, installCli inst
     try GitHub.takeFromThisMac("ada-lovelace")
     try sync(() => revokeGitHub(sim.github, "ada-lovelace"))
     try ignore(GitHub.github("ada-lovelace", "GET", "/user"))
+    sim.slop.approves = false
     try Traces.capture(contribution)
     const loop = fork run()
     try TestClock.adjust("1 second")
+    const asking = (try slopNow()).link
+    try Effect.try(() => assert.strictEqual(asking, "Asking"))
+    try Slop.giveUp()
+    try TestClock.adjust("5 seconds")
     try Fiber.interrupt(loop)
     const areas = (try listed()).needs.map((need) => [need.key, need.area])
     try Effect.try(() => assert.deepStrictEqual(
