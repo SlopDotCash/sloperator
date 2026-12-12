@@ -26,26 +26,6 @@ const APPIMAGE_ONLY: &[&str] = &[
 const PTY_COLUMNS: u32 = 1000;
 const PTY_ROWS: u32 = 50;
 const TRAY_WAIT: Duration = Duration::from_millis(300);
-const GH_MISSING: &str = "curl or wget is required to download gh (install gh with your distribution's package manager, for example `sudo apt install gh`, or from https://cli.github.com)";
-const GH_RECIPE: &str = r#"set -eu
-if command -v curl >/dev/null 2>&1; then
-  fetch() { curl -fsSL "$1"; }
-  moved() { curl -fsSI -o /dev/null -w '%{redirect_url}' "$1"; }
-elif command -v wget >/dev/null 2>&1; then
-  fetch() { wget -qO- "$1"; }
-  moved() { wget --max-redirect=0 -S --spider "$1" 2>&1 | sed -n 's/^ *[Ll]ocation: *//p' | tr -d '\r' | head -n 1; }
-else echo "curl or wget is required to download gh" >&2; exit 1
-fi
-case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; armv7l|armv6l) arch=armv6 ;; *) echo "no gh build for $(uname -m)" >&2; exit 1 ;; esac
-tag="$(moved https://github.com/cli/cli/releases/latest)"
-version="${tag##*/tag/v}"
-case "$version" in ''|*[!0-9.]*) echo "could not read the latest gh version from '$tag'" >&2; exit 1 ;; esac
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-fetch "https://github.com/cli/cli/releases/download/v${version}/gh_${version}_linux_${arch}.tar.gz" | tar -xz -C "$work"
-mkdir -p "$HOME/.local/bin"
-install -m 0755 "$work/gh_${version}_linux_${arch}/bin/gh" "$HOME/.local/bin/gh"
-"$HOME/.local/bin/gh" --version"#;
 
 fn stat_fields(pid: i32) -> Option<Vec<String>> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -243,24 +223,60 @@ pub fn app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<(
     Ok(())
 }
 
-pub fn gh_fallback(path: &str) -> Result<super::InstallSpec, Failure> {
-    if super::locate_tool("curl", path).is_none() && super::locate_tool("wget", path).is_none() {
-        return Err(Failure {
-            reason: "Missing",
-            why: GH_MISSING.to_owned(),
-        });
+pub fn git_help(manager: &str) -> Failure {
+    let command = match manager {
+        "/usr/bin/apt-get" => "sudo apt install git",
+        "/usr/bin/dnf" => "sudo dnf install git",
+        "/usr/bin/pacman" => "sudo pacman -S git",
+        "/usr/bin/zypper" => "sudo zypper install git",
+        _ => {
+            return Failure {
+                reason: "Missing",
+                why: "Install git with your distribution's package manager, then check again"
+                    .into(),
+            }
+        }
+    };
+    Failure {
+        reason: "Missing",
+        why: format!("Run `{command}` in a terminal, then check again"),
+    }
+}
+
+fn git_install(
+    graphical: bool,
+    executable: impl Fn(&Path) -> bool,
+) -> Result<super::InstallSpec, Failure> {
+    let recipes: &[(&str, &[&str])] = &[
+        ("/usr/bin/apt-get", &["install", "-y", "--no-remove", "git"]),
+        ("/usr/bin/dnf", &["install", "-y", "git"]),
+        ("/usr/bin/pacman", &["-S", "--needed", "--noconfirm", "git"]),
+        ("/usr/bin/zypper", &["--non-interactive", "install", "git"]),
+    ];
+    let Some(&(manager, args)) = recipes
+        .iter()
+        .find(|(program, _)| executable(Path::new(program)))
+    else {
+        return Err(git_help(""));
+    };
+    if !graphical || !executable(Path::new(super::PKEXEC)) {
+        return Err(git_help(manager));
     }
     Ok(super::InstallSpec {
-        program: "/bin/sh".into(),
-        args: vec!["-c".to_owned(), GH_RECIPE.to_owned()],
+        program: super::PKEXEC.into(),
+        args: ["--disable-internal-agent", manager]
+            .into_iter()
+            .chain(args.iter().copied())
+            .map(str::to_owned)
+            .collect(),
     })
 }
 
 pub fn git_fallback() -> Result<super::InstallSpec, Failure> {
-    Err(Failure {
-        reason: "Missing",
-        why: "install git with your distribution's package manager (for example `sudo apt install git` or `sudo dnf install git`)".to_owned(),
-    })
+    let graphical = ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()));
+    git_install(graphical, super::runs)
 }
 
 pub fn open_url(target: &str) -> Result<(), Failure> {
@@ -417,6 +433,7 @@ mod tests {
 
     #[test]
     fn gh_fallback_needs_curl_or_wget() {
+        use crate::gh_fallback;
         let empty =
             std::env::temp_dir().join(format!("sloperator-gh-empty-{}", std::process::id()));
         std::fs::create_dir_all(&empty).expect("dir");
@@ -429,6 +446,30 @@ mod tests {
         let plan = gh_fallback(&empty.to_string_lossy()).expect("wget is enough");
         assert_eq!(plan.program, std::path::PathBuf::from("/bin/sh"));
         let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    #[test]
+    fn git_requires_a_desktop_prompt_and_a_system_package_manager() {
+        for (manager, manual) in [
+            ("/usr/bin/apt-get", "sudo apt install git"),
+            ("/usr/bin/dnf", "sudo dnf install git"),
+            ("/usr/bin/pacman", "sudo pacman -S git"),
+            ("/usr/bin/zypper", "sudo zypper install git"),
+        ] {
+            let installed =
+                |file: &Path| file == Path::new(manager) || file == Path::new("/usr/bin/pkexec");
+            let plan = git_install(true, installed).expect("desktop package manager");
+            assert_eq!(plan.program, Path::new("/usr/bin/pkexec"));
+            assert_eq!(&plan.args[..2], ["--disable-internal-agent", manager]);
+            assert_eq!(plan.args.last().map(String::as_str), Some("git"));
+            let headless = git_install(false, installed).expect_err("no graphical desktop");
+            assert_eq!(headless.reason, "Missing");
+            assert!(headless.why.contains(manual));
+            let no_prompt =
+                git_install(true, |file| file == Path::new(manager)).expect_err("no pkexec");
+            assert_eq!(no_prompt, headless);
+        }
+        assert!(git_install(true, |file| file.starts_with("/home")).is_err());
     }
 
     #[test]

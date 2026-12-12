@@ -11,10 +11,11 @@ import { useStates } from "./states.ts";
 
 type Cli = Engine.Cli;
 
-function cliRow(program: Cli, tools: CliTools, emphasized: boolean): Row {
+function cliRow(program: Cli, tools: CliTools, emphasized: boolean, refresh?: () => Promise<readonly string[]>): Row {
   const entry = tools.state[program];
   const installed = entry.cli.path !== "";
   const actions: Action[] = [];
+  const check = () => { void tools.check(program).then(() => refresh?.()); };
   let line;
   if (entry.phase === "installing") {
     line = <Text><Said tone="Live">◌</Said> {program} installing… <Text color="gray">{entry.line}</Text></Text>;
@@ -23,15 +24,16 @@ function cliRow(program: Cli, tools: CliTools, emphasized: boolean): Row {
     line = <Text><Said tone="Idle">◌</Said> {program} checking…</Text>;
   } else if (installed) {
     line = <Text><Dot tone="Ok" /> {program} <Text color="green">installed</Text></Text>;
-    actions.push({ key: "c", label: `check ${program} again`, run: () => { void tools.check(program); } });
+    actions.push({ key: "c", label: `check ${program} again`, run: check });
   } else {
     const failed = entry.phase === "failed";
     const opened = entry.phase === "installed" && entry.output !== "";
-    line = <Text><Dot tone={failed ? "Bad" : "Warn"} /> {program} <Text color={failed ? "red" : emphasized || opened ? "yellow" : "gray"}>{failed ? entry.error || "install failed" : opened ? `Installer opened: ${entry.output.split("\n")[0] ?? ""} Finish it, then c checks again` : emphasized ? `${program} is needed for this` : "not installed"}</Text></Text>;
-    actions.push({ key: "i", label: failed ? `retry install ${program}` : `install ${program}`, run: () => { void tools.install(program); } });
-    actions.push({ key: "c", label: "check again", run: () => { void tools.check(program); } });
+    const missing = program === "git" ? "needed for repository work" : "needed for this";
+    line = <Text><Dot tone={failed ? "Bad" : "Warn"} /> {program} <Text color={failed ? "red" : emphasized || opened ? "yellow" : "gray"}>{failed ? entry.error || "install failed" : opened ? `Installer opened: ${entry.output.split("\n")[0] ?? ""} Finish it, then c checks again` : emphasized ? missing : "not installed"}</Text></Text>;
+    actions.push({ key: "i", label: failed ? `retry install ${program}` : `install ${program}`, run: () => { void tools.install(program).then((result) => { if (result.ok) void refresh?.(); }); } });
+    actions.push({ key: "c", label: "check again", run: check });
   }
-  return { id: `cli/${program}`, line, actions };
+  return { id: `cli/${program}`, line, actions, wrap: !installed && (entry.phase === "failed" || entry.output !== "") };
 }
 
 function standingOf(state: AccountSpec.Account, active: boolean) {
@@ -79,7 +81,7 @@ export function AccountsArea({ height, active }: { height: number; active: boole
 
   const rows: Row[] = [];
   const canStartSignIn = !acting.busy && !signing.busy && !gh.signingIn && github.can({ type: "startSignIn" });
-  const availableGh = localGh.handles.filter((handle) => !githubEntries.some((entry) => entry.handle === handle));
+  const availableGh = localGh.handles;
   const importFromGh = async (handle: string) => {
     signing.clear();
     const done = await signing.act(GitHub.takeFromThisMac(handle));
@@ -90,7 +92,6 @@ export function AccountsArea({ height, active }: { height: number; active: boole
     void signing.act(GitHub.signIn());
   };
   const githubActions: Action[] = [];
-  if (canStartSignIn) githubActions.push({ key: "s", label: "sign in with GitHub", run: startOAuth });
   if (canStartSignIn && availableGh.length > 0) {
     githubActions.push({
       key: "u",
@@ -101,9 +102,22 @@ export function AccountsArea({ height, active }: { height: number; active: boole
       },
     });
   }
-  if (tools.state.gh.cli.path !== "") githubActions.push({ key: "c", label: localGh.checking ? "checking gh…" : "check gh", run: () => { void localGh.refresh(); } });
+  if (canStartSignIn) githubActions.push({ key: "s", label: "sign in with GitHub", run: startOAuth });
+  if (tools.state.gh.phase !== "installing") githubActions.push({ key: "c", label: localGh.checking ? "checking gh…" : "check gh", run: () => { void tools.check("gh").then(localGh.refresh); } });
   rows.push({ id: "github", heading: false, line: <Text bold>GitHub <Text color="gray">{githubEntries.length === 0 ? "· no account yet" : `· ${githubEntries.length} ${githubEntries.length === 1 ? "account" : "accounts"}`}</Text></Text>, actions: githubActions });
-  for (const program of Engine.githubClis) rows.push(cliRow(program, tools, false));
+  if (canStartSignIn && !localGh.checking && tools.state.gh.checked && tools.state.gh.phase !== "installing") {
+    const useGh = availableGh.length > 0 || !githubEntries.some((entry) => entry.via === "Cli" && !gh.lapsed.includes(entry.handle));
+    if (useGh) {
+      const command = tools.state.gh.cli.path.endsWith("/.local/bin/gh") ? "~/.local/bin/gh" : "gh";
+      const hint = availableGh.length > 0
+        ? "Press u to use your GitHub account from gh."
+        : tools.state.gh.cli.path === ""
+          ? "Select gh below and press i to install it."
+          : `Run ${command} auth login in another terminal, then press c on GitHub.`;
+      rows.push({ id: "github/hint", wrap: true, line: <Text>  {hint} <Text color="gray">Press s for browser sign-in.</Text></Text> });
+    }
+  }
+  for (const program of Engine.githubClis) rows.push(cliRow(program, tools, program === "git", program === "gh" ? localGh.refresh : undefined));
   if (gh.signingIn || signing.busy) {
     const cancel = () => {
       if (github.can({ type: "abandonSignIn" })) void acting.act(GitHub.abandonSignIn());
@@ -112,7 +126,7 @@ export function AccountsArea({ height, active }: { height: number; active: boole
     rows.push({
       id: "github/signing",
       wrap: true,
-      line: <Text><Said tone="Live">◌</Said> {githubPairing.url !== "" ? <>Finish the GitHub sign-in in your browser: <Text color="cyan">{githubPairing.url}</Text>{githubPairing.code !== "" ? <> · code <Text bold>{githubPairing.code}</Text></> : null}</> : "Starting GitHub sign-in via app.slop.cash…"}</Text>,
+      line: <Text><Said tone="Live">◌</Said> {githubPairing.url !== "" ? <>Finish the GitHub sign-in in your browser: <Text color="cyan">{githubPairing.url}</Text>{githubPairing.code !== "" ? <> · code <Text bold>{githubPairing.code}</Text></> : null}</> : "Checking your GitHub sign-in…"}</Text>,
       actions: [
         ...(githubPairing.url !== "" ? [{ key: "o", label: "open the browser again", run: () => { engine.runFork(Engine.opened(githubPairing.url)); } }] : []),
         { key: "x", label: "cancel the sign-in", run: cancel },
@@ -120,7 +134,6 @@ export function AccountsArea({ height, active }: { height: number; active: boole
     });
   }
   rows.push(...failureRow("github", signing.failed || acting.failed, signing.failed ? signing.why : acting.why));
-  if (githubEntries.length === 0) rows.push({ id: "github/none", line: <Text color="gray">  Sign in so Sloperator can review and merge as you.</Text> });
   for (const { handle, name, via } of githubEntries) {
     const lapsed = gh.lapsed.includes(handle);
     const isActive = handle === gh.active;

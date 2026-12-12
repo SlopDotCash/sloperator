@@ -348,13 +348,13 @@
     },
     "spec/app/github/index.md": {
       "@document": [
-        "dc5b614b2995"
+        "b57c3d24c460"
       ],
       "## Story: Add a GitHub account": [
         "b6125a61eca3"
       ],
       "Story: Add a GitHub account / The record is how many accounts are signed in, the active one, and a sign-in in progress": [
-        "697c79ae8503",
+        "9d0e5bc21db8",
         "7d9acd482a16"
       ],
       "Story: Add a GitHub account / One sign-in runs at a time, and the person can abandon it": [

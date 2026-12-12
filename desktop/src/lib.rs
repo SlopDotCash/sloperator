@@ -34,6 +34,7 @@ const PATH_WAIT_INTERACTIVE: Duration = Duration::from_secs(8);
 const PATH_RETRY: Duration = Duration::from_secs(60);
 const ANSWER_WAIT: u64 = 30;
 const INSTALL_TIMEOUT: u64 = 300;
+const PKEXEC: &str = "/usr/bin/pkexec";
 const MIN_REQUEST_TIMEOUT_SECS: u64 = 1;
 const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 60;
 const MAX_REQUEST_TIMEOUT_SECS: u64 = 600;
@@ -505,6 +506,19 @@ fn is_installable_program(program: &str) -> bool {
     )
 }
 
+fn gh_fallback(path: &str) -> Result<InstallSpec, Failure> {
+    if locate_tool("curl", path).is_none() && locate_tool("wget", path).is_none() {
+        return Err(Failure {
+            reason: "Missing",
+            why: "Install curl or wget to download gh, or install it from https://cli.github.com and check again".into(),
+        });
+    }
+    Ok(InstallSpec {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), include_str!("gh-install.sh").into()],
+    })
+}
+
 fn install_plan(program: &str, path: &str) -> Result<InstallSpec, Failure> {
     match program {
         "gh" => {
@@ -514,7 +528,7 @@ fn install_plan(program: &str, path: &str) -> Result<InstallSpec, Failure> {
                     args: vec!["install".to_owned(), "gh".to_owned()],
                 })
             } else {
-                platform::gh_fallback(path)
+                gh_fallback(path)
             }
         }
         "git" => {
@@ -1577,11 +1591,18 @@ async fn run_install(
     let spec = install_plan(program, &path)?;
     let mut process = Command::new(&spec.program);
     platform::clean_env(&mut process);
+    if spec.program == Path::new(PKEXEC) {
+        process
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+    } else {
+        process
+            .env("PATH", &path)
+            .env("HOMEBREW_NO_AUTO_UPDATE", "1")
+            .env("NONINTERACTIVE", "1");
+    }
     process
         .args(&spec.args)
-        .env("PATH", &path)
-        .env("HOMEBREW_NO_AUTO_UPDATE", "1")
-        .env("NONINTERACTIVE", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1687,8 +1708,13 @@ async fn run_install(
             }
         }
     };
+    let code = status?;
+    #[cfg(target_os = "linux")]
+    if spec.program == Path::new(PKEXEC) && code == 127 {
+        return Err(platform::git_help(&spec.args[1]));
+    }
     Ok(Ran {
-        code: status?,
+        code,
         out: take_bounded_string(&out),
         err: take_bounded_string(&err),
     })
@@ -2727,6 +2753,44 @@ mod tests {
     }
 
     #[test]
+    fn gh_download_rejects_an_invalid_checksum_before_replacing_the_executable() {
+        let home = TempDir::new("gh-download");
+        let bin = home.path.join(".local/bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let target = bin.join("gh");
+        std::fs::write(&target, "original").expect("existing file");
+        let curl = bin.join("curl");
+        std::fs::write(
+            &curl,
+            r#"#!/bin/sh
+case "$*" in
+  */latest) echo https://github.com/cli/cli/releases/tag/v2.0.0 ;;
+  *checksums.txt) echo "invalid" ;;
+  *) echo "not a release" ;;
+esac
+"#,
+        )
+        .expect("release boundary");
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let plan = install_plan("gh", &bin.to_string_lossy()).expect("unprivileged installer");
+        assert_eq!(plan.program, Path::new("/bin/sh"));
+        let result = std::process::Command::new(&plan.program)
+            .args(plan.args)
+            .env_clear()
+            .env("HOME", &home.path)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .expect("gh installer");
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("checksum"));
+        assert_eq!(
+            std::fs::read_to_string(target).expect("previous gh"),
+            "original"
+        );
+        assert_eq!(std::fs::read_dir(bin).expect("bin").count(), 2);
+    }
+
+    #[test]
     fn install_plan_enforces_allowlist_and_resolves_recipes() {
         let empty_dir = TempDir::new("install-empty");
         let empty_path = empty_dir.path.to_string_lossy().into_owned();
@@ -2766,10 +2830,7 @@ mod tests {
                 args: vec!["install".into(), "gh".into()],
             }
         );
-        assert_eq!(
-            install_plan("gh", &empty_path),
-            platform::gh_fallback(&empty_path)
-        );
+        assert_eq!(install_plan("gh", &empty_path), gh_fallback(&empty_path));
         assert_eq!(
             install_plan("git", &tools_path).expect("git with brew"),
             InstallSpec {

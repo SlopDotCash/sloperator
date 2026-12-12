@@ -106,7 +106,9 @@ function GitHubSection({
   if (!state) return null;
 
   const waiting = state.signingIn || signing.busy;
-  const availableGh = localGh.handles.filter((handle) => !accounts.some((entry) => entry.handle === handle));
+  const ghPath = tools.state.gh.cli.path;
+  const hasGh = ghPath !== "";
+  const availableGh = hasGh ? localGh.handles.filter((handle) => !accounts.some((entry) => entry.handle === handle)) : [];
   const canStartSignIn = !acting.busy && !signing.busy && !state.signingIn && can({ type: "startSignIn" });
 
   const startOAuth = async () => {
@@ -124,10 +126,15 @@ function GitHubSection({
     void localGh.refresh();
   };
 
+  const refreshGh = async () => {
+    const cli = await tools.check("gh");
+    if (cli.path !== "") await localGh.refresh();
+  };
+  const checkingGh = tools.state.gh.phase === "checking" || localGh.checking;
   const openSignIn = () => {
     if (!waiting) {
       signing.clear();
-      void localGh.refresh();
+      void refreshGh();
     }
     setOpen(waiting ? "Waiting" : "Choosing");
   };
@@ -147,12 +154,14 @@ function GitHubSection({
           <h2 className="font-display text-base font-bold tracking-tight text-foreground">GitHub</h2>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {(tools.state.git.checked || tools.state.git.phase === "installing") && <OnceInstalled program="git" name="git" tools={tools} />}
+          <OnceInstalled program="git" name="git" tools={tools} />
+          <OnceInstalled program="gh" name="gh" tools={tools} onInstalled={() => void localGh.refresh()} />
           <Button size="sm" aria-label={waiting ? undefined : "Sign in to GitHub"} disabled={!waiting && !canStartSignIn} onClick={openSignIn}>{waiting ? "Signing in…" : "Sign In"}</Button>
         </div>
       </header>
 
       <InstallNote program="git" tools={tools} />
+      <InstallNote program="gh" tools={tools} />
 
       <Failed tag={acting.failed || (shown ? "" : signing.failed)} why={acting.failed ? acting.why : signing.why} />
 
@@ -171,11 +180,27 @@ function GitHubSection({
               </div>
             </div>
           ) : (
-            <div className="flex flex-col gap-2">
-              <Button size="lg" disabled={!canStartSignIn} onClick={() => void startOAuth()}>Continue in the browser</Button>
+            <div className="flex flex-col gap-3">
+              <p className="text-sm text-muted-foreground">Sloperator commits and opens pull requests as the GitHub account you choose. No repository bot is required.</p>
               {availableGh.map((handle) => (
-                <Button key={handle} variant="outline" size="lg" disabled={!canStartSignIn} onClick={() => void importFromGh(handle)}>Use {handle} from gh</Button>
+                <Button key={handle} size="lg" disabled={!canStartSignIn} onClick={() => void importFromGh(handle)}>Use {handle} from gh</Button>
               ))}
+              {!hasGh && (
+                <>
+                  <OnceInstalled program="gh" name="gh" tools={tools} onInstalled={() => void localGh.refresh()} />
+                  <InstallNote program="gh" tools={tools} />
+                </>
+              )}
+              {hasGh && availableGh.length === 0 && (
+                <div className="flex flex-col gap-2">
+                  <p className="text-sm">To add an account with GitHub CLI, run this in a terminal and check again.</p>
+                  <code className="rounded-md bg-muted p-2 text-sm">{ghPath.endsWith("/.local/bin/gh") ? "~/.local/bin/gh" : "gh"} auth login --hostname github.com --web</code>
+                </div>
+              )}
+              {availableGh.length === 0 && tools.state.gh.phase !== "installing" && (
+                <Button disabled={checkingGh || !canStartSignIn} onClick={() => void refreshGh()}>{checkingGh ? "Checking gh…" : "Check gh again"}</Button>
+              )}
+              <Button variant="outline" size="lg" disabled={!canStartSignIn} onClick={() => void startOAuth()}>Continue in the browser</Button>
             </div>
           )}
           <Failed tag={signing.failed} why={signing.why} />
