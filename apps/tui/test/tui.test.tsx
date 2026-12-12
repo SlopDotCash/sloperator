@@ -10,7 +10,7 @@ import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { Accounts, Engine, Host, type HostFailed, appVersion, worldOver } from "@repo/app";
 import { keeperFor, keyringOf } from "../gen/tui.ts";
 import { board } from "../src/board.ts";
-import { installPlan, locate, nodeHost, widened } from "../src/host.node.ts";
+import { installPlan, linuxGitPlan, locate, nodeHost, widened } from "../src/host.node.ts";
 import { chooseVault, privateFile, serviceOf } from "../src/keeper.ts";
 import { dataFolder, holdFolder, systemOf } from "../src/places.ts";
 import { macPty } from "../src/processes.ts";
@@ -124,7 +124,7 @@ it('Moves between every area with one key, reads the keys, and quits only when a
 
 it('Adds GitHub accounts from gh (offered while GitHub only rate-limits that sign-in, not once revoked) and through the browser, switches the active one, and removes one only when confirmed (spec/app/github/index.md, "Story: Add a GitHub account"; spec/app/github/index.md, "A `gh` sign-in is offered for import while GitHub is only rate-limiting it"; spec/app/github/index.md, "Story: Switch the active GitHub account"; spec/tui/index.md, "What cannot be undone is done only from a confirmation the person answered yes")', async () => {
   const throttled = start((sim) => { sim.github.ghChecks = "rateLimited"; });
-  await throttled.sees("u use an account from gh");
+  await throttled.sees("u use an account from gh · s sign in with GitHub");
   await throttled.press("u");
   await throttled.sees("ada-at-work");
   await throttled.press(keys.enter);
@@ -133,6 +133,12 @@ it('Adds GitHub accounts from gh (offered while GitHub only rate-limits that sig
   await revoked.sees("● gh ");
   await revoked.sees(/s sign in with GitHub · c check gh$/m);
   expect(revoked.frame()).not.toContain("use an account from gh");
+  await revoked.sees("Run gh auth login in another terminal");
+  revoked.sim.github.ghChecks = "ok";
+  await revoked.press("c");
+  await revoked.sees("u use an account from gh");
+  expect(revoked.sim.host.opened).toEqual([]);
+  expect(revoked.world.directory.get().github).toEqual([]);
   const tui = start();
   await tui.sees("u use an account from gh");
   await tui.press("u");
@@ -163,6 +169,32 @@ it('Adds GitHub accounts from gh (offered while GitHub only rate-limits that sig
   await tui.press("y");
   await tui.missing("ada-lovelace gh CLI");
   expect(tui.frame()).toContain("grace-hopper");
+});
+
+it('Offers missing GitHub tools individually, refreshes a personal gh login, and waits for the person to import it (spec/app/github/index.md, "Story: Add a GitHub account"; spec/tui/index.md, "Story: Run Sloperator in a terminal")', async () => {
+  const tui = start((sim) => {
+    sim.host.missing.add("gh");
+    sim.host.missing.add("git");
+    sim.github.onThisMac.splice(0);
+  });
+  await tui.sees("Select gh below and press i to install it.");
+  await tui.sees("git needed for repository work");
+  await tui.focusOn("gh not installed");
+  await tui.sees("i install gh");
+  expect(tui.sim.host.missing).toEqual(new Set(["gh", "git"]));
+  await tui.press("i");
+  await tui.sees("Run gh auth login in another terminal");
+  expect(tui.sim.host.missing).toEqual(new Set(["git"]));
+  await tui.focusOn("git needed for repository work");
+  await tui.press("i");
+  await tui.sees("git installed");
+  tui.sim.github.onThisMac.push("ada-lovelace");
+  await tui.press(keys.home, "c");
+  await tui.sees("u use ada-lovelace from gh · s sign in with GitHub");
+  expect(tui.world.directory.get().github).toEqual([]);
+  await tui.press("u");
+  await tui.sees(/ada-lovelace .*gh CLI Active/);
+  expect(tui.sim.host.opened).toEqual([]);
 });
 
 it('Adds subscription accounts, signs in with a pasted code, shows what is left, switches and removes them (spec/app/accounts/index.md, "Story: See what is left on each account"; spec/app/accounts/index.md, "Story: Stay signed in"; spec/app/accounts/roster.md, "Story: Switch the active account")', async () => {
@@ -541,6 +573,22 @@ it('Keeps its files in its own folder, readable by the person alone, and talks o
   expect(pins.get().attention).toEqual(["#44 needs you"]);
   const plan = installPlan("Linux", "gh", "");
   expect("why" in plan ? plan.why : "").toContain("package manager");
+  expect(installPlan("MacOS", "git", "")).toEqual({ file: "/usr/bin/xcode-select", args: ["--install"] });
+  for (const os of ["Linux", "MacOS"] as const) {
+    const download = installPlan(os, "gh", "/usr/bin:/bin");
+    expect(download).toEqual({ file: "/bin/sh", args: ["-c", readFileSync(new URL("../../../desktop/src/gh-install.sh", import.meta.url), "utf8")] });
+  }
+  for (const manager of ["apt-get", "dnf", "pacman", "zypper"]) {
+    const paths = ["/usr/bin/pkexec", `/usr/bin/${manager}`];
+    const gui = linuxGitPlan(paths, true);
+    expect("file" in gui && gui.file).toBe("/usr/bin/pkexec");
+    expect("args" in gui && gui.args.slice(0, 2)).toEqual(["--disable-internal-agent", paths[1]]);
+    expect("args" in gui && gui.args.at(-1)).toBe("git");
+    const headless = linuxGitPlan(paths, false);
+    expect("why" in headless && headless.why).toContain("in another terminal");
+  }
+  expect(linuxGitPlan(["/usr/bin/pkexec", "/tmp/apt-get"], true)).not.toHaveProperty("file");
+  expect(linuxGitPlan(["/tmp/pkexec", "/usr/bin/dnf"], true)).not.toHaveProperty("file");
   await runtime.dispose();
 });
 

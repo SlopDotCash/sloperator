@@ -5,6 +5,8 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { Effect, Layer } from "effect";
 import { type Command, Engine, Host, type HostFailed, type Ran } from "@repo/app";
+// eslint-disable-next-line boundaries/no-unknown-dependencies -- Vite inlines the shell script shared with the native host as plain text.
+import ghInstaller from "../../../desktop/src/gh-install.sh?raw";
 import type { System } from "../gen/tui.ts";
 import type { Board } from "./board.ts";
 import type { Vault } from "./keeper.ts";
@@ -74,18 +76,36 @@ interface InstallPlan {
   readonly args: readonly string[];
 }
 
-export function installPlan(system: System, program: string, searched: string): InstallPlan | HostFailed {
+const pkexec = "/usr/bin/pkexec";
+const gitPackages = [
+  { file: "/usr/bin/apt-get", args: ["install", "-y", "--no-remove", "git"], manual: "sudo apt install git" },
+  { file: "/usr/bin/dnf", args: ["install", "-y", "git"], manual: "sudo dnf install git" },
+  { file: "/usr/bin/pacman", args: ["-S", "--needed", "--noconfirm", "git"], manual: "sudo pacman -S git" },
+  { file: "/usr/bin/zypper", args: ["--non-interactive", "install", "git"], manual: "sudo zypper install git" },
+] as const;
+
+export function linuxGitPlan(available: readonly string[], desktop: boolean): InstallPlan | HostFailed {
+  const manager = gitPackages.find(({ file }) => available.includes(file));
+  if (manager && desktop && available.includes(pkexec)) {
+    return { file: pkexec, args: ["--disable-internal-agent", manager.file, ...manager.args] };
+  }
+  const action = manager ? `Run ${manager.manual} in another terminal` : "Install git with your package manager";
+  return failed("install git", `${action}, then press c to check again.`, "Missing");
+}
+
+export function installPlan(system: System, program: string, searched: string, desktop = false): InstallPlan | HostFailed {
   const brew = locate("brew", searched);
   const npm = locate("npm", searched);
   const curl = (script: string, shell = "/bin/bash"): InstallPlan => ({ file: shell, args: ["-c", script] });
-  const packaged = (name: string, packages: string) => failed(`install ${name}`, system === "MacOS"
-    ? `Homebrew is required to install ${name} (install Homebrew from https://brew.sh)`
-    : `Install ${name} with your package manager (${packages}), then check again`, "Missing");
   switch (program) {
-    case "gh": return brew !== "" ? { file: brew, args: ["install", "gh"] } : packaged("gh", "sudo apt install gh, sudo dnf install gh or sudo pacman -S github-cli; see https://cli.github.com");
+    case "gh":
+      if (brew !== "") return { file: brew, args: ["install", "gh"] };
+      if (locate("curl", searched) !== "" || locate("wget", searched) !== "") return { file: "/bin/sh", args: ["-c", ghInstaller] };
+      return failed("install gh", "Install curl or wget, or install gh with your package manager or from https://cli.github.com, then press c.", "Missing");
     case "git":
       if (brew !== "") return { file: brew, args: ["install", "git"] };
-      return system === "MacOS" ? { file: "/usr/bin/xcode-select", args: ["--install"] } : packaged("git", "sudo apt install git, sudo dnf install git or sudo pacman -S git");
+      if (system === "MacOS") return { file: "/usr/bin/xcode-select", args: ["--install"] };
+      return linuxGitPlan([pkexec, ...gitPackages.map(({ file }) => file)].filter(runs), desktop);
     case "claude": return npm !== "" ? { file: npm, args: ["install", "-g", "@anthropic-ai/claude-code"] } : curl("curl -fsSL https://claude.ai/install.sh | bash");
     case "codex":
       if (npm !== "") return { file: npm, args: ["install", "-g", "@openai/codex"] };
@@ -208,13 +228,21 @@ export function nodeHost(options: NodeHostOptions): NodeHost {
 
   const install = (program: string, heard?: (line: string) => void): Effect.Effect<Ran, HostFailed> => Effect.gen(function* () {
     const searchedPath = yield* pathOf;
-    const plan = installPlan(system, program, searchedPath);
+    const plan = installPlan(system, program, searchedPath, Boolean(env.DISPLAY || env.WAYLAND_DISPLAY));
     if (!("file" in plan)) return yield* Effect.fail(plan);
-    return yield* ran({
+    const installEnv = plan.file === pkexec
+      ? { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" }
+      : { ...env, PATH: searchedPath, HOMEBREW_NO_AUTO_UPDATE: "1", NONINTERACTIVE: "1" };
+    const outcome = yield* ran({
       what: `install ${program}`,
       timeout: installTimeout,
-      spawn: { file: plan.file, args: plan.args, env: { ...env, PATH: searchedPath, HOMEBREW_NO_AUTO_UPDATE: "1", NONINTERACTIVE: "1" }, heardOut: heard, heardErr: heard },
+      spawn: { file: plan.file, args: plan.args, env: installEnv, heardOut: heard, heardErr: heard },
     });
+    if (plan.file === pkexec && outcome.code === 127) {
+      const manual = linuxGitPlan(plan.args, false);
+      if ("why" in manual) return yield* Effect.fail(manual);
+    }
+    return outcome;
   }).pipe(Effect.ensuring(Effect.sync(forget)));
 
   const say = (id: string, text: string): Effect.Effect<void, HostFailed> => Effect.suspend(() => {

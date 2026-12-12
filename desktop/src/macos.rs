@@ -100,13 +100,6 @@ pub fn app_menu<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> tauri::Result<
 
 pub fn prepare_process() {}
 
-pub fn gh_fallback(_path: &str) -> Result<super::InstallSpec, Failure> {
-    Err(Failure {
-        reason: "Missing",
-        why: GH_MISSING.to_owned(),
-    })
-}
-
 pub fn git_fallback() -> Result<super::InstallSpec, Failure> {
     Ok(super::InstallSpec {
         program: "/usr/bin/xcode-select".into(),
@@ -114,7 +107,6 @@ pub fn git_fallback() -> Result<super::InstallSpec, Failure> {
     })
 }
 
-pub const GH_MISSING: &str = "Homebrew is required to install gh (install Homebrew from https://brew.sh or download gh from https://cli.github.com)";
 pub const CODEX_MISSING: &str = "npm or Homebrew is required to install codex";
 
 fn keychain_match_pairs(service: &str, name: &str) -> Vec<(CFString, CFType)> {

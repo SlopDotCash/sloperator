@@ -2230,9 +2230,16 @@ it.effect('CLI checks treat an unconfigured git shim as missing, installCli inst
     sim.boat.installed = false
     sim.host.installFails.add("codex")
     sim.parts.unshift({
-      run: (command) => command.program === "git" && command.args[0] === "--version" ? ran("", 1, "xcode-select: note: No developer tools were found") : undefined,
+      run: (command) => command.args[0] !== "--version" ? undefined
+        : command.program === "git" ? ran("", 1, "xcode-select: note: No developer tools were found")
+        : command.program === "gh" ? ran("", 1, "gh is unavailable") : undefined,
     })
     const gitStub = try checkCli("git")
+    const ghStub = try checkCli("gh")
+    const stillMissing = try installCli("git")
+    sim.parts.shift()
+    sim.host.missing.add("gh")
+    const ghInstalled = try installCli("gh")
     const missingClaude = try checkCli("claude")
     const streamed: string[] = []
     const claudeInstalled = try installCli("claude", (line) => { streamed.push(line) })
@@ -2249,6 +2256,9 @@ it.effect('CLI checks treat an unconfigured git shim as missing, installCli inst
     try Effect.try(() => assert.deepStrictEqual(
       [
         gitStub,
+        ghStub,
+        [stillMissing.ok, stillMissing.error],
+        [ghInstalled.ok, ghInstalled.cli.path !== "", ghInstalled.cli.version !== ""],
         missingClaude,
         [claudeInstalled.ok, claudeInstalled.cli.path !== "", claudeInstalled.cli.version !== "", streamed.length > 0],
         [boatInstalled.ok, boatInstalled.cli.path !== "", sim.boat.installed],
@@ -2257,6 +2267,9 @@ it.effect('CLI checks treat an unconfigured git shim as missing, installCli inst
       ],
       [
         { program: "git", path: "", version: "" },
+        { program: "gh", path: "", version: "" },
+        [false, "git finished installing but was not found on PATH"],
+        [true, true, true],
         { program: "claude", path: "", version: "" },
         [true, true, true, true],
         [true, true, true],

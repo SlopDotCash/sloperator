@@ -3,9 +3,10 @@
 The GitHub accounts the person signed in to, and which one Sloperator acts as.
 Each followed repository acts as the GitHub account that was active when it was
 followed; new follows and contributor forks and pull requests use the active
-account. A sign-in goes through `app.slop.cash`'s GitHub OAuth callback in the
-browser (or imports an existing sign-in from `gh`), and the token GitHub
-returns goes to the system keychain (the Keychain on macOS, the Secret Service
+account. Sloperator offers local GitHub CLI accounts first. Browser sign-in
+through the OAuth callback at `app.slop.cash` is optional. Both paths act as
+the person and require no repository bot installation. The token goes to
+the system keychain (the Keychain on macOS, the Secret Service
 on Linux), never into this record. The record tracks the accounts held, which
 ones have lapsed, and the active one; the tokens stay in that keychain or in
 `gh`. Why: [PRD, GitHub](../../product/prd.md#github).
@@ -18,6 +19,14 @@ ones have lapsed, and the active one; the tokens stay in that keychain or in
 ### The record is how many accounts are signed in, the active one, and a sign-in in progress
 
 An account is named by its GitHub login. The first one added becomes active.
+
+On macOS and Linux, Accounts checks Git and GitHub CLI with `--version`.
+For a missing or broken tool the person can choose Install. Sloperator
+checks the result again. On macOS the Apple Command Line Tools installer
+can require the person to finish a dialog before checking Git again.
+If GitHub CLI has no account to add, the person can run `gh auth login`
+in a terminal and refresh the list. Picking an account leaves the global
+Git configuration and the CLI's active account alone.
 
 ```quint
 type Handle = str

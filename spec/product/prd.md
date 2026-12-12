@@ -100,7 +100,7 @@ the menu bar; the loops go on.
 
 | Sidebar item | What it shows |
 |---|---|
-| **Accounts** | Three sections, where each product has a single **Sign In** button, and each provider and boat.dev its logo: **GitHub** (accounts held, active mark, lapsed warnings, a Sign In dialog offering the `app.slop.cash` browser sign-in or an account `gh` is signed in to, make active, remove, and an **Install git** button only while `git` is missing), **LLM providers** (Claude, ChatGPT, Grok Build, Antigravity — each with a green **Installed** tag once its CLI is found, and an **Install** button in place of Sign In until it is; a Sign In dialog offering the sign-in already on this Mac or the browser; automatic switching toggle, five-hour and long-window usage bars with reset times, expiry, make active, sign in again, remove), and **boat.dev** (a green **Installed** or red **Not installed** tag, an **Install boat** button in place of Sign In until it is installed, sign in/cancel/sign out, plan machine sizes/prices, and active boxes with phase, idle time, up time, estimated cost, and stop). |
+| **Accounts** | Three sections, where each product has a single **Sign In** button, and each provider and boat.dev its logo: **GitHub** (accounts held, active mark, lapsed warnings, a Sign In dialog offering local `gh` accounts first and browser sign-in as an option, make active, remove, and installation for missing Git or GitHub CLI tools), **LLM providers** (Claude, ChatGPT, Grok Build, Antigravity — each with a green **Installed** tag once its CLI is found, and an **Install** button in place of Sign In until it is; a Sign In dialog offering the sign-in already on this Mac or the browser; automatic switching toggle, five-hour and long-window usage bars with reset times, expiry, make active, sign in again, remove), and **boat.dev** (a green **Installed** or red **Not installed** tag, an **Install boat** button in place of Sign In until it is installed, sign in/cancel/sign out, plan machine sizes/prices, and active boxes with phase, idle time, up time, estimated cost, and stop). |
 | **Maintainer** | The followed repositories with live dot status indicators (with hover tooltips for status and open/working/approved/waiting counts). Follow a repository. Selecting one opens its project detail. |
 | **Contributor** | The on/off switch; the funded projects in pool order with each one's pool, and whether it has work left or is worked dry; the project in hand; its inventory of work items by kind and stage; contributor settings including the single option to store contribution traces; a compact recent traces list (open cleaned file, withhold, share again, discard from Mac); and an inline slop.cash approval prompt shown only when traces wait to be uploaded. |
 
@@ -127,7 +127,7 @@ Every loop shows that it is running.
 ## First run
 
 1. The person opens Sloperator. The main window opens on **Accounts**, showing three clear sections: **GitHub**, **LLM providers**, and **boat.dev** (optional).
-2. Each section automatically checks its required CLI(s) (`git`, `claude`/`codex`/`grok`/`agy`, `boat`). When a provider's or boat's CLI is missing, an **Install** button stands in place of its **Sign In**; a missing `git` adds an **Install git** button to the GitHub section. Clicking it runs the installation, streams status live, and says why when it fails.
+2. Each section automatically checks its required CLI(s) (`git`, `gh`, `claude`/`codex`/`grok`/`agy`, `boat`). When a provider's or boat's CLI is missing, an **Install** button stands in place of its **Sign In**; the GitHub section offers **Install git** and **Install gh** for missing tools. Clicking it runs the installation, streams status live, and says why when it fails.
 3. Once a GitHub account and an LLM provider account are added, the person switches to **Maintainer** to follow a repository or **Contributor** to turn contributing on. Nothing runs until a project is started or the contributor is turned on.
 
 ## Accounts
@@ -256,17 +256,23 @@ every fork or pull request the contributor opens use the active account.
 
 ### Journeys
 
-**Add an account.**
+**Use a personal GitHub account.** Accounts checks Git and GitHub CLI on
+macOS and Linux. The person can install a missing tool, sign in with
+`gh auth login` in a terminal, then select their login in Sloperator.
+Commits, forks and pull requests use the person's account. No repository
+bot installation is required.
+
+**Add an account in the browser.**
 
 1. In the **GitHub** section of **Accounts**, the person picks **Sign In** and, in its dialog, the browser (no manual OAuth client ID is needed).
 2. Sloperator starts a 5-minute OAuth flow on `app.slop.cash` and opens the authorization page in the browser.
 3. The person approves on github.com and is redirected to `app.slop.cash`'s callback, which exchanges the code once and hands the token back to Sloperator on its next poll.
-4. The account GitHub says it is appears in the list, named by its login. The token goes to the macOS Keychain, never into Sloperator's record. The first account added becomes active.
+4. The account GitHub says it is appears in the list, named by its login. The token goes to the system keychain. The first account added becomes active.
 5. One sign-in runs at a time. The person can abandon it; a flow that ran out or was refused is abandoned the same way.
 6. Signing in again to an account already held only replaces its token.
 
 **Import from gh.** Where the `gh` command is signed in, the Sign In dialog
-lists its accounts too; picking one records that account and reads its token via
+lists its accounts first. Picking one records that account and reads its token via
 `gh auth token --user <login>` when needed, with no code to enter. Sloperator
 never changes which account `gh` itself uses.
 

@@ -223,7 +223,13 @@ test("serves built SPA, security headers, fallback route, and JS assets inside l
       await signIn.waitFor();
       expect(await page.evaluate(() => "sloperatorRead" in window)).toBe(false);
       await signIn.click();
-      await page.getByRole("button", { name: "Use ada-lovelace from gh" }).click();
+      const fromCli = page.getByRole("button", { name: "Use ada-lovelace from gh" });
+      await fromCli.waitFor();
+      const choices = await page.getByRole("dialog").getByRole("button").allTextContents();
+      expect(choices).toContain("Use ada-lovelace from gh");
+      expect(choices).toContain("Continue in the browser");
+      expect(choices.indexOf("Use ada-lovelace from gh")).toBeLessThan(choices.indexOf("Continue in the browser"));
+      await fromCli.click();
       const account = page.getByRole("button", { name: "Remove ada-lovelace" });
       await account.waitFor();
       expect(await saved()).toEqual([]);
