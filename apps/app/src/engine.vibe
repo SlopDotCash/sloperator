@@ -108,6 +108,10 @@ export effect function installCli(program: Cli, heard?: (line: string) => void):
     return { ok: true, cli, output: combined || "Opened Apple's Command Line Tools installer. Finish the dialog, then check again.", error: "" }
   }
   if (cli.path === "") {
+    if (githubClis.includes(program)) {
+      const path = host.found(program) catch () => ""
+      if (path !== "") return { ok: false, cli, output: combined, error: `${path} failed its version check. Put a working ${program} first on PATH and check again.` }
+    }
     return { ok: false, cli, output: combined, error: `${program} finished installing but was not found on PATH` }
   }
   return { ok: true, cli, output: combined, error: "" }

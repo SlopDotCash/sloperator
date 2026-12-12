@@ -2237,6 +2237,7 @@ it.effect('CLI checks treat an unconfigured git shim as missing, installCli inst
     const gitStub = try checkCli("git")
     const ghStub = try checkCli("gh")
     const stillMissing = try installCli("git")
+    const brokenGh = try installCli("gh")
     sim.parts.shift()
     sim.host.missing.add("gh")
     const ghInstalled = try installCli("gh")
@@ -2258,6 +2259,7 @@ it.effect('CLI checks treat an unconfigured git shim as missing, installCli inst
         gitStub,
         ghStub,
         [stillMissing.ok, stillMissing.error],
+        [brokenGh.ok, brokenGh.cli.path, brokenGh.error],
         [ghInstalled.ok, ghInstalled.cli.path !== "", ghInstalled.cli.version !== ""],
         missingClaude,
         [claudeInstalled.ok, claudeInstalled.cli.path !== "", claudeInstalled.cli.version !== "", streamed.length > 0],
@@ -2268,7 +2270,8 @@ it.effect('CLI checks treat an unconfigured git shim as missing, installCli inst
       [
         { program: "git", path: "", version: "" },
         { program: "gh", path: "", version: "" },
-        [false, "git finished installing but was not found on PATH"],
+        [false, "/usr/local/bin/git failed its version check. Put a working git first on PATH and check again."],
+        [false, "", "/usr/local/bin/gh failed its version check. Put a working gh first on PATH and check again."],
         [true, true, true],
         { program: "claude", path: "", version: "" },
         [true, true, true, true],

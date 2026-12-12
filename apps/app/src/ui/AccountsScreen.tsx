@@ -126,10 +126,15 @@ function GitHubSection({
     void localGh.refresh();
   };
 
+  const refreshGh = async () => {
+    const cli = await tools.check("gh");
+    if (cli.path !== "") await localGh.refresh();
+  };
+  const checkingGh = tools.state.gh.phase === "checking" || localGh.checking;
   const openSignIn = () => {
     if (!waiting) {
       signing.clear();
-      void localGh.refresh();
+      void refreshGh();
     }
     setOpen(waiting ? "Waiting" : "Choosing");
   };
@@ -190,8 +195,10 @@ function GitHubSection({
                 <div className="flex flex-col gap-2">
                   <p className="text-sm">To add an account with GitHub CLI, run this in a terminal and check again.</p>
                   <code className="rounded-md bg-muted p-2 text-sm">{ghPath.endsWith("/.local/bin/gh") ? "~/.local/bin/gh" : "gh"} auth login --hostname github.com --web</code>
-                  <Button disabled={localGh.checking || !canStartSignIn} onClick={() => void localGh.refresh()}>{localGh.checking ? "Checking gh…" : "Check gh again"}</Button>
                 </div>
+              )}
+              {availableGh.length === 0 && tools.state.gh.phase !== "installing" && (
+                <Button disabled={checkingGh || !canStartSignIn} onClick={() => void refreshGh()}>{checkingGh ? "Checking gh…" : "Check gh again"}</Button>
               )}
               <Button variant="outline" size="lg" disabled={!canStartSignIn} onClick={() => void startOAuth()}>Continue in the browser</Button>
             </div>

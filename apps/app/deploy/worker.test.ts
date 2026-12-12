@@ -232,6 +232,17 @@ test("serves built SPA, security headers, fallback route, and JS assets inside l
       await fromCli.click();
       const account = page.getByRole("button", { name: "Remove ada-lovelace" });
       await account.waitFor();
+      await signIn.click();
+      const workCli = page.getByRole("button", { name: "Use ada-at-work from gh" });
+      await workCli.click();
+      await page.getByRole("button", { name: "Remove ada-at-work" }).waitFor();
+      await signIn.click();
+      const refresh = page.getByRole("button", { name: "Check gh again" });
+      await refresh.click();
+      await refresh.waitFor();
+      expect(await fromCli.count()).toBe(0);
+      expect(await workCli.count()).toBe(0);
+      await page.getByText("gh auth login --hostname github.com --web", { exact: true }).waitFor();
       expect(await saved()).toEqual([]);
       await page.reload();
       await signIn.waitFor();
