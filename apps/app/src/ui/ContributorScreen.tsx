@@ -381,6 +381,7 @@ export function ContributorScreen() {
   return (
     <Screen
       title="Contributor"
+      data-story='spec/app/contributor/index.md, "Story: Contribute where it pays most"'
       actions={<>
         <ContributorHeaderBeat state={state} held={held} fallbackAt={at} />
         {can({ type: "setOn", on: !state.on }) && <Button variant={state.on ? "outline" : "primary"} disabled={busy} onClick={() => void act(Contributor.setOn(!state.on))}>{state.on ? "Turn off" : "Turn on"}</Button>}

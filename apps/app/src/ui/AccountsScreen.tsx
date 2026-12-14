@@ -147,7 +147,7 @@ function GitHubSection({
   };
 
   return (
-    <section aria-label="GitHub" className="flex flex-col gap-3">
+    <section aria-label="GitHub" data-story='spec/app/github/index.md, "Story: Add a GitHub account"' className="flex flex-col gap-3">
       <header className="flex min-h-8 flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <GitBranch size={16} aria-hidden="true" className="text-primary" />
@@ -732,7 +732,7 @@ export function AccountsScreen() {
     <Screen title="Accounts">
       <GitHubSection tools={tools} onRemove={setRemovingGitHub} />
 
-      <section aria-label="LLM providers" className="flex flex-col gap-3">
+      <section aria-label="LLM providers" data-story='spec/app/accounts/index.md, "Story: See what is left on each account"' className="flex flex-col gap-3">
         <header className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <KeyRound size={16} aria-hidden="true" className="text-primary" />

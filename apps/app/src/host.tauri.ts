@@ -54,6 +54,10 @@ export function onQuit(handler: () => void): () => void {
   return () => { globalThis.removeEventListener(QUIT_EVENT, listener); };
 }
 
+export function quitReady(): Promise<void> {
+  return invoke<void>("host_quit_ready");
+}
+
 function run(command: Command, heard?: (line: string) => void): Effect.Effect<Ran, HostFailed> {
   return Effect.callback<Ran, HostFailed>((resume) => {
     const id = command.id ?? crypto.randomUUID();

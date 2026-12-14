@@ -5,11 +5,12 @@ import * as Engine from "./engine.vibe";
 import * as SimulatedHost from "./host.sim.vibe";
 import * as TauriHost from "./host.tauri.ts";
 import * as Loop from "./loop.vibe";
+import { desktopStorage } from "./desktop-storage.ts";
 import { memoryStorage } from "./sim/storage.ts";
 import { simulation } from "./sim/index.ts";
 import { Here, type Sloperator } from "./ui/here.ts";
 import { App } from "./ui/App.tsx";
-import { worldOver } from "./world.ts";
+import { appended, worldOver } from "./world.ts";
 
 interface Wiring {
   readonly engine: typeof Engine;
@@ -28,14 +29,22 @@ const isRoot = (value: unknown): value is Root =>
 
 const hotData: unknown = import.meta.hot?.data;
 const savedRoot: unknown = typeof hotData === "object" && hotData !== null && "root" in hotData ? hotData.root : undefined;
-const storage = TauriHost.inTauri ? localStorage : memoryStorage();
+const mount = document.getElementById("root");
+if (!mount) throw new Error("Missing #root element");
+function unsaved(): void {
+  world.directory.edit((directory) => appended(directory, "app", { at: directory.at, text: "Could not save changes on this device. Sloperator will retry while it is open.", tone: "Bad" }));
+}
+const desktop = TauriHost.inTauri ? await desktopStorage(localStorage, unsaved).catch((error: unknown) => {
+  mount.setAttribute("role", "alert");
+  mount.textContent = "Sloperator could not open local storage. No jobs were started. Check disk space and restart Sloperator.";
+  throw error;
+}) : undefined;
+const storage = desktop ?? memoryStorage();
 if (import.meta.env.MODE === "test" && !TauriHost.inTauri) {
   Object.defineProperty(window, "sloperatorRead", { configurable: true, value: (key: string) => storage.getItem(key) });
 }
 const world = worldOver(storage);
 let sim: ReturnType<typeof simulation> | undefined;
-const mount = document.getElementById("root");
-if (!mount) throw new Error("Missing #root element");
 const root: Root = isRoot(savedRoot) ? savedRoot : createRoot(mount);
 let wiring: Wiring = { engine: Engine, simulated: SimulatedHost, tauri: TauriHost, loop: Loop };
 let running: { readonly here: Sloperator; readonly loop: Fiber.Fiber<unknown, unknown> } | undefined;
@@ -57,12 +66,24 @@ async function wire(next: Wiring): Promise<void> {
 }
 
 const flush = () => { world.directory.flush(); };
+async function quit(): Promise<void> {
+  generation += 1;
+  running?.loop.interruptUnsafe();
+  await running?.here.engine.dispose().catch(() => undefined);
+  flush();
+  await desktop?.drain().catch(() => desktop.drain());
+  await TauriHost.quitReady();
+}
+const unsubscribe = desktop && TauriHost.onQuit(() => { void quit().catch(() => undefined); });
 addEventListener("pagehide", flush);
 void wire(wiring);
 
 import.meta.hot?.dispose((data: Record<string, unknown>) => {
   generation += 1;
+  unsubscribe?.();
   removeEventListener("pagehide", flush);
+  flush();
+  if (desktop) void desktop.drain().then(desktop.close, unsaved);
   data.root = root;
   const previous = running;
   running = undefined;

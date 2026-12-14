@@ -94,7 +94,28 @@ pub fn tray_shown() -> bool {
     true
 }
 
-pub fn app_menu<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> tauri::Result<()> {
+pub fn app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
+    use tauri::menu::{MenuItemBuilder, MenuItemKind, PredefinedMenuItem};
+
+    let Some(menu) = app.menu() else {
+        return Ok(());
+    };
+    let Some(MenuItemKind::Submenu(application)) = menu.items()?.into_iter().next() else {
+        return Ok(());
+    };
+    let label = PredefinedMenuItem::quit(app, None)?.text()?;
+    for item in application.items()? {
+        if let MenuItemKind::Predefined(native) = item {
+            if native.text()? == label {
+                let quit = MenuItemBuilder::with_id("quit", &label)
+                    .accelerator("CmdOrCtrl+Q")
+                    .build(app)?;
+                application.remove(&native)?;
+                application.append(&quit)?;
+                break;
+            }
+        }
+    }
     Ok(())
 }
 

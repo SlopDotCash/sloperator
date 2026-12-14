@@ -1484,7 +1484,7 @@ const transcript = jsonl([
 const contribution = { author: me, project: "asi", repo: "SlopDotCash/asi", pull: 7, url: "https://github.com/SlopDotCash/asi/pull/7", node: "PR_kwDOSlop7", kind: "Contributor" as const, provider: "Claude", model: "claude-fable-5", account: "claude-00000001", checkout: root, startCommit: started, endCommit: ended, transcript, share: true }
 
 const exported = [
-  { format: "slop-session-v1", source: "client-file", client: "sloperator", detectedClient: "claude-code", clientVersion: "0.1.10", provider: "Claude", model: "claude-fable-5", repository: "SlopDotCash/asi", startCommit: started, endCommit: ended, startedAt: at(1), endedAt: at(9), cleaner: "slop-session-cleaner-1", licence: "MIT", repoFilesKept: true, contentGuard: "capped", counts: { OUTSIDE_REPO: 1, SOURCE: 4, CREDENTIAL: 3, EMAIL: 1 }, rules: "https://slop.cash/protocol/private-trace-v4.md" },
+  { format: "slop-session-v1", source: "client-file", client: "sloperator", detectedClient: "claude-code", clientVersion: "0.1.11", provider: "Claude", model: "claude-fable-5", repository: "SlopDotCash/asi", startCommit: started, endCommit: ended, startedAt: at(1), endedAt: at(9), cleaner: "slop-session-cleaner-1", licence: "MIT", repoFilesKept: true, contentGuard: "capped", counts: { OUTSIDE_REPO: 1, SOURCE: 4, CREDENTIAL: 3, EMAIL: 1 }, rules: "https://slop.cash/protocol/private-trace-v4.md" },
   { t: at(1), kind: "user", text: "Fix #41: retry the planner when a tool call times out" },
   { t: at(2), kind: "assistant", text: "I will reproduce it in src/planner.ts first." },
   { t: at(2), kind: "assistant", text: "[REDACTED:OUTSIDE_REPO]" },
@@ -1966,6 +1966,56 @@ it.effect('After a restart a sign-in left half-way is cleared, logs written befo
     try recovered()
     const retained = try gitHubNow()
     try Effect.try(() => assert.deepStrictEqual([retained.active, retained.held, retained.lapsed], ["ada-lovelace", 2, ["ada-at-work"]]))
+  }
+  const full = try sync(() => memoryStorage(4))
+  const history = JSON.stringify(Array.from({ length: 60 }, (_, at) => ({ at, text: `Line ${at}`, tone: "Plain" })))
+  try sync(() => {
+    full.setItem("log/project", history)
+    for (const key of ["one", "two", "three"]) full.setItem(key, "occupied")
+  })
+  const limited = restartable(full)
+  provide limited.layer {
+    const world = try World
+    try edit((directory) => ({ ...directory, kept: { proof: "pending" } }))
+    try edit((directory) => ({ ...directory, kept: { proof: "latest" } }))
+    try note("project", "Recent")
+    try sync(() => {
+      world.directory.flush()
+      world.directory.flush()
+    })
+    const pending = try listed()
+    try Effect.try(() => assert.deepStrictEqual(
+      [pending.kept.proof, pending.logs.project?.length, pending.logs.app?.map((line) => line.tone), full.getItem("directory"), full.getItem("log/project")],
+      ["latest", 61, ["Bad"], null, history],
+    ))
+    try sync(() => {
+      full.removeItem("one")
+      full.removeItem("two")
+      world.directory.flush()
+    })
+    try Effect.try(() => assert.strictEqual(full.getItem("directory")?.includes("latest"), true))
+    try note("other", "Also kept")
+    try sync(() => {
+      world.directory.flush()
+      world.directory.flush()
+    })
+    const blocked = try listed()
+    try Effect.try(() => assert.deepStrictEqual(
+      [blocked.logs.app?.length, blocked.logs.other?.[0]?.text, full.getItem("log/other"), full.getItem("log/project")?.includes("Recent")],
+      [2, "Also kept", null, true],
+    ))
+    try sync(() => {
+      full.removeItem("three")
+      world.directory.flush()
+    })
+  }
+  const retried = restartable(full)
+  provide retried.layer {
+    const restored = try listed()
+    try Effect.try(() => assert.deepStrictEqual(
+      [restored.kept.proof, restored.logs.project?.length, restored.logs.project?.[0]?.text, restored.logs.app?.length, restored.logs.other?.[0]?.text],
+      ["latest", 61, "Line 0", 2, "Also kept"],
+    ))
   }
 })
 

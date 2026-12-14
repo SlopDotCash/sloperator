@@ -20,6 +20,7 @@ fn main() {
             "host_support",
             "host_notify",
             "host_attention",
+            "host_quit_ready",
         ]),
     ))
     .expect("tauri build script")
