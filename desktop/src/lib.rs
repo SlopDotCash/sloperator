@@ -42,8 +42,8 @@ const GRACE: Duration = Duration::from_secs(2);
 const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(500);
 const PIPE_KILL_GRACE: Duration = Duration::from_millis(250);
 const EARLY_STOP_TTL: Duration = Duration::from_secs(30);
-const QUIT_FLUSH_GRACE: Duration = Duration::from_millis(250);
 const STOP_WAIT: Duration = Duration::from_secs(6);
+const QUIT_FLUSH_TIMEOUT: Duration = STOP_WAIT.saturating_add(Duration::from_secs(2));
 const TTY_PAUSE: Duration = Duration::from_millis(250);
 const TRAY_LINES: usize = 8;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
@@ -96,7 +96,25 @@ struct Host {
     running: Mutex<HashMap<String, Running>>,
     early_stops: Mutex<HashMap<String, Instant>>,
     attention_lines: Mutex<Vec<String>>,
-    quitting: AtomicBool,
+    quit: Quit,
+}
+
+#[derive(Default)]
+struct Quit {
+    requested: AtomicBool,
+    ready: Notify,
+}
+
+impl Quit {
+    fn begin(&self) -> bool {
+        !self.requested.swap(true, Ordering::SeqCst)
+    }
+
+    fn confirm(&self) {
+        if self.requested.load(Ordering::SeqCst) {
+            self.ready.notify_one();
+        }
+    }
 }
 
 struct RunGuard<'a> {
@@ -2264,19 +2282,23 @@ fn dispatch_webview_event<T: Serialize>(app: &AppHandle, event_name: &str, paylo
     }
 }
 
+#[tauri::command]
+fn host_quit_ready(host: State<'_, Host>) {
+    host.quit.confirm();
+}
+
 fn request_quit(app: &AppHandle) {
-    let host = app.state::<Host>();
-    if host.quitting.swap(true, Ordering::SeqCst) {
+    if !app.state::<Host>().quit.begin() {
         return;
     }
     dispatch_webview_event(app, "sloperator:quit", &serde_json::json!({}));
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        let _ = window.eval("window.dispatchEvent(new Event('pagehide'));");
-    }
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(QUIT_FLUSH_GRACE).await;
-        reset_commands(&handle.state::<Host>()).await;
+        let host = handle.state::<Host>();
+        if handle.get_webview_window(MAIN_WINDOW).is_some() {
+            let _ = tokio::time::timeout(QUIT_FLUSH_TIMEOUT, host.quit.ready.notified()).await;
+        }
+        reset_commands(&host).await;
         handle.exit(0);
     });
 }
@@ -2383,7 +2405,8 @@ pub fn run() {
             host_open,
             host_support,
             host_notify,
-            host_attention
+            host_attention,
+            host_quit_ready
         ])
         .on_menu_event(|app, event| {
             if event.id() == "quit" {
@@ -2416,6 +2439,12 @@ pub fn run() {
         .run(|app, event| match event {
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => show_main(app),
+            RunEvent::ExitRequested {
+                code: None, api, ..
+            } => {
+                api.prevent_exit();
+                request_quit(app);
+            }
             RunEvent::Exit => {
                 let host = app.state::<Host>();
                 let mut tree = collect_running_trees(&host);
@@ -2965,6 +2994,21 @@ esac
         stopper.await.expect("stopper");
         assert!(host.running.lock().expect("lock").is_empty());
         assert!(register_command(&host, "job-1").is_ok());
+    }
+
+    #[tokio::test]
+    async fn quit_waits_for_one_flush_and_keeps_a_fast_reply() {
+        let quit = Quit::default();
+        quit.confirm();
+        assert!(quit.begin());
+        assert!(!quit.begin());
+        assert!(tokio::time::timeout(Duration::ZERO, quit.ready.notified())
+            .await
+            .is_err());
+        quit.confirm();
+        assert!(tokio::time::timeout(Duration::ZERO, quit.ready.notified())
+            .await
+            .is_ok());
     }
 
     #[tokio::test]

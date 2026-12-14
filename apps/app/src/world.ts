@@ -295,7 +295,12 @@ function trySet(storage: Storage, key: string, value: string): boolean {
   }
 }
 
-function shelfOver(storage: Storage): Shelf {
+interface AppStorage extends Storage {
+  saveDirectory?(value: Directory): void;
+  retry?(): void;
+}
+
+function shelfOver(storage: AppStorage): Shelf {
   const raw = storage.getItem(directoryKey) ?? "";
   const stored = parsed(raw);
   const read = raw === "" ? Option.some(emptyDirectory) : decodeDirectory(filled(stored));
@@ -319,7 +324,13 @@ function shelfOver(storage: Storage): Shelf {
   const putDirectory = (): boolean => {
     if (unreadable || !directoryCompareKeys.some((name) => !Object.is(held[name], kept[name]))) return true;
     const logs = Object.fromEntries(inlineLogs.filter(([key]) => key in held.logs && !saved.has(key)));
-    if (!trySet(storage, directoryKey, JSON.stringify({ ...held, logs, signing: "", pairing: nothingPairedAnywhere }))) return false;
+    const value = { ...held, logs, signing: "", pairing: nothingPairedAnywhere };
+    try {
+      if (storage.saveDirectory) storage.saveDirectory(value);
+      else storage.setItem(directoryKey, JSON.stringify(value));
+    } catch {
+      return false;
+    }
     kept = held;
     return true;
   };
@@ -367,6 +378,7 @@ function shelfOver(storage: Storage): Shelf {
     flush: () => {
       const before = held;
       save(true);
+      storage.retry?.();
       if (before === held) return;
       for (const heard of hearers) heard();
     },

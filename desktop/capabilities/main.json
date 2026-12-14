@@ -24,6 +24,7 @@
     "allow-host-open",
     "allow-host-support",
     "allow-host-notify",
-    "allow-host-attention"
+    "allow-host-attention",
+    "allow-host-quit-ready"
   ]
 }
