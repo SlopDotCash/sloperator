@@ -64,7 +64,7 @@
     "vibelang": "catalog:",
     "vibelang-runtime": "catalog:",
     "vibelang-vite": "catalog:",
-    "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.4.3/vibestack-0.4.3.tgz",
+    "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.4.6/vibestack-0.4.6.tgz",
     "vite": "catalog:",
     "vitest": "catalog:"
   }

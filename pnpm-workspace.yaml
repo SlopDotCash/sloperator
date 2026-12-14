@@ -75,3 +75,6 @@ onlyBuiltDependencies:
 ignoredBuiltDependencies:
   - dprint
   - protobufjs
+
+patchedDependencies:
+  vibelang-vite@0.0.13: patches/vibelang-vite@0.0.13.patch
