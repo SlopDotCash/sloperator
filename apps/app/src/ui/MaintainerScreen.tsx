@@ -1106,7 +1106,11 @@ export function MaintainerScreen({ picked: controlledPicked, onPick }: { picked?
       : "No repositories this GitHub account may merge";
 
   return (
-    <Screen title="Maintainer" actions={<Button onClick={() => void open(true)}>Follow a repository</Button>}>
+    <Screen
+      title="Maintainer"
+      data-story='spec/app/maintainer/index.md, "Story: Follow a repository I maintain"'
+      actions={<Button onClick={() => void open(true)}>Follow a repository</Button>}
+    >
       {projects.length === 0 ? (
         <EmptyState title="Follow a repository you maintain">
           <Button onClick={() => void open(true)}>Follow a repository</Button>
