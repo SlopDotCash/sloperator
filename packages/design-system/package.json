@@ -20,6 +20,6 @@
     "eslint-plugin-better-tailwindcss": "catalog:",
     "tailwindcss": "catalog:",
     "typescript-eslint": "catalog:",
-    "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.4.6/vibestack-0.4.6.tgz"
+    "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.4.7/vibestack-0.4.7.tgz"
   }
 }
