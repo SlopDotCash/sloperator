@@ -233,8 +233,10 @@ export effect function requestGitHub(handle: string, ask: Ask) {
       const key = pauseKey(handle)
       if ((try listed()).kept[key] !== undefined) {
         try edit((directory) => {
-          const { [key]: _expired, ...kept } = directory.kept
-          return { ...directory, kept }
+          const { [key]: expired, ...kept } = directory.kept
+          const waiting = waitingUntil(Number(expired))
+          const projects = directory.projects.map((entry) => entry.handle.toLowerCase() === handle.toLowerCase() && entry.doing === waiting ? { ...entry, doing: "" } : entry)
+          return { ...directory, kept, projects }
         })
         try note("app", `GitHub requests resumed for ${handle === "" ? "anonymous requests" : `@${handle}`}`, "Good")
       }
