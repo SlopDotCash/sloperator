@@ -2,7 +2,7 @@
 import { defaultNeedGb } from "../gen/app__boat.effect.vibe"
 import type { Ci } from "../gen/app__maintainer__pr.effect.vibe"
 import { parsed, seconds } from "./engine.vibe"
-import { GitHubRefused, describeGitHubRefusal, github, isForbiddenWrite, isOrgOAuthRestricted, isRateLimitRefusal, lapse, rateLimitRetryAfter, refreshCliToken, switchToCliIfAvailable, tokenOf } from "./github.vibe"
+import { GitHubRefused, describeGitHubRefusal, github, isForbiddenWrite, isOrgOAuthRestricted, isRateLimitRefusal, lapse, refreshCliToken, requestGitHub, switchToCliIfAvailable, tokenOf } from "./github.vibe"
 import { Host, HostFailed, reasonOf } from "./host.vibe"
 import type { Command } from "./host.vibe"
 import * as Base64 from "effect/encoding/Base64"
@@ -697,10 +697,9 @@ const transientHttp = (error: unknown) =>
   (error instanceof HostFailed && reasonOf(error) !== "Offline" && reasonOf(error) !== "Stopped")
   || (error instanceof GitHubRefused && isTransientStatus(error.status))
 
-effect function rawOnce(token: string, path: string, accept: string) {
-  const host = try Host
+effect function rawOnce(handle: string, token: string, path: string, accept: string) {
   const request = effect {
-    const answer = try host.request({
+    const answer = try requestGitHub(handle, {
       method: "GET",
       url: `https://api.github.com${path}`,
       headers: { authorization: `Bearer ${token}`, accept, "x-github-api-version": "2022-11-28", "user-agent": "sloperator" },
@@ -712,17 +711,16 @@ effect function rawOnce(token: string, path: string, accept: string) {
   const answer = try retry(request, { schedule: Schedule.exponential("1 second"), times: 2, while: transientHttp })
   if (answer.status === 200) return answer.body
   if (answer.status === 404 || answer.status === 406 || answer.status === 410) return ""
-  const retryAfter = isRateLimitRefusal(answer.status, answer.body) ? rateLimitRetryAfter(answer.headers, try seconds()) : undefined
-  throw new GitHubRefused({ status: answer.status, body: answer.body, ...(retryAfter !== undefined ? { retryAfter } : {}) })
+  throw new GitHubRefused({ status: answer.status, body: answer.body })
 }
 
 effect function raw(handle: string, path: string, accept: string = "application/vnd.github.raw+json") {
   const usedToken = try tokenOf(handle)
-  return rawOnce(usedToken, path, accept) catch effect (error) => {
+  return rawOnce(handle, usedToken, path, accept) catch effect (error) => {
     if (error instanceof GitHubRefused && error.status === 401) {
       const refreshed = try refreshCliToken(handle, usedToken)
       if (refreshed !== "") {
-        return rawOnce(refreshed, path, accept) catch effect (retryError) => {
+        return rawOnce(handle, refreshed, path, accept) catch effect (retryError) => {
           if (retryError instanceof GitHubRefused && retryError.status === 401) try ignore(lapse(handle, refreshed))
           throw retryError
         }
@@ -735,7 +733,7 @@ effect function raw(handle: string, path: string, accept: string = "application/
       try switchToCliIfAvailable(handle, match?.[1] ?? "", usedToken)
       const nextToken = tokenOf(handle) catch () => ""
       if (nextToken !== "" && nextToken !== usedToken) {
-        return rawOnce(nextToken, path, accept) catch effect (retryError) => {
+        return rawOnce(handle, nextToken, path, accept) catch effect (retryError) => {
           if (retryError instanceof GitHubRefused && retryError.status === 401) try ignore(lapse(handle, nextToken))
           throw retryError
         }

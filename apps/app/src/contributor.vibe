@@ -11,7 +11,7 @@ import { CannotConfine, ModelUnavailable, confines, resolveChoice, runAgent, typ
 import * as Boat from "./boat.vibe"
 import { clean } from "./clean.ts"
 import { World, edit, lastObject, listed, note, seconds, within } from "./engine.vibe"
-import { GitHubRefused, describeGitHubRefusal, github, isRateLimitRefusal, writeAccessHint } from "./github.vibe"
+import { GitHubRefused, describeGitHubRefusal, github, isRateLimitRefusal, pausedUntil, throttled, waitingUntil, writeAccessHint } from "./github.vibe"
 import { HostFailed, reasonOf } from "./host.vibe"
 import * as Repo from "./repo.vibe"
 import { sessionFrom } from "./session.ts"
@@ -123,7 +123,7 @@ function causeOf(error: { readonly _tag: string; readonly why?: unknown }): stri
 }
 
 function holdOf(error: { readonly _tag: string; readonly why?: unknown }): QueueHold {
-  if (error instanceof HostFailed && reasonOf(error) === "Offline") return "Offline"
+  if (throttled(error) || (error instanceof HostFailed && reasonOf(error) === "Offline")) return "Offline"
   if (error instanceof GitHubRefused && error.status === 401) return "NoGitHub"
   if (error._tag === "NoAccount") return "NoAccount"
   if (error._tag === "OutOfUsage") return "OutOfUsage"
@@ -969,6 +969,8 @@ export effect function tick() {
   try beatQueue(at)
   const gate = ready() |> Effect.map(%, (handle) => ({ handle, held: "", kind: "NotHeld" as QueueHold })) catch (error) => ({ handle: "", held: causeOf(error), kind: holdOf(error) })
   if (gate.held !== "") return try holding(gate.held, gate.kind)
+  const until = try pausedUntil(gate.handle)
+  if (until > 0) return try holding(waitingUntil(until), "Offline")
   const currentHold = (try queueNow()).hold
   if (currentHold === "NoAccount" || currentHold === "OutOfUsage" || currentHold === "NoGitHub") {
     try sync(() => {
@@ -980,6 +982,8 @@ export effect function tick() {
   if (canRelease(try queueNow())) try ignore(sendQueue({ type: "release" }))
   const pulse = fork pulsing()
   const outcome = try ensuring(stepped(gate.handle), Fiber.interrupt(pulse))
+  const resume = try pausedUntil(gate.handle)
+  if (resume > 0 && outcome.kind === "Offline") return try holding(waitingUntil(resume), "Offline")
   const endedAt = try seconds()
   try sync(() => {
     flight.delay = outcome.held === "" ? 0 : Math.min(longestDelay, flight.delay === 0 ? firstDelay : flight.delay * 2)

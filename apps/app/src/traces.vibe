@@ -8,6 +8,7 @@ import { Machine, Rejected, canBeginUpload, canClean, canDiscard, canFailUpload,
 import { codexSession, homeOf } from "./accounts.vibe"
 import { cleanLine, leaks } from "./clean.ts"
 import { World, edit, listed, note, parsed, seconds, within } from "./engine.vibe"
+import { requestGitHub, throttled } from "./github.vibe"
 import { Host } from "./host.vibe"
 import type { Ask, HostFailed } from "./host.vibe"
 import { byteSize, commitOrNull, exported, guardPlan, knownSecrets, machineOf, maxGuardFileBytes, maxGuardTotalBytes, serialized, sessionContentType, sessionFrom, sessionIdIn, writtenIn } from "./session.ts"
@@ -46,7 +47,7 @@ schema PullOwner { user: { login: string } }
 schema Licensed { license: { spdx_id: string } }
 
 const client = "sloperator"
-const clientVersion = "0.1.11"
+const clientVersion = "0.1.12"
 const terms = "private-trace-v4"
 export const mediaOf = (entry: Pick<TraceEntry, "path">) => (entry.path.endsWith(".ndjson") ? sessionContentType : "text/plain")
 const retrySeconds = 60
@@ -149,7 +150,7 @@ effect function licenceOf(repository: string) {
   const active = (try within(world.github, effect { return try (try GitHubMachine).get() })).active
   const token = active !== "" ? (host.recall(`github/${active}`) catch () => "") : ""
   const baseHeaders = { accept: "application/vnd.github+json", "user-agent": client }
-  const ask = effect (auth: string) => host.request({
+  const ask = effect (auth: string) => requestGitHub(auth === "" ? "" : active, {
     method: "GET",
     url: `https://api.github.com/repos/${repository}/license`,
     headers: auth === "" ? baseHeaders : { ...baseHeaders, authorization: `Bearer ${auth}` },
@@ -337,11 +338,13 @@ function grantOwner(token: string) {
 effect function pullOwner(entry: TraceEntry) {
   if (entry.author) return entry.author.toLowerCase()
   if (entry.pull <= 0 || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(entry.repo)) return ""
-  const host = try Host
-  const answer = host.request({
+  const answer = requestGitHub("", {
     method: "GET", url: `https://api.github.com/repos/${entry.repo}/pulls/${entry.pull}`,
     headers: { accept: "application/vnd.github+json", "user-agent": client }, timeout: 10,
-  }) catch () => undefined
+  }) catch effect (error) => {
+    if (throttled(error)) throw error
+    return undefined
+  }
   if (answer?.status !== 200) return ""
   const owner = Schema.decodeUnknownOption(PullOwner)(parsed(answer.body))
   return Option.isSome(owner) ? owner.value.user.login.toLowerCase() : ""

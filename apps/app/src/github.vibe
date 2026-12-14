@@ -7,10 +7,10 @@ import { Machine as PrMachine, canRetry as canRetryPr } from "../gen/app__mainta
 import { World, edit, listed, note, parsed, seconds, within } from "./engine.vibe"
 import { Host, HostFailed, reasonOf } from "./host.vibe"
 import type { Answer, Ask, Ran } from "./host.vibe"
-import { type Directory, nothingPaired } from "./world.ts"
+import { type Directory, appended, nothingPaired } from "./world.ts"
 import * as Semaphore from "effect/Semaphore"
 
-export error GitHubRefused { status: number; body: string; retryAfter?: number }
+export error GitHubRefused { status: number; body: string; retryAfter?: number; deferred?: boolean }
 export error NoSuchAccount { handle: string }
 export error SignInFailed { why: string }
 
@@ -36,25 +36,10 @@ function headerOf(headers: Readonly<Record<string, string>> | undefined, name: s
   return ""
 }
 
-export function rateLimitRetryAfter(headers: Readonly<Record<string, string>> | undefined, nowSeconds: number): number | undefined {
-  const rawAfter = headerOf(headers, "retry-after")
-  if (rawAfter !== "") {
-    const numeric = Number(rawAfter)
-    if (Number.isFinite(numeric) && numeric > 0) return Math.min(3600, Math.max(5, Math.ceil(numeric)))
-    const parsedDate = Date.parse(rawAfter)
-    if (Number.isFinite(parsedDate)) {
-      const delta = Math.ceil(parsedDate / 1000) - nowSeconds
-      if (delta > 0) return Math.min(3600, Math.max(5, delta))
-    }
-  }
-  const rawReset = headerOf(headers, "x-ratelimit-reset")
-  if (rawReset !== "") {
-    const resetAt = Number(rawReset)
-    if (Number.isFinite(resetAt) && resetAt > nowSeconds) {
-      return Math.min(3600, Math.max(5, Math.ceil(resetAt - nowSeconds) + 2))
-    }
-  }
-  return undefined
+function retryTime(raw: string, now: number): number {
+  if (raw === "") return 0
+  const retry = /^\d+$/.test(raw) ? now + Number(raw) * 1000 : Date.parse(raw)
+  return Number.isSafeInteger(retry) && retry > now ? retry : 0
 }
 
 export function isOrgOAuthRestricted(status: number, body: string): boolean {
@@ -139,7 +124,15 @@ interface EtagEntry {
   readonly body: string
 }
 
+interface Budget {
+  readonly gate: Semaphore.Semaphore
+  next: number
+  backoff: number
+}
+
 interface Here {
+  readonly budgets: Map<string, Budget>
+  local: string[]
   signing: Fiber.Fiber<unknown, unknown> | undefined
   readonly upgrades: Map<string, Semaphore.Semaphore>
   readonly etags: Map<string, EtagEntry>
@@ -150,9 +143,103 @@ const memory = new WeakMap<object, Here>()
 effect function here() {
   const world = try World
   return try sync(() => {
-    const found: Here = memory.get(world) ?? { signing: undefined, upgrades: new Map(), etags: new Map() }
+    const found: Here = memory.get(world) ?? { signing: undefined, upgrades: new Map(), etags: new Map(), budgets: new Map(), local: [] }
     memory.set(world, found)
     return found
+  })
+}
+
+const pauseKey = (handle: string) => `github/${handle.toLowerCase()}/retryAt`
+
+export effect function pausedUntil(handle: string) {
+  const until = Number((try listed()).kept[pauseKey(handle)])
+  return Number.isSafeInteger(until) && until > (try Clock.currentTimeMillis) ? until : 0
+}
+
+export function throttled(error: unknown): boolean {
+  return error instanceof GitHubRefused && isRateLimitRefusal(error.status, error.body)
+}
+
+export function waitingUntil(until: number): string {
+  return `Waiting for GitHub rate limit until ${new Date(until).toLocaleTimeString()}`
+}
+
+effect function budgetOf(handle: string) {
+  const memo = try here()
+  const key = handle.toLowerCase()
+  return try sync(() => {
+    const existing = memo.budgets.get(key)
+    if (existing) return existing
+    const budget: Budget = { gate: Semaphore.makeUnsafe(1), next: 0, backoff: 0 }
+    memo.budgets.set(key, budget)
+    return budget
+  })
+}
+
+effect function pause(handle: string, until: number) {
+  const at = try seconds()
+  const who = handle === "" ? "anonymous requests" : `@${handle}`
+  const line = { at, text: `GitHub rate limit for ${who}. Requests paused until ${new Date(until).toLocaleTimeString()}`, tone: "Plain" as const }
+  try edit((directory) => {
+    const kept = { ...directory.kept, [pauseKey(handle)]: String(until) }
+    let changed = appended({ ...directory, kept }, "app", line)
+    for (const entry of directory.projects) {
+      if (entry.handle.toLowerCase() === handle.toLowerCase()) changed = appended(changed, entry.id, line)
+    }
+    return changed
+  })
+}
+
+effect function checkBudget(handle: string) {
+  const until = try pausedUntil(handle)
+  if (until > 0) throw new GitHubRefused({ status: 429, deferred: true, body: waitingUntil(until), retryAfter: Math.ceil((until - (try Clock.currentTimeMillis)) / 1000) })
+}
+
+export effect function requestGitHub(handle: string, ask: Ask) {
+  const host = try Host
+  const budget = try budgetOf(handle)
+  const account = (try listed()).github.find((entry) => entry.handle === handle)
+  return try budget.gate.withPermit(effect {
+    try checkBudget(handle)
+    const delay = budget.next - (try Clock.currentTimeMillis)
+    if (delay > 0) try sleep(Duration.millis(delay))
+    if (account && !(try listed()).github.includes(account)) throw new NoSuchAccount({ handle })
+    if (ask.method !== "GET" && ask.headers?.authorization !== `Bearer ${try host.recall(tokenName(handle))}`) throw new NoSuchAccount({ handle })
+    const started = try Clock.currentTimeMillis
+    const answer = try host.request(ask)
+    const now = try Clock.currentTimeMillis
+    const raw = headerOf(answer.headers, "x-ratelimit-remaining")
+    const remaining = /^\d+$/.test(raw) ? Number(raw) : undefined
+    const reset = Number(headerOf(answer.headers, "x-ratelimit-reset")) * 1000
+    const resets = Number.isSafeInteger(reset) && reset > now ? reset : 0
+    const after = retryTime(headerOf(answer.headers, "retry-after"), now)
+    const refused = isRateLimitRefusal(answer.status, answer.body)
+    const limited = refused || (answer.status === 403 && (after > 0 || remaining === 0))
+    const limit = Number(headerOf(answer.headers, "x-ratelimit-limit"))
+    const reserve = remaining !== undefined && resets > 0 && remaining <= Math.max(1, Math.floor(limit / 100))
+    if (limited || remaining === 0 || reserve) {
+      const resetAt = remaining === 0 || reserve || (remaining === undefined && /API rate limit exceeded/i.test(answer.body)) ? resets : 0
+      const deadline = Math.max(after, resetAt > 0 ? resetAt + 2000 : 0)
+      budget.backoff = deadline > 0 ? 0 : Math.min(3600000, Math.max(60000, budget.backoff * 2))
+      const resume = deadline || now + budget.backoff
+      try pause(handle, resume)
+      if (limited) throw new GitHubRefused({ status: answer.status, body: refused ? answer.body : waitingUntil(resume), retryAfter: Math.ceil((resume - now) / 1000) })
+    } else {
+      budget.backoff = 0
+      if (remaining !== undefined && resets > 0) {
+        const spacing = answer.status === 304 ? 100 : Math.ceil((resets - now) * 1.25 / remaining)
+        budget.next = Math.min(resets, started + Math.max(ask.method === "GET" ? 100 : 1000, Math.min(5000, spacing)))
+      }
+      const key = pauseKey(handle)
+      if ((try listed()).kept[key] !== undefined) {
+        try edit((directory) => {
+          const { [key]: _expired, ...kept } = directory.kept
+          return { ...directory, kept }
+        })
+        try note("app", `GitHub requests resumed for ${handle === "" ? "anonymous requests" : `@${handle}`}`, "Good")
+      }
+    }
+    return answer
   })
 }
 
@@ -210,8 +297,12 @@ effect function cliToken(handle: string, rejected: string = "") {
   const ran = try host.run({ program: "gh", args: ["auth", "token", "--hostname", "github.com", "--user", handle], timeout: ghSeconds })
   const token = ran.code === 0 ? ran.out.trim() : ""
   if (token === "" || token === rejected) return ""
-  const answer = try host.request({ method: "GET", url: "https://api.github.com/user", headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "sloperator" }, timeout: ghSeconds })
-  if (isRateLimitRefusal(answer.status, answer.body)) return token
+  const answer = requestGitHub(handle, { method: "GET", url: "https://api.github.com/user", headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "sloperator" }, timeout: ghSeconds }) catch effect (error) => {
+    if (error instanceof GitHubRefused && error.deferred) throw new SignInFailed({ why: error.body })
+    if (throttled(error)) return undefined
+    throw error
+  }
+  if (!answer) return token
   const identity = Schema.decodeUnknownOption(Identity)(parsed(answer.body))
   if (answer.status !== 200 || Option.isNone(identity) || identity.value.login.toLowerCase() !== handle.toLowerCase()) throw new SignInFailed({ why: `GitHub did not confirm gh's sign-in for ${handle}` })
   return token
@@ -239,6 +330,7 @@ export effect function tokenOf(handle: string) {
     return ""
   }
   if (stored !== "") return stored
+  try checkBudget(handle)
   const token = entry.via === "Cli" ? try refreshCliToken(handle, "") : ""
   if (token !== "") return token
   try ignore(lapse(handle, ""))
@@ -267,13 +359,12 @@ const transientGetError = (error: unknown) =>
   (error instanceof HostFailed && reasonOf(error) !== "Offline" && reasonOf(error) !== "Stopped")
   || (error instanceof GitHubRefused && isTransientStatus(error.status))
 
-effect function asked(token: string, ask: Pick<Ask, "method" | "body"> & { path: string }) {
-  const host = try Host
+effect function asked(handle: string, token: string, ask: Pick<Ask, "method" | "body"> & { path: string }) {
   const memo = try here()
   const cacheKey = ask.method === "GET" ? `${token.slice(-16)}:${ask.path}` : ""
   const cached = cacheKey !== "" ? memo.etags.get(cacheKey) : undefined
   const request = effect {
-    const answer = try host.request({
+    const answer = try requestGitHub(handle, {
       method: ask.method,
       url: `https://api.github.com${ask.path}`,
       headers: {
@@ -299,8 +390,7 @@ effect function asked(token: string, ask: Pick<Ask, "method" | "body"> & { path:
     return parsed(cached.body)
   }
   if (answer.status >= 400) {
-    const retryAfter = isRateLimitRefusal(answer.status, answer.body) ? rateLimitRetryAfter(answer.headers, try seconds()) : undefined
-    throw new GitHubRefused({ status: answer.status, body: answer.body, ...(retryAfter !== undefined ? { retryAfter } : {}) })
+    throw new GitHubRefused({ status: answer.status, body: answer.body })
   }
   if (cacheKey !== "" && answer.status >= 200 && answer.status < 300) {
     const etag = headerOf(answer.headers, "etag")
@@ -444,11 +534,11 @@ export effect function switchToCliIfAvailable(handle: string, repo: string = "",
 export effect function github(handle: string, method: Ask["method"], path: string, body?: unknown) {
   const encoded = body === undefined ? undefined : JSON.stringify(body)
   const usedToken = try tokenOf(handle)
-  return asked(usedToken, { method, path, body: encoded }) catch effect (error) => {
+  return asked(handle, usedToken, { method, path, body: encoded }) catch effect (error) => {
     if (error instanceof GitHubRefused && error.status === 401) {
       const refreshed = try refreshCliToken(handle, usedToken)
       if (refreshed !== "") {
-        return asked(refreshed, { method, path, body: encoded }) catch effect (retryError) => {
+        return asked(handle, refreshed, { method, path, body: encoded }) catch effect (retryError) => {
           if (retryError instanceof GitHubRefused && retryError.status === 401) try ignore(lapse(handle, refreshed))
           throw retryError
         }
@@ -460,7 +550,7 @@ export effect function github(handle: string, method: Ask["method"], path: strin
       try switchToCliIfAvailable(handle, repoOfPath(path), usedToken)
       const nextToken = tokenOf(handle) catch () => ""
       if (nextToken !== "" && nextToken !== usedToken) {
-        return asked(nextToken, { method, path, body: encoded }) catch effect (retryError) => {
+        return asked(handle, nextToken, { method, path, body: encoded }) catch effect (retryError) => {
           if (retryError instanceof GitHubRefused && retryError.status === 401) try ignore(lapse(handle, nextToken))
           throw retryError
         }
@@ -577,6 +667,12 @@ export effect function abandonSignIn() {
 }
 
 export effect function onThisMac() {
+  const memo = try here()
+  const held = (try listed()).github
+  const available = () => memo.local.filter((login) => !held.some((entry) => entry.handle === login && entry.via === "Cli"))
+  for (const entry of held) {
+    if ((try pausedUntil(entry.handle)) > 0) return available()
+  }
   const host = try Host
   const ran = host.run({ program: "gh", args: ["auth", "status", "--json", "hosts"], timeout: ghSeconds }) catch effect (error) => {
     if (reasonOf(error) !== "Missing") throw error
@@ -584,9 +680,9 @@ export effect function onThisMac() {
     return none
   }
   const hosts = Option.getOrElse(Schema.decodeUnknownOption(Hosts)(parsed(ran.out)), (): Hosts => ({ hosts: {} }))
-  const held = (try listed()).github
   const throttled = (found: SignedIn) => found.state === "error" && isRateLimitRefusal(403, found.error ?? "")
-  return (hosts.hosts["github.com"] ?? []).filter((found) => offersImport(found.state === "success", throttled(found)) && !held.some((entry) => entry.handle === found.login && entry.via === "Cli")).map((found) => found.login)
+  memo.local = (hosts.hosts["github.com"] ?? []).filter((found) => offersImport(found.state === "success", throttled(found))).map((found) => found.login)
+  return available()
 }
 
 export effect function signIn() {

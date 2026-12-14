@@ -1484,7 +1484,7 @@ const transcript = jsonl([
 const contribution = { author: me, project: "asi", repo: "SlopDotCash/asi", pull: 7, url: "https://github.com/SlopDotCash/asi/pull/7", node: "PR_kwDOSlop7", kind: "Contributor" as const, provider: "Claude", model: "claude-fable-5", account: "claude-00000001", checkout: root, startCommit: started, endCommit: ended, transcript, share: true }
 
 const exported = [
-  { format: "slop-session-v1", source: "client-file", client: "sloperator", detectedClient: "claude-code", clientVersion: "0.1.11", provider: "Claude", model: "claude-fable-5", repository: "SlopDotCash/asi", startCommit: started, endCommit: ended, startedAt: at(1), endedAt: at(9), cleaner: "slop-session-cleaner-1", licence: "MIT", repoFilesKept: true, contentGuard: "capped", counts: { OUTSIDE_REPO: 1, SOURCE: 4, CREDENTIAL: 3, EMAIL: 1 }, rules: "https://slop.cash/protocol/private-trace-v4.md" },
+  { format: "slop-session-v1", source: "client-file", client: "sloperator", detectedClient: "claude-code", clientVersion: "0.1.12", provider: "Claude", model: "claude-fable-5", repository: "SlopDotCash/asi", startCommit: started, endCommit: ended, startedAt: at(1), endedAt: at(9), cleaner: "slop-session-cleaner-1", licence: "MIT", repoFilesKept: true, contentGuard: "capped", counts: { OUTSIDE_REPO: 1, SOURCE: 4, CREDENTIAL: 3, EMAIL: 1 }, rules: "https://slop.cash/protocol/private-trace-v4.md" },
   { t: at(1), kind: "user", text: "Fix #41: retry the planner when a tool call times out" },
   { t: at(2), kind: "assistant", text: "I will reproduce it in src/planner.ts first." },
   { t: at(2), kind: "assistant", text: "[REDACTED:OUTSIDE_REPO]" },
@@ -3355,6 +3355,80 @@ it.effect('Exact GitHub 403 refusal surfaces without retry loops, rate-limit 403
         "GitHub 403: API rate limit exceeded for user.",
       ],
     ))
+  }
+  const budget = simulated()
+  provide budget.layer {
+    try GitHub.takeFromThisMac(me)
+    const reset = Math.floor((try Clock.currentTimeMillis) / 1000) + 60
+    const replies = try sync(() => [
+      answered({ login: me }, 200, { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": String(reset) }),
+      answered({ message: "Secondary rate limit" }, 429, { "Retry-After": "37" }),
+    ])
+    let calls = 0
+    answering(budget.sim, (ask) => {
+      if (!ask.url.endsWith("/user")) return undefined
+      calls += 1
+      return replies.shift()
+    })
+    const read = effect () => GitHub.github(me, "GET", "/user") catch (error) => error._tag === "GitHubRefused" ? error.status : 0
+    const last = try read()
+    try TestClock.adjust("59 seconds")
+    const depleted = [try read(), calls]
+    try TestClock.adjust("3 seconds")
+    const secondary = [try read(), calls]
+    try TestClock.adjust("36 seconds")
+    const waiting = [try read(), calls]
+    try TestClock.adjust("1 second")
+    const nextReset = Math.floor((try Clock.currentTimeMillis) / 1000) + 100
+    try sync(() => replies.push(answered({ login: me }, 200, { "x-ratelimit-remaining": "100", "x-ratelimit-reset": String(nextReset) })))
+    const resumed = [try read(), calls]
+    try Effect.try(() => assert.deepStrictEqual(
+      [last, depleted, secondary, waiting, resumed],
+      [{ login: me }, [429, 1], [429, 2], [429, 2], [{ login: me }, 3]],
+    ))
+    const queued = fork read()
+    try TestClock.adjust("999 millis")
+    const early = calls
+    try TestClock.adjust("1 second")
+    try Effect.try(() => assert.deepStrictEqual([early, calls], [3, 4]))
+    try Fiber.join(queued)
+    const deadline = Math.floor((try Clock.currentTimeMillis) / 1000) + 3600
+    try sync(() => replies.push(answered({ login: me }, 200, { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "1", "x-ratelimit-reset": String(deadline) })))
+    try read()
+    const spared = [try read(), calls]
+    try TestClock.adjust(Duration.millis((deadline + 2) * 1000 - (try Clock.currentTimeMillis)))
+    const free = try read()
+    try Effect.try(() => assert.deepStrictEqual([spared, free, calls], [[429, 5], { login: me, name: "Ada Lovelace" }, 6]))
+  }
+  const restart = restartable()
+  const resetAfterRestart = Math.floor((try Clock.currentTimeMillis) / 1000) + 320
+  let hits = 0
+  answering(restart.sim, (ask) => {
+    if (!ask.url.endsWith("/user/repos")) return undefined
+    hits += 1
+    if (hits === 1) return answered({ message: "Slow down" }, 403, { "Retry-After": "120" })
+    if (hits === 2) return answered([], 200, { "X-RateLimit-Remaining": "200", "X-RateLimit-Reset": String(resetAfterRestart) })
+    return undefined
+  })
+  const repos = effect () => GitHub.github(me, "GET", "/user/repos") catch (error) => error._tag === "GitHubRefused" ? error.status : 0
+  provide restart.layer {
+    try GitHub.takeFromThisMac(me)
+    const limited = try repos()
+    const world = try World
+    try sync(() => world.directory.flush())
+    try Effect.try(() => assert.deepStrictEqual([limited, hits], [403, 1]))
+  }
+  provide fresh(restart.sim, restart.storage) {
+    try TestClock.adjust("119 seconds")
+    const blocked = [try repos(), hits, try GitHub.usable(me)]
+    try TestClock.adjust("1 second")
+    const ready = try repos()
+    const writing = fork effect { return GitHub.github(me, "POST", "/user/repos", { name: "stale" }) catch (error) => error._tag }
+    try TestClock.adjust("100 millis")
+    try GitHub.remove(me)
+    try TestClock.adjust("6 seconds")
+    const refused = join writing
+    try Effect.try(() => assert.deepStrictEqual([blocked, ready, refused, hits], [[429, 1, true], [], "NoSuchAccount", 2]))
   }
 })
 
@@ -5454,6 +5528,45 @@ it.effect('pollAllBranches updates watched branches across Stopped, Held, and Wa
       [claude !== "", rerunPendingCi, stoppedCi, heldCancelledCi, watchingPassingCi, redBeforeCommit, greenAfterNewCommit, stuckBeforeRecover, recoveredAfter],
       [true, "Pending", "Passing", "NoChecks", "Passing", "Red", "Green", ["Fixing", "Fixing"], ["Red", "Found"]],
     ))
+    try GitHub.takeFromThisMac("ada-at-work")
+    const reset = Math.floor((try Clock.currentTimeMillis) / 1000) + 2880
+    const requests: string[] = []
+    answering(sim, (ask) => {
+      if (!ask.url.startsWith("https://api.github.com/")) return undefined
+      requests.push(new URL(ask.url).pathname)
+      if (requests.length === 1) return answered({ message: "API rate limit exceeded" }, 403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) })
+      return undefined
+    })
+    provide simulatedHost(sim, 10) {
+      const polling = fork Maintainer.pollAllBranches()
+      try TestClock.adjust("1 second")
+      try Fiber.join(polling)
+    }
+    const firstPoll = requests.length
+    try TestClock.adjust("30 seconds")
+    try Maintainer.pollAllBranches(true)
+    try Maintainer.tick()
+    try Contributor.setOn(true)
+    const waiting = (try queueTicks(1)).hold
+    try Effect.try(() => assert.strictEqual(waiting, "Offline"))
+    try TestClock.adjust(Duration.millis((reset - 1) * 1000 - (try Clock.currentTimeMillis)))
+    const json = GitHub.github(me, "GET", "/user") catch (error) => error._tag === "GitHubRefused" ? error.status : 0
+    const raw = Repo.diffOf(me, repoWatching.id, 1) catch (error) => error._tag === "GitHubRefused" ? error.status : 0
+    const quiet = requests.length
+    const other = try GitHub.github("ada-at-work", "GET", "/user")
+    const failures = Object.values((try listed()).logs).flat().filter((line) => line.text.includes("CI poll failed"))
+    try Effect.try(() => assert.deepStrictEqual(
+      [firstPoll, quiet, json, raw, other, requests.length, failures],
+      [1, 1, 429, 429, { login: "ada-at-work", name: "Ada (Analytical Engines)" }, 2, []],
+    ))
+    try TestClock.adjust("3 seconds")
+    try Maintainer.pollAllBranches()
+    const resumed = requests.slice(2)
+    try Maintainer.pollAllBranches(true)
+    const scheduled = requests.length
+    try Maintainer.pollAllBranches(true)
+    try Effect.try(() => assert.strictEqual(requests.length, scheduled))
+    try Effect.try(() => assert.strictEqual([repoStopped, repoHeld, repoWatching].every((repo) => resumed.includes(`/repos/${repo.id}/commits/main`)), true))
   }
 })
 

@@ -270,7 +270,7 @@ export effect function pass(flying: Set<string>, turn: number, tray: Tray) {
   if (previousAt > 0 && now - previousAt >= sleepJumpSeconds) try ignore(beatActive(now))
   try sync(() => world.directory.flush())
   if (turn % accountsEvery === 0) fork once(flying, "Accounts", limited(Accounts.tick()))
-  if (turn % ciPollEvery === 0) fork once(flying, "CI poll", limited(Maintainer.pollAllBranches()))
+  if (turn % ciPollEvery === 0) fork once(flying, "CI poll", limited(Maintainer.pollAllBranches(true)))
   if (turn > 0 && turn % pruneEvery === 0) fork once(flying, "Prune", limited(pruneHistory()))
   fork once(flying, "Containers", limited(Boat.tick()))
   fork once(flying, "Traces", limited(Traces.automatic(), 7))

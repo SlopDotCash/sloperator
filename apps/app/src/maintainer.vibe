@@ -74,6 +74,7 @@ interface Flight {
   readonly failoverLogged: Map<string, string>
   readonly commitSeen: Map<string, { readonly sha: string; readonly at: number }>
   readonly branchPolling: Map<string, ReturnType<typeof readBranch>>
+  readonly observed: Map<string, { at: number; run: Repo.BranchRun; advanced: boolean }>
   readonly branchPollError: Map<string, string>
 }
 
@@ -172,6 +173,7 @@ function flightOf(world: WorldShape): Flight {
     failoverLogged: new Map(),
     commitSeen: new Map(),
     branchPolling: new Map(),
+    observed: new Map(),
     branchPollError: new Map(),
   }
   flights.set(world, made)
@@ -198,6 +200,7 @@ function clearProjectFlight(flight: Flight, id: string) {
   for (const key of [...flight.expectedChecks.keys()]) if (key.startsWith(prefix)) flight.expectedChecks.delete(key)
   for (const key of [...flight.mergeableDefer.keys()]) if (key.startsWith(prefix)) flight.mergeableDefer.delete(key)
   for (const key of [...flight.workflowHolds.keys()]) if (key.startsWith(prefix)) flight.workflowHolds.delete(key)
+  for (const key of [...flight.observed.keys()]) if (key.startsWith(branchPrefix)) flight.observed.delete(key)
   for (const key of [...flight.branchPollError.keys()]) if (key.startsWith(branchPrefix)) flight.branchPollError.delete(key)
 }
 
@@ -348,7 +351,11 @@ effect function keepIssue(id: string, item: IssueEntry) {
 
 effect function soon(id: string) {
   const world = try World
-  try sync(() => flightOf(world).next.delete(id))
+  const flight = flightOf(world)
+  try sync(() => {
+    flight.next.delete(id)
+    for (const key of [...flight.observed.keys()]) if (key.startsWith(`${id}:`)) flight.observed.delete(key)
+  })
 }
 
 export effect function wakeHandle(handle: string) {
@@ -588,12 +595,30 @@ effect function readBranch(id: string, branch: string) {
   return { run, prevSha, advanced }
 }
 
-effect function pollBranchLogged(id: string, branch: string) {
+effect function scheduledBranch(id: string, branch: string) {
+  const observed = flightOf(try World).observed
+  const key = branchKeyOf(id, branch)
+  const at = try seconds()
+  const recent = observed.get(key)
+  if (recent && at < recent.at + pollEvery) return recent
+  const { run, advanced } = try pollBranch(id, branch)
+  const result = { at, run, advanced }
+  try sync(() => { observed.set(key, result) })
+  return result
+}
+
+effect function pollBranchLogged(id: string, branch: string, scheduled: boolean = false) {
   const world = try World
   const flight = flightOf(world)
   const key = branchKeyOf(id, branch)
-  pollBranch(id, branch) catch effect (error) => {
-    if (error instanceof HostFailed && reasonOf(error) === "Offline") return
+  effect {
+    if (scheduled) try scheduledBranch(id, branch)
+    else {
+      try sync(() => { flight.observed.delete(key) })
+      try pollBranch(id, branch)
+    }
+  } catch effect (error) => {
+    if (GitHub.throttled(error) || (error instanceof HostFailed && reasonOf(error) === "Offline")) return
     const detail = whyOf(error)
     if (flight.branchPollError.get(key) !== detail) {
       try sync(() => { flight.branchPollError.set(key, detail) })
@@ -602,13 +627,13 @@ effect function pollBranchLogged(id: string, branch: string) {
   }
 }
 
-export effect function pollAllBranches() {
+export effect function pollAllBranches(scheduled: boolean = false) {
   for concurrent (const entry of (try listed()).projects) {
     const proj = try projectNow(entry.id)
     if (!proj.followed || proj.branches.length === 0) continue
-    if (!(try GitHub.usable(entry.handle))) continue
+    if ((try GitHub.pausedUntil(entry.handle)) > 0 || !(try GitHub.usable(entry.handle))) continue
     const concurrency = Math.max(minParallel, Math.min(maxParallel, proj.parallel))
-    try Effect.forEach(proj.branches, (branch) => pollBranchLogged(entry.id, branch), { concurrency })
+    try Effect.forEach(proj.branches, (branch) => pollBranchLogged(entry.id, branch, scheduled), { concurrency })
   }
 }
 
@@ -649,7 +674,10 @@ export effect function unwatchBranch(id: string, branch: string) {
   const world = try World
   try project(id, { type: "unwatchBranch", branch })
   try aligned(id, branch)
-  try sync(() => { flightOf(world).branchPollError.delete(branchKeyOf(id, branch)) })
+  try sync(() => {
+    flightOf(world).branchPollError.delete(branchKeyOf(id, branch))
+    flightOf(world).observed.delete(branchKeyOf(id, branch))
+  })
   try amend(id, (held) => ({
     ...held,
     branchStatus: Object.fromEntries(Object.entries(held.branchStatus).filter(([name]) => name !== branch)),
@@ -875,7 +903,7 @@ effect function whyWithHint(handle: string, repo: string, error: { readonly _tag
 
 effect function postReview(id: string, handle: string, number: number, sha: string, body: string) {
   return Repo.review(handle, id, number, sha, body) |> Effect.as(%, true) catch effect (error) => {
-    if (!(error instanceof GitHubRefused) && !(error instanceof HostFailed)) throw error
+    if (GitHub.throttled(error) || (!(error instanceof GitHubRefused) && !(error instanceof HostFailed))) throw error
     const detail = try whyWithHint(handle, id, error)
     try note(id, `#${number}: review was not posted to GitHub. ${detail}`, "Bad")
     return false
@@ -1126,7 +1154,12 @@ effect function reviewed(id: string, entry: ProjectEntry, started: Project, pull
     const posted = posts ? try postReview(id, entry.handle, pull.number, pull.sha, body) : false
     const after = try pr(id, pull.number, { type: "judge", verdict, mayRun: boxless === "" && pushable, guardedPolicy: now.guardedPolicy, handlingMode: now.handlingMode })
     const own = ownedFix(entry, pull)
-    if (verdict === "AskAuthor" && after.stage === "WaitingForAuthor" && own) return try answeredAsAuthor(id, entry, pull, said)
+    if (verdict === "AskAuthor" && after.stage === "WaitingForAuthor" && own) {
+      return answeredAsAuthor(id, entry, pull, said) catch effect (error) => {
+        if (GitHub.throttled(error) && canEdited(try pullNow(id, pull.number))) try pr(id, pull.number, { type: "edited" })
+        throw error
+      }
+    }
     if (after.stage === "WaitingForAuthor") try note(id, `#${pull.number}: ${posted ? "review posted" : posts ? "the review could not be posted" : `the same review is already on ${short(pull.sha)}`}; waiting for author to push updates${!pushable && now.handlingMode === "FixAndMerge" ? ` (maintainer edits disabled on ${pull.branch})` : ""}`)
     else if (!posts) try note(id, `#${pull.number}: the same review is already on ${short(pull.sha)}, so none was posted again`)
     try handed(id, pull.number, after, boxless)
@@ -1156,7 +1189,7 @@ effect function answeredAsAuthor(id: string, entry: ProjectEntry, pull: Repo.Pul
   if (!canAnswerAsAuthor(try pullNow(id, pull.number))) return try gaveUpAsAuthor(id, pull.number, `its ${maxAttempts} tries were used`)
   if (newTitle !== "" || newBody !== "") {
     const failed = Repo.editPull(entry.handle, id, pull.number, { ...(newTitle !== "" ? { title: newTitle } : {}), ...(newBody !== "" ? { body: newBody } : {}) }) |> Effect.as(%, "") catch effect (error) => {
-      if (!(error instanceof GitHubRefused) && !(error instanceof HostFailed)) throw error
+      if (GitHub.throttled(error) || (!(error instanceof GitHubRefused) && !(error instanceof HostFailed))) throw error
       return try whyWithHint(entry.handle, id, error)
     }
     if (failed !== "") return try gaveUpAsAuthor(id, pull.number, `its ${newTitle !== "" ? "title" : "description"} could not be changed: ${failed}`)
@@ -1177,7 +1210,7 @@ effect function answeredAsAuthor(id: string, entry: ProjectEntry, pull: Repo.Pul
         return ""
       }, ignore(Repo.closeWorktree(entry.handle, "maintainer", id, slot)))
     } catch effect (error) => {
-      if (error._tag !== "GitFailed" && !(error instanceof HostFailed) && !(error instanceof GitHubRefused)) throw error
+      if (GitHub.throttled(error) || (error._tag !== "GitFailed" && !(error instanceof HostFailed) && !(error instanceof GitHubRefused))) throw error
       return "why" in error && typeof error.why === "string" ? publishable(error.why) : error._tag
     }
     if (signed === "moved") {
@@ -1773,7 +1806,7 @@ effect function mended(id: string, entry: ProjectEntry, now: Project, branch: st
         if (after.health === "GaveUp") try note(id, `${branch}: gave up after ${maxAttempts} tries. It needs you`, "Bad")
         return
       }
-      let authDeferred = false
+      let proposalDeferred = false
       const fixBody = run.url !== ""
         ? `Sloperator's fix for the failing run ${run.url} on ${branch}.`
         : `Sloperator's fix for the failing CI on ${branch} (${short(run.sha)}).`
@@ -1788,17 +1821,21 @@ effect function mended(id: string, entry: ProjectEntry, now: Project, branch: st
         }
       } catch effect (error) => {
         if (error._tag !== "GitFailed" && error._tag !== "GitHubRefused" && error._tag !== "Unreadable") throw error
+        if (GitHub.throttled(error)) {
+          proposalDeferred = true
+          return undefined
+        }
         const detail = try whyWithHint(entry.handle, id, error)
         const isAuthRefusal = (error instanceof GitHubRefused && GitHub.isForbiddenWrite(error.status, error.body))
           || (error._tag === "GitFailed" && GitHub.isForbiddenWrite(error.why))
         if (isAuthRefusal) {
-          authDeferred = true
+          proposalDeferred = true
           try amend(id, (held) => ({ ...held, branchRefusals: { ...(held.branchRefusals ?? {}), [branch]: detail } }))
         }
         try note(id, `${branch}: the fix could not be proposed. ${detail}`, "Bad")
         return undefined
       }
-      if (authDeferred) {
+      if (proposalDeferred) {
         if (canDeferFix(try watchNow(id, branch))) try watch(id, branch, { type: "deferFix" })
         return
       }
@@ -2225,7 +2262,7 @@ effect function fixedIssue(id: string, entry: ProjectEntry, now: Project, item: 
         }
         return
       }
-      let authDeferred = false
+      let proposalDeferred = false
       const open = Repo.openPulls(entry.handle, id) catch () => undefined
       if (!(try issueCurrent(id, entry, item, now, "Fixing"))) return
       if (!open || issuePull(entry, item.number, open)) {
@@ -2246,10 +2283,14 @@ effect function fixedIssue(id: string, entry: ProjectEntry, now: Project, item: 
         }
       } catch effect (error) => {
         if (error._tag !== "GitFailed" && error._tag !== "GitHubRefused" && error._tag !== "Unreadable") throw error
+        if (GitHub.throttled(error)) {
+          proposalDeferred = true
+          return undefined
+        }
         const detail = try whyWithHint(entry.handle, id, error)
         const isAuthRefusal = (error instanceof GitHubRefused && GitHub.isForbiddenWrite(error.status, error.body))
           || (error._tag === "GitFailed" && GitHub.isForbiddenWrite(error.why))
-        if (isAuthRefusal) authDeferred = true
+        if (isAuthRefusal) proposalDeferred = true
         else {
           try keepIssue(id, issueEntryOf(item, detail))
           if (canFailFix(try issueNow(id, item.number), "CannotPush")) {
@@ -2259,7 +2300,7 @@ effect function fixedIssue(id: string, entry: ProjectEntry, now: Project, item: 
         try note(id, `Issue #${item.number}: the fix could not be proposed. ${detail}`, "Bad")
         return undefined
       }
-      if (authDeferred) {
+      if (proposalDeferred) {
         if (canDeferIssueFix(try issueNow(id, item.number))) try issueSend(id, item.number, { type: "deferFix" })
         return
       }
@@ -2358,7 +2399,7 @@ effect function round(id: string, probeModelHold: boolean = false) {
   const extraBases = [...new Set(pulls.map((pull) => pull.base))].filter((base) => !latest.branches.includes(base))
   try Effect.all([
     Effect.forEach(latest.branches, (branch) => spared(id, branch, effect {
-      const polled = try pollBranch(id, branch)
+      const polled = try scheduledBranch(id, branch)
       branchRuns.set(branch, polled.run)
       if (polled.advanced) advancedBases.set(branch, polled.run.sha)
     }), { concurrency }),
@@ -2484,12 +2525,10 @@ effect function attempted(id: string, flight: Flight, at: number, probeModelHold
     }
     if (error._tag === "NoAccount" || error._tag === "OutOfUsage" || error._tag === "NoGitHub") return error._tag
     if (error instanceof GitHubRefused && error.status === 401) return "NoGitHub" as Hold
-    if (error instanceof GitHubRefused && isRateLimitRefusal(error.status, error.body)) {
-      const wait = Math.min(3600, Math.max(15, error.retryAfter ?? backoff))
-      flight.next.set(id, at + wait)
-      const label = wait >= 60 ? `${Math.ceil(wait / 60)} min` : `${wait}s`
-      try doing(id, "Waiting for GitHub rate limit")
-      try note(id, `GitHub rate limit reached: ${whyOf(error)}. Pausing for ${label}`, "Bad")
+    if (GitHub.throttled(error)) {
+      const until = try GitHub.pausedUntil((try entryOf(id)).handle)
+      if (until > 0) try doing(id, GitHub.waitingUntil(until))
+      flight.next.delete(id)
       return "NotHeld" as Hold
     }
     flight.next.set(id, at + backoff)
@@ -2502,14 +2541,20 @@ effect function pass(id: string, flight: Flight) {
   const first = try projectNow(id)
   if (!first.followed) return
   const at = try seconds()
+  if (canBeat(first, at)) try ignore(project(id, { type: "beat", at }))
+  const entry = try entryOf(id)
+  const until = try GitHub.pausedUntil(entry.handle)
+  if (until > 0) {
+    if (first.phase !== "Stopped" && first.phase !== "Held") try doing(id, GitHub.waitingUntil(until))
+    return
+  }
   if (first.phase === "Stopped") {
     if (first.branches.length === 0 || at < (flight.next.get(id) ?? 0)) return
     flight.next.set(id, at + pollEvery)
     const concurrency = Math.max(minParallel, Math.min(maxParallel, first.parallel))
-    try Effect.forEach(first.branches, (branch) => pollBranchLogged(id, branch), { concurrency })
+    try Effect.forEach(first.branches, (branch) => pollBranchLogged(id, branch, true), { concurrency })
     return
   }
-  if (canBeat(first, at)) try ignore(project(id, { type: "beat", at }))
   if (first.phase === "Held" && first.hold === "ModelUnavailable") {
     const held = flight.modelHold.get(id)
     if (held && held.provider === first.provider && held.account === first.account && held.model === first.model && at < held.until) return
