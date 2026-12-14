@@ -1967,6 +1967,56 @@ it.effect('After a restart a sign-in left half-way is cleared, logs written befo
     const retained = try gitHubNow()
     try Effect.try(() => assert.deepStrictEqual([retained.active, retained.held, retained.lapsed], ["ada-lovelace", 2, ["ada-at-work"]]))
   }
+  const full = try sync(() => memoryStorage(4))
+  const history = JSON.stringify(Array.from({ length: 60 }, (_, at) => ({ at, text: `Line ${at}`, tone: "Plain" })))
+  try sync(() => {
+    full.setItem("log/project", history)
+    for (const key of ["one", "two", "three"]) full.setItem(key, "occupied")
+  })
+  const limited = restartable(full)
+  provide limited.layer {
+    const world = try World
+    try edit((directory) => ({ ...directory, kept: { proof: "pending" } }))
+    try edit((directory) => ({ ...directory, kept: { proof: "latest" } }))
+    try note("project", "Recent")
+    try sync(() => {
+      world.directory.flush()
+      world.directory.flush()
+    })
+    const pending = try listed()
+    try Effect.try(() => assert.deepStrictEqual(
+      [pending.kept.proof, pending.logs.project?.length, pending.logs.app?.map((line) => line.tone), full.getItem("directory"), full.getItem("log/project")],
+      ["latest", 61, ["Bad"], null, history],
+    ))
+    try sync(() => {
+      full.removeItem("one")
+      full.removeItem("two")
+      world.directory.flush()
+    })
+    try Effect.try(() => assert.strictEqual(full.getItem("directory")?.includes("latest"), true))
+    try note("other", "Also kept")
+    try sync(() => {
+      world.directory.flush()
+      world.directory.flush()
+    })
+    const blocked = try listed()
+    try Effect.try(() => assert.deepStrictEqual(
+      [blocked.logs.app?.length, blocked.logs.other?.[0]?.text, full.getItem("log/other"), full.getItem("log/project")?.includes("Recent")],
+      [2, "Also kept", null, true],
+    ))
+    try sync(() => {
+      full.removeItem("three")
+      world.directory.flush()
+    })
+  }
+  const retried = restartable(full)
+  provide retried.layer {
+    const restored = try listed()
+    try Effect.try(() => assert.deepStrictEqual(
+      [restored.kept.proof, restored.logs.project?.length, restored.logs.project?.[0]?.text, restored.logs.app?.length, restored.logs.other?.[0]?.text],
+      ["latest", 61, "Line 0", 2, "Also kept"],
+    ))
+  }
 })
 
 it.effect('Contributor runs end to end into eligible slop.cash session exports across Claude, Codex, Grok and Antigravity, keeps OSI repo metadata with content guard on, scrubs PEMs in JSON, and keeps trace sharing synced (spec/app/contributor/index.md, "Story: Contribute where it pays most"; spec/app/traces/index.md, "Story: Store my traces in slop.cash"; spec/app/traces/index.md, "A trace is cleaned of secrets on this Mac before any of it leaves")', () => effect {

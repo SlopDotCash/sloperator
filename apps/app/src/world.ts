@@ -88,7 +88,6 @@ export const nothingPaired: Pairing = { code: "", url: "" };
 export const nothingPairedAnywhere: Directory["pairing"] = { github: nothingPaired, slop: nothingPaired, vendor: nothingPaired, boat: nothingPaired };
 export const logLimit = 400;
 export const lineLimit = 2000;
-const linesWhenFull = 50;
 
 const emptyDirectory: Directory = {
   accounts: [], github: [], pairing: nothingPairedAnywhere, signing: "",
@@ -316,31 +315,41 @@ function shelfOver(storage: Storage): Shelf {
   if (partial) held = appended(held, "app", { at: held.at, text: backedUp ? "Some account records could not be loaded. The original directory is saved under directory.unreadable." : "Some account records could not be loaded. The original directory has been left untouched.", tone: "Bad" });
   let kept = held;
   const hearers = new Set<() => void>();
-  const put = (key: string, value: string): boolean => trySet(storage, key, value);
-  const clearStoredLogs = (): void => {
-    for (const key of keysOf(storage)) if (key.startsWith(logPrefix)) storage.removeItem(key);
-    saved.clear();
+  const inlineLogs = Object.entries(first.logs);
+  const putDirectory = (): boolean => {
+    if (unreadable || !directoryCompareKeys.some((name) => !Object.is(held[name], kept[name]))) return true;
+    const logs = Object.fromEntries(inlineLogs.filter(([key]) => key in held.logs && !saved.has(key)));
+    if (!trySet(storage, directoryKey, JSON.stringify({ ...held, logs, signing: "", pairing: nothingPairedAnywhere }))) return false;
+    kept = held;
+    return true;
   };
   const putLogs = (): boolean => {
     for (const key of [...saved.keys()]) {
       if (key in held.logs) continue;
-      storage.removeItem(logPrefix + key);
+      try {
+        storage.removeItem(logPrefix + key);
+      } catch {
+        return false;
+      }
       saved.delete(key);
     }
     for (const [key, lines] of Object.entries(held.logs)) {
       if (saved.get(key) === lines) continue;
-      if (!put(logPrefix + key, JSON.stringify(lines))) return false;
+      if (!trySet(storage, logPrefix + key, JSON.stringify(lines))) return false;
       saved.set(key, lines);
     }
     return true;
   };
-  const putDirectory = (): boolean => (unreadable ? false : put(directoryKey, JSON.stringify({ ...held, logs: {}, signing: "", pairing: nothingPairedAnywhere })));
-  const shrunk = (): void => {
-    clearStoredLogs();
-    held = { ...held, logs: Object.fromEntries(Object.entries(held.logs).map(([key, lines]) => [key, lines.slice(-linesWhenFull)])) };
-    held = appended(held, "app", { at: held.at, text: "Storage is full: older log lines were dropped", tone: "Bad" });
+  let directoryPending = false;
+  let logsPending = false;
+  const save = (flush: boolean): void => {
+    const warned = directoryPending || logsPending;
+    if (flush || !directoryPending) directoryPending = !putDirectory();
+    if (flush && !directoryPending) logsPending = !putLogs();
+    if (!warned && (directoryPending || logsPending)) {
+      held = appended(held, "app", { at: held.at, text: "Some changes could not be saved locally. Sloperator will retry while it is open.", tone: "Bad" });
+    }
   };
-  const changed = (next: Directory): boolean => directoryCompareKeys.some((name) => !Object.is(next[name], kept[name]));
   return {
     unreadable,
     get: () => held,
@@ -352,21 +361,13 @@ function shelfOver(storage: Storage): Shelf {
       const next = change(held);
       if (next === held) return;
       held = next;
-      if (changed(held)) {
-        let written = putDirectory();
-        if (!written && !unreadable) {
-          shrunk();
-          written = putDirectory();
-          putLogs();
-        }
-        if (written) kept = held;
-      }
+      save(false);
       for (const heard of hearers) heard();
     },
     flush: () => {
-      if (putLogs()) return;
-      shrunk();
-      putLogs();
+      const before = held;
+      save(true);
+      if (before === held) return;
       for (const heard of hearers) heard();
     },
   };
