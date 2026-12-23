@@ -472,7 +472,7 @@ export function gitHubRepos(github: SimGitHub, state: SimRepos): Part {
     const pull = rest[0] === "pulls" || rest[0] === "issues" ? arrived(repo, now).find((found) => String(found.number) === rest[1]) : undefined;
     if (path === "" && ask.method === "GET") {
       const merges = writes ? { allow_merge_commit: repo.merges.includes("merge"), allow_squash_merge: repo.merges.includes("squash"), allow_rebase_merge: repo.merges.includes("rebase") } : {};
-      return answered({ full_name: repo.id, default_branch: repo.base, private: repo.isPrivate, ...merges });
+      return answered({ full_name: repo.id, default_branch: repo.base, private: repo.isPrivate, permissions: { admin: repo.may[login] === "admin", maintain: repo.may[login] === "admin", push: writes, pull: true }, ...merges });
     }
     if (rest[0] === "branches" && rest.length >= 2 && ask.method === "GET") {
       const branch = rest.slice(1).join("/");

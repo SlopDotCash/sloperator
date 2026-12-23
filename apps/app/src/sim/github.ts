@@ -22,6 +22,7 @@ export type DeviceError = "slow_down" | "access_denied" | "expired_token";
 export interface SimGitHub {
   readonly onThisMac: string[];
   readonly people: Map<string, string>;
+  readonly ids: Map<string, number>;
   readonly tokens: Map<string, string>;
   readonly pairings: Map<string, SimPairing>;
   readonly oauthFlows: Map<string, SimOAuthFlow>;
@@ -39,6 +40,7 @@ export function simGitHub(): SimGitHub {
   return {
     onThisMac: ["ada-lovelace", "ada-at-work"],
     people: new Map([["ada-lovelace", "Ada Lovelace"], ["ada-at-work", "Ada (Analytical Engines)"], ["grace-hopper", "Grace Hopper"]]),
+    ids: new Map([["ada-lovelace", 1815], ["ada-at-work", 1816], ["grace-hopper", 1906]]),
     tokens: new Map([["sim-cli-ada-lovelace", "ada-lovelace"], ["sim-cli-ada-at-work", "ada-at-work"]]),
     pairings: new Map(),
     oauthFlows: new Map(),
@@ -49,6 +51,13 @@ export function simGitHub(): SimGitHub {
     nextOAuthError: undefined,
     ghChecks: "ok",
   };
+}
+
+export function simUser(github: SimGitHub, login: string) {
+  const key = login.toLowerCase();
+  const id = github.ids.get(key) ?? 2000 + github.ids.size;
+  github.ids.set(key, id);
+  return { login, id };
 }
 
 export function tokenLogin(github: SimGitHub, token: string): string | undefined {
@@ -213,8 +222,9 @@ export function gitHubAccounts(github: SimGitHub): Part {
       }
       if (ask.url === "https://api.github.com/user") {
         const login = tokenLogin(github, bearer(ask));
-        return login ? answered({ login, name: github.people.get(login) ?? null }) : answered({ message: "Bad credentials" }, 401);
+        return login ? answered({ ...simUser(github, login), name: github.people.get(login) ?? null }) : answered({ message: "Bad credentials" }, 401);
       }
+      if (ask.url.startsWith("https://api.github.com/user/memberships/orgs/")) return answered({ message: "Not Found" }, 404);
       return undefined;
     },
   };

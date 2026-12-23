@@ -81,12 +81,15 @@ pure def setTraces(q: Queue, on: bool): Queue = { ...q, traces: on }
 ### When contributing cannot run it is held with a cause, and a quiet loop is shown as stalled
 
 No subscription account signed in, every account out of usage, no GitHub
-account, or no network. Each pass marks the time; after two minutes without a
-mark the contributor shows stalled, never looking or working.
+account, no network, or custom contributor instructions. A custom prompt
+never enters the contributor's work. Clear it to resume with the project's
+rules. Maintainer instructions are separate. Each pass marks the time.
+After two minutes without a mark the contributor shows stalled.
 
 ```quint
 type Shown = ShownOff | ShownLooking | ShownWorking | ShownHeld | ShownStalled
 pure val staleAfter = 120
+pure def contributorPromptAllowed(prompt: str): bool = prompt == ""
 pure def canHoldFor(q: Queue, hold: Hold): bool = q.on and hold != NotHeld and q.hold != hold
 pure def holdFor(q: Queue, hold: Hold): Queue = { ...q, hold: hold }
 pure def canRelease(q: Queue): bool = q.hold != NotHeld

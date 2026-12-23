@@ -1,4 +1,4 @@
-import { isOAuthToken, tokenLogin, type SimGitHub } from "./github.ts";
+import { isOAuthToken, simUser, tokenLogin, type SimGitHub } from "./github.ts";
 import { answered, bearer, sentJson, type Part } from "./part.ts";
 import { repoNamed, simPull, simRepo, since, validPullTarget, type SimPull, type SimRepo, type SimRepos, type SimReview } from "./repos.ts";
 
@@ -128,7 +128,9 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
       const path = rest.join("/");
       if (path === "issues" && ask.method === "GET") {
         const wantedState = url.searchParams.get("state") ?? "open";
-        const matchingIssues = repo.issues.filter((issue) => wantedState === "all" || (issue.state ?? "open") === wantedState);
+        const creator = url.searchParams.get("creator")?.toLowerCase();
+        const byCreator = ({ author }: { author: string }) => creator === undefined || creator === author.toLowerCase();
+        const matchingIssues = repo.issues.filter((issue) => byCreator(issue) && (wantedState === "all" || (issue.state ?? "open") === wantedState));
         return answered(paged([
           ...matchingIssues.map((issue) => {
             const assignees = [...new Set([...(funded.assigned.get(refOf(repo.id, issue.number)) ?? []), ...(issue.assignees ?? [])])];
@@ -138,7 +140,7 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
               body: issue.body,
               state: issue.state ?? "open",
               html_url: `https://github.com/${repo.id}/issues/${issue.number}`,
-              user: { login: issue.author, type: "User" },
+              user: { ...simUser(github, issue.author), type: "User" },
               author_association: issue.association ?? "CONTRIBUTOR",
               comments: (issue.comments ?? []).length,
               updated_at: issue.updatedAt ?? "2026-01-01T00:00:00Z",
@@ -146,9 +148,9 @@ export function fundedGitHub(github: SimGitHub, repos: SimRepos, funded: SimFund
               assignees: assignees.map((assignee) => ({ login: assignee, type: "User" })),
             };
           }),
-          ...(wantedState === "closed" ? [] : openPulls(repo, now).map((pull) => {
+          ...(wantedState === "closed" ? [] : openPulls(repo, now).filter(byCreator).map((pull) => {
             const page = `https://github.com/${repo.id}/pull/${pull.number}`;
-            return { number: pull.number, title: pull.title, body: bodyOf(funded, repo, pull), html_url: page, user: { login: pull.author }, labels: funded.fees.has(refOf(repo.id, pull.number)) ? [{ name: "slopbot:fee-needed" }] : [], assignees: [], draft: pull.draft || funded.drafts.has(refOf(repo.id, pull.number)), pull_request: { html_url: page } };
+            return { number: pull.number, title: pull.title, body: bodyOf(funded, repo, pull), state: pull.state, html_url: page, user: simUser(github, pull.author), labels: funded.fees.has(refOf(repo.id, pull.number)) ? [{ name: "slopbot:fee-needed" }] : [], assignees: [], draft: pull.draft || funded.drafts.has(refOf(repo.id, pull.number)), pull_request: { html_url: page } };
           })),
         ], url));
       }
