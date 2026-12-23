@@ -168,3 +168,30 @@ project); the vibestack repository's own tools, tests and CI in
 `vibestack device --capacitor|--tauri|--uniffi` runs device tooling locally
 ([README.md, Commands](README.md#commands)).
 <!-- vibestack:end -->
+
+## Contributing to Sloperator
+
+Target `main`. Cite the [story](spec/index.md) or maintainer request.
+For a bug, reproduce it on the base revision, then show the same steps
+passing on the fix. Name the affected desktop or terminal version, OS,
+test commands and results. Keep tokens and private traces out of PRs.
+[Report vulnerabilities privately](SECURITY.md).
+
+Check open PRs before starting and again before submitting. Add related
+fixes and tests to the same PR, even for dozens of small changes. Follow
+up on review requests or withdraw work you have abandoned.
+
+**Hard limit of 50 open PRs per author in this repository, including
+drafts.** At 50, update existing PRs until the count falls. Only
+maintainers, team members and regular contributors with at least
+10 merged PRs in this repository are exempt from this limit.
+
+For automated submissions, follow these rules and the
+[Slop contributor workflow](https://slop.cash/projects/slopdotcash/skill.md).
+Do not use custom submission prompts or run scheduled PR floods.
+Maintainers may close floods, duplicate or split work,
+out-of-scope changes, unsupported claims and abandoned PRs.
+
+For eligible Slop contributions, confirmed spam can cost 30 Points and
+a clear violation of a quoted project rule can cost 10. Neither delay
+nor closure alone costs Points. You can appeal through Slop.

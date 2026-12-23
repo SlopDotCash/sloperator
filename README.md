@@ -2,6 +2,8 @@
 
 Sloperator runs on macOS and Linux in a desktop window or an interactive terminal.
 
+Before submitting a pull request, read the [contribution rules](AGENTS.md#contributing-to-sloperator).
+
 - **Accounts**: manages three sections in one pane — **GitHub** accounts (imported from `gh` or signed in via the optional `app.slop.cash` OAuth callback; each followed repository keeps its account while new follows and contributor work use the active one), **LLM providers** (Claude, ChatGPT/Codex, Antigravity and Grok Build subscriptions with each provider's usage windows and reset times, one-click local account detection, and configurable per-project cycling across the current account, same provider, or all providers), and **boat.dev** (connection, machine sizes, and active boxes with idle stop and estimated compute cost) — each with one Sign In button, or an Install button while its CLI is missing.
 - **Maintainer**: follows repositories and reviews, fixes, merges, or closes pull requests against `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, and custom instructions/close criteria (tracked distinctly as **In Progress**, **Merged**, and **Closed**), watches open issues to triage and implement AI-resolvable bugs as pull requests, and continuously polls and repairs failing CI across all watched branches and repositories, with a clean tag-free status-dot UI and live logs.
 - **Contributor** works on funded [slop.cash](https://slop.cash) projects, starting with the highest reward pool.
