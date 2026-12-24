@@ -83,7 +83,8 @@ pure def setTraces(q: Queue, on: bool): Queue = { ...q, traces: on }
 No subscription account signed in, every account out of usage, no GitHub
 account, no network, or custom contributor instructions. A custom prompt
 never enters the contributor's work. Clear it to resume with the project's
-rules. Maintainer instructions are separate. Each pass marks the time.
+rules. Include the complete README with the contribution rules so a late
+restriction is not lost. Maintainer instructions are separate. Each pass marks the time.
 After two minutes without a mark the contributor shows stalled.
 
 ```quint

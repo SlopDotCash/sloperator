@@ -87,20 +87,17 @@ starting code work and again before submission. Count this author's open
 pull requests across the repository, including drafts. Skip a new one at
 50 and reconsider it on a later inventory. Proof, review and recovery of
 an already opened pull request stay available. A stricter project rule
-still applies. Only current maintainers, team members and regulars with
-at least 10 merged pull requests in this repository are exempt. Count
-distinct merges only for the authenticated author and this repository.
-Incomplete evidence grants no exemption.
+still applies. Only current maintainers and team members are exempt.
+Merge history and stale associations grant no exemption. Incomplete
+evidence cannot authorize a new submission.
 
 ```quint
 pure val openPullLimit = 50
-pure val regularThreshold = 10
 pure val countValues = Set(0, 49, 50, 51)
-pure val mergesValues = Set(0, 9, 10, 11)
-pure def roomForPull(count: int, team: bool, merges: int): bool =
-  count >= 0 and (count < openPullLimit or team or merges >= regularThreshold)
-pure def lawAtTheLimitOnlyExemptAuthorsCanOpen(count: int, team: bool, merges: int): bool =
-  (count >= openPullLimit and roomForPull(count, team, merges)) implies (team or merges >= regularThreshold)
+pure def roomForPull(count: int, team: bool): bool =
+  count >= 0 and (count < openPullLimit or team)
+pure def lawAtTheLimitOnlyExemptAuthorsCanOpen(count: int, team: bool): bool =
+  (count >= openPullLimit and roomForPull(count, team)) implies team
 ```
 
 ### Nothing is submitted without proof

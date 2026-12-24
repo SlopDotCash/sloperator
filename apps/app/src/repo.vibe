@@ -793,7 +793,7 @@ function cappedInstruction(text: string, limit?: number): string {
   return `${text.slice(0, limit)}\n[truncated at ${limit} characters]`
 }
 
-export effect function instructions(handle: string, repo: string, branch: string, localDir: string = "") {
+export effect function instructions(handle: string, repo: string, branch: string, localDir: string = "", role: "Contributor" | "Maintainer" = "Maintainer") {
   const host = try Host
   const useLocal = localDir !== "" && !host.simulated && (try spawned(handle, localDir, ["rev-parse", "--verify", "-q", `origin/${branch}`], diffSeconds)).code === 0
   const sections = try Effect.forEach(instructionGroups, (group) => effect {
@@ -801,7 +801,7 @@ export effect function instructions(handle: string, repo: string, branch: string
       const text = useLocal
         ? (localFileAt(handle, localDir, branch, path) catch () => "")
         : try fileAt(handle, repo, branch, path)
-      if (text.trim() !== "") return `## ${path} (from ${branch})\n\n${cappedInstruction(text, group.limit)}`
+      if (text.trim() !== "") return `## ${path} (from ${branch})\n\n${role === "Contributor" ? text : cappedInstruction(text, group.limit)}`
     }
     return ""
   }, { concurrency: 3 })

@@ -1105,7 +1105,6 @@ effect function withOpenWork(count: number, association: SimPull["association"] 
 
 it.effect('Contributor counts drafts across pages, adds only the fiftieth PR, and still reviews and repairs evidence at capacity (spec/app/contributor/item.md, "At 50 open pull requests the author works on existing submissions")', () => effect {
   const { sim, layer, repo } = try withOpenWork(49)
-  answering(sim, (ask) => new URL(ask.url).pathname === "/search/issues" ? answered({ total_count: 0, items: [], incomplete_results: false }) : undefined)
   for (let index = 0; index < 52; index += 1) repo.pulls.unshift(try sync(() => simPull(sim.repos, { number: 200 + index, title: `Other ${index}`, author: "other" }, asi)))
   let extraWork = false
   sim.scripts.unshift((prompt) => {
@@ -1133,21 +1132,19 @@ it.effect('Contributor counts drafts across pages, adds only the fiftieth PR, an
   }
 })
 
-it.effect('Contributor rechecks capacity and requires current team access or ten distinct verified merges in the same repository (spec/app/contributor/item.md, "At 50 open pull requests the author works on existing submissions")', () => effect {
-  for (const scenario of ["raced", "after-push", "member", "stale-member", "owner", "stale-owner", "push", "regular", "nine", "duplicate", "incomplete", "different-login", "different-id", "different-repository", "unmerged"]) {
-    const racing = scenario === "raced" || scenario === "after-push"
+it.effect('Contributor rechecks capacity and admits only current team members at capacity even after hundreds of merges (spec/app/contributor/item.md, "At 50 open pull requests the author works on existing submissions")', () => effect {
+  for (const scenario of ["raced", "after-push", "member", "stale-member", "owner", "stale-owner", "push", "regular", "different-login", "unreadable"]) {
+    const racing = scenario === "raced" || scenario === "after-push" || scenario === "unreadable"
     const { sim, layer, repo } = try withOpenWork(racing ? 49 : 50, scenario === "stale-member" ? "MEMBER" : scenario === "stale-owner" ? "OWNER" : "CONTRIBUTOR")
-    const allowed = ["member", "owner", "push", "regular"].includes(scenario)
+    const allowed = ["member", "owner", "push"].includes(scenario)
     if (scenario === "push") repo.may[me] = "push"
     if (scenario === "owner") repo.may[me] = "admin"
-    const total = racing || ["member", "owner", "push", "stale-member", "stale-owner"].includes(scenario) ? 0 : scenario === "nine" ? 9 : 10
-    const items = Array.from({ length: total }, (_, index) => ({
-      number: scenario === "duplicate" && index === 9 ? 1 : index + 1,
-      state: "closed",
-      repository_url: `https://api.github.com/repos/${scenario === "different-repository" && index === 9 ? eliza : asi}`,
-      user: { login: me, id: scenario === "different-id" && index === 9 ? 2 : 1815 },
-      pull_request: { merged_at: scenario === "unmerged" && index === 9 ? null : "2026-01-01T00:00:00Z" },
-    }))
+    if (scenario === "regular") {
+      for (let index = 0; index < 200; index += 1) {
+        repo.pulls.push(try sync(() => simPull(sim.repos, { number: 400 + index, title: `Merged work ${index}`, author: me, association: "CONTRIBUTOR", state: "merged" }, asi)))
+      }
+    }
+    let searched = false
     let posts = 0
     const parallelPull = () => repo.pulls.push(simPull(sim.repos, { number: 300, title: "Parallel submission", author: me, association: "CONTRIBUTOR", draft: true }, asi))
     sim.scripts.unshift((prompt) => {
@@ -1163,12 +1160,8 @@ it.effect('Contributor rechecks capacity and requires current team access or ten
         const url = new URL(ask.url)
         if (scenario === "member" && url.pathname === "/user/memberships/orgs/SlopDotCash") return answered({ state: "active", user: { login: me, id: 1815 }, organization: { login: "SlopDotCash" } })
         if (scenario === "after-push" && url.pathname === `/repos/${asi}/issues` && url.searchParams.get("creator") === me && url.searchParams.get("state") === "open" && sim.repos.repos.get(`${me}/asi`)?.branches["sloperator/issue-41"]?.length && !repo.pulls.some((pull) => pull.number === 300)) parallelPull()
-        if (url.pathname === "/search/issues") {
-          const terms = (url.searchParams.get("q") ?? "").toLowerCase().split(/\s+/)
-          if ([`repo:${asi.toLowerCase()}`, `author:${me}`, "is:pr", "is:merged"].every((term) => terms.includes(term))) {
-            return answered({ total_count: total, items, incomplete_results: scenario === "incomplete" })
-          }
-        }
+        if (url.pathname === "/search/issues") searched = true
+        if (scenario === "unreadable" && url.pathname === `/repos/${asi}/issues` && url.searchParams.get("creator") === me) return answered([{ number: 101, state: "open" }])
         if (ask.method === "POST" && ask.url.endsWith("/pulls")) posts += 1
         return undefined
       }))
@@ -1176,8 +1169,8 @@ it.effect('Contributor rechecks capacity and requires current team access or ten
       try queueTicks(3)
       const after = try stages("asi")
       try Effect.try(() => assert.deepStrictEqual(
-        [mine(sim, asi).length, posts, after.includes("issue/41 Done proved with a pull request"), after.includes("issue/41 Skipped proved")],
-        [allowed ? 51 : 50, allowed ? 1 : 0, allowed, racing], scenario,
+        [repo.pulls.filter((pull) => pull.author === me && pull.state === "open").length, posts, searched, after.includes("issue/41 Done proved with a pull request"), after.includes("issue/41 Skipped proved")],
+        [allowed ? 51 : scenario === "unreadable" ? 49 : 50, allowed ? 1 : 0, false, allowed, racing && scenario !== "unreadable"], scenario,
       ))
     }
   }
@@ -1186,9 +1179,13 @@ it.effect('Contributor rechecks capacity and requires current team access or ten
 it.effect('Contributor refuses custom instructions before any agent work and resumes once cleared (spec/app/contributor/index.md, "When contributing cannot run it is held with a cause, and a quiet loop is shown as stalled")', () => effect {
   const { sim, layer } = funding()
   const custom = "A contributor override"
+  const rule = "Include tests in the same PR as the fix."
+  const repo = sim.repos.repos.get(asi)
+  if (!repo) throw new Repo.Unreadable({ what: "funded repository" })
+  repo.files["README.md"] = `${"Background. ".repeat(1100)}\n${rule}`
   const seen: boolean[] = []
   sim.scripts.unshift((prompt) => {
-    seen.push(prompt.includes(custom))
+    seen.push(prompt.includes(rule) && !prompt.includes(custom))
     return undefined
   })
   provide layer {
@@ -1202,7 +1199,7 @@ it.effect('Contributor refuses custom instructions before any agent work and res
     try Contributor.configure({ prompt: "" })
     try queueTicks(3)
     const resumed = (try listed()).contributor.held
-    try Effect.try(() => assert.deepStrictEqual([before, resumed, seen, mine(sim, asi).length], [[0, 1, true], "", [false, false], 2]))
+    try Effect.try(() => assert.deepStrictEqual([before, resumed, seen, mine(sim, asi).length], [[0, 1, true], "", [true, true], 2]))
   }
 })
 
@@ -1599,7 +1596,7 @@ const transcript = jsonl([
 const contribution = { author: me, project: "asi", repo: "SlopDotCash/asi", pull: 7, url: "https://github.com/SlopDotCash/asi/pull/7", node: "PR_kwDOSlop7", kind: "Contributor" as const, provider: "Claude", model: "claude-fable-5", account: "claude-00000001", checkout: root, startCommit: started, endCommit: ended, transcript, share: true }
 
 const exported = [
-  { format: "slop-session-v1", source: "client-file", client: "sloperator", detectedClient: "claude-code", clientVersion: "0.1.13", provider: "Claude", model: "claude-fable-5", repository: "SlopDotCash/asi", startCommit: started, endCommit: ended, startedAt: at(1), endedAt: at(9), cleaner: "slop-session-cleaner-1", licence: "MIT", repoFilesKept: true, contentGuard: "capped", counts: { OUTSIDE_REPO: 1, SOURCE: 4, CREDENTIAL: 3, EMAIL: 1 }, rules: "https://slop.cash/protocol/private-trace-v4.md" },
+  { format: "slop-session-v1", source: "client-file", client: "sloperator", detectedClient: "claude-code", clientVersion: "0.1.14", provider: "Claude", model: "claude-fable-5", repository: "SlopDotCash/asi", startCommit: started, endCommit: ended, startedAt: at(1), endedAt: at(9), cleaner: "slop-session-cleaner-1", licence: "MIT", repoFilesKept: true, contentGuard: "capped", counts: { OUTSIDE_REPO: 1, SOURCE: 4, CREDENTIAL: 3, EMAIL: 1 }, rules: "https://slop.cash/protocol/private-trace-v4.md" },
   { t: at(1), kind: "user", text: "Fix #41: retry the planner when a tool call times out" },
   { t: at(2), kind: "assistant", text: "I will reproduce it in src/planner.ts first." },
   { t: at(2), kind: "assistant", text: "[REDACTED:OUTSIDE_REPO]" },

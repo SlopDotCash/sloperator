@@ -2,7 +2,7 @@
 import type { Event as QueueEvent, Hold as QueueHold } from "../gen/app__contributor.effect.vibe"
 import { Machine as Queue, canBeat, canHoldFor, canRelease, canSetTraces, contributorPromptAllowed } from "../gen/app__contributor.effect.vibe"
 import type { Event as ItemEvent } from "../gen/app__contributor__item.effect.vibe"
-import { Machine as Item, canFind, makesCode, maxAttempts, maxRefusals, openPullLimit, regularThreshold, roomForPull, todo } from "../gen/app__contributor__item.effect.vibe"
+import { Machine as Item, canFind, makesCode, maxAttempts, maxRefusals, openPullLimit, roomForPull, todo } from "../gen/app__contributor__item.effect.vibe"
 import type { Item as ItemState } from "../gen/app__contributor__item.effect.vibe"
 import { Machine as GitHubAccounts, usable as githubUsable } from "../gen/app__github.effect.vibe"
 import { placeFor } from "../gen/app__boat.effect.vibe"
@@ -32,8 +32,6 @@ schema Viewer { login: string; id: number }
 schema RepositoryAccess { full_name: string; permissions?: { admin?: boolean; maintain?: boolean; push?: boolean } }
 schema Membership { user: Viewer; state: string; organization: { login: string } }
 schema Authored { number: number; html_url: string; user: Viewer; state: string; pull_request?: { html_url: string } }
-schema MergedPull { number: number; repository_url: string; state: string; user: Viewer | null; pull_request: { merged_at: string | null } }
-schema MergedSearch { total_count: number; incomplete_results: boolean; items: MergedPull[] }
 schema Listed { html_url: string; node_id?: string }
 schema Description { number: number; user: Login | null; state: string; head: { sha: string }; body: string | null }
 schema GapFound { slug: string; title: string; pull?: number }
@@ -314,7 +312,7 @@ effect function taken(project: FundedEntry, entry: ItemEntry, facts: Facts, hand
 
 effect function brief(project: FundedEntry, handle: string) {
   try projectInstructionsOnly()
-  const rules = try Repo.instructions(handle, project.repo, project.base)
+  const rules = try Repo.instructions(handle, project.repo, project.base, "", "Contributor")
   return `# What the maintainers of ${project.repo} want (from slop.cash)\n\n${project.context || "Nothing written. The repository's own files govern."}\n\n${rules}`
 }
 
@@ -616,20 +614,6 @@ effect function cleaned(text: string) {
 }
 
 // spec/app/contributor/item.md, "At 50 open pull requests the author works on existing submissions"
-effect function verifiedMerges(repo: string, handle: string, id: number) {
-  const query = encodeURIComponent(`repo:${repo} is:pr is:merged author:${handle}`)
-  const found = Schema.decodeUnknownOption(MergedSearch)(try github(handle, "GET", `/search/issues?q=${query}&per_page=${regularThreshold}`))
-  if (Option.isNone(found) || found.value.incomplete_results || !Number.isSafeInteger(found.value.total_count)
-    || found.value.total_count < regularThreshold || found.value.items.length !== regularThreshold) return 0
-  const merged = new Set<number>()
-  for (const pull of found.value.items) {
-    if (pull.state === "closed" && Number.isSafeInteger(pull.number) && pull.number > 0 && Repo.sameName(pull.repository_url, `https://api.github.com/repos/${repo}`)
-      && pull.user?.id === id && Repo.sameName(pull.user.login, handle)
-      && pull.pull_request.merged_at !== null && Number.isFinite(Date.parse(pull.pull_request.merged_at))) merged.add(pull.number)
-  }
-  return merged.size
-}
-
 effect function currentTeam(repo: string, handle: string, id: number) {
   const found = Schema.decodeUnknownOption(RepositoryAccess)(try github(handle, "GET", `/repos/${repo}`))
   if (Option.isNone(found) || !Repo.sameName(found.value.full_name, repo)) return false
@@ -667,16 +651,14 @@ effect function openByAuthor(repo: string, handle: string, id: number) {
 
 effect function hasRoom(repo: string, handle: string, pulls?: readonly Repo.Pull[]) {
   const observed = pulls === undefined ? undefined : new Set(pulls.filter((pull) => Repo.sameName(pull.author, handle)).map((pull) => pull.number)).size
-  if (observed !== undefined && roomForPull(observed, false, 0)) return true
+  if (observed !== undefined && roomForPull(observed, false)) return true
   const viewer = Schema.decodeUnknownOption(Viewer)(try github(handle, "GET", "/user"))
   if (Option.isNone(viewer) || !Repo.sameName(viewer.value.login, handle) || !Number.isSafeInteger(viewer.value.id)
     || viewer.value.id < 1) throw new Held({ why: "Verify the active GitHub account before opening a pull request" })
   const id = viewer.value.id
   const count = observed ?? (try openByAuthor(repo, handle, id))
-  if (roomForPull(count, false, 0)) return true
-  const team = try currentTeam(repo, handle, id)
-  const merges = team ? 0 : try verifiedMerges(repo, handle, id)
-  return roomForPull(count, team, merges)
+  if (roomForPull(count, false)) return true
+  return roomForPull(count, try currentTeam(repo, handle, id))
 }
 
 const atLimit = `At the limit of ${openPullLimit} open pull requests. Update existing work or withdraw abandoned submissions.`

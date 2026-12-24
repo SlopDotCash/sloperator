@@ -183,8 +183,11 @@ up on review requests or withdraw work you have abandoned.
 
 **Hard limit of 50 open PRs per author in this repository, including
 drafts.** At 50, update existing PRs until the count falls. Only
-maintainers, team members and regular contributors with at least
-10 merged PRs in this repository are exempt from this limit.
+current maintainers and team members are exempt. The limit applies
+to regular contributors regardless of how many PRs have been merged.
+GitHub automation checks new submissions and can close excess PRs.
+The limit itself carries no Points debit. If your role or count is wrong,
+reply on the closed PR for maintainer review.
 
 For automated submissions, follow these rules and the
 [Slop contributor workflow](https://slop.cash/projects/slopdotcash/skill.md).

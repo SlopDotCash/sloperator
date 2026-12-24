@@ -575,7 +575,7 @@ counts as zero, after every priced one.
 1. An item someone else already has in hand is **skipped**: an open pull request already fixes the gap or closes the issue; the issue is assigned or claimed; or the pull request is a draft, already under review, or the person's own. A skipped item that a later revisit finds free is found again and worked like a new one.
 2. Sloperator checks again that the item is free right before it starts and right before it submits. If someone was faster, the item is skipped, even with the work done.
 3. Sloperator never opens an issue and never claims one.
-4. Check before code work and before submitting. At 50 open pull requests by the author in a repository, including drafts, skip new ones until the count falls. Maintainers, team members and regulars with at least 10 merged pull requests in that repository are exempt. Reviews, proof updates and recovery of an existing submission remain available.
+4. Check before code work and before submitting. At 50 open pull requests by the author in a repository, including drafts, skip new ones until the count falls. Only current maintainers and team members are exempt. Merge history grants no exception. Reviews, proof updates and recovery of an existing submission remain available.
 
 **Evidence.**
 
