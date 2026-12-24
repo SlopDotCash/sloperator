@@ -242,26 +242,26 @@
       "Story: Contribute where it pays most / The queue counts the funded projects with work left and the ones worked dry, and names the one in hand": [
         "da849bbe7c03",
         "f7b053b7f6a0",
-        "47fcacd1c2b7"
+        "01ee3f38a9ee"
       ],
       "Story: Contribute where it pays most / A project that loses its funding or its listing is dropped, in hand or not": [
         "73a5a596eb22",
         "d54aa2cfbc7a",
-        "809fbfe0eacc"
+        "94c23fb73b20"
       ],
       "Story: Contribute where it pays most / The person turns contributing on and off": [
         "a59b37d7c4df",
         "2a70c1792032",
-        "809fbfe0eacc"
+        "94c23fb73b20"
       ],
       "Story: Contribute where it pays most / Storing contribution traces in slop.cash is on until the person turns it off": [
         "97f54d326208",
         "5eb1e3e32127",
-        "809fbfe0eacc"
+        "94c23fb73b20"
       ],
       "Story: Contribute where it pays most / When contributing cannot run it is held with a cause, and a quiet loop is shown as stalled": [
-        "f1b3827f006b",
-        "d38f2f65ca93",
+        "5834acd0eb13",
+        "2c73e2ffef8c",
         "214224f1af0e"
       ],
       "Story: Contribute where it pays most / The highest pool among the projects with work left is the one to beat": [
@@ -271,27 +271,27 @@
       "Story: Contribute where it pays most / Sloperator takes the best-paid project that still has work": [
         "795d4b3cdb97",
         "0b371b5764d3",
-        "b56c931dde7a"
+        "b223983589ea"
       ],
       "Story: Contribute where it pays most / When nothing is left to do in a project, it is worked dry and Sloperator moves on": [
         "d33bcdc1af00",
         "6aca12560ebd",
-        "809fbfe0eacc"
+        "94c23fb73b20"
       ],
       "Story: Contribute where it pays most / A dry project is looked at again later": [
         "615ebecf3b08",
         "268c69ba1219",
-        "809fbfe0eacc"
+        "94c23fb73b20"
       ],
       "Story: Contribute where it pays most / The project in hand is a funded one with work left, and only while contributing is on": [
         "e3b0c44298fc",
         "fbca079a37a2",
-        "809fbfe0eacc"
+        "94c23fb73b20"
       ],
       "Story: Contribute where it pays most / Sloperator can move on to a second project, and can run out of work everywhere": [
         "e3b0c44298fc",
         "7f281e098696",
-        "809fbfe0eacc"
+        "94c23fb73b20"
       ]
     },
     "spec/app/contributor/item.md": {
@@ -319,6 +319,10 @@
         "15440108fc69",
         "82faf22e5e16",
         "eb39a6f1c25a"
+      ],
+      "Story: Do everything there is to do / At 50 open pull requests the author works on existing submissions": [
+        "6ca477c714f0",
+        "027be24b815b"
       ],
       "Story: Do everything there is to do / Nothing is submitted without proof": [
         "05025bb93aee",

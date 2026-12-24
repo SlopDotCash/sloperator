@@ -558,7 +558,7 @@ counts as zero, after every priced one.
 **Inventory.**
 
 1. Before doing anything in a project, Sloperator takes a full inventory on a local checkout: the code, the issues and the pull requests.
-2. What is wanted comes from the maintainer's own words on slop.cash first, then the repository's AGENTS.md, CONTRIBUTING.md and README.md.
+2. What is wanted comes from the maintainer's own words on slop.cash first, then the repository's AGENTS.md, CONTRIBUTING.md and README.md. Custom contributor prompts hold the loop until cleared. Keep related fixes together and update an existing pull request wherever possible.
 3. The Contributor screen lists every item found, with its kind and stage. Inventory runs have a local trace. A failed checkout pauses work on that repository while other projects can continue.
 
 **Item kinds.**
@@ -575,6 +575,7 @@ counts as zero, after every priced one.
 1. An item someone else already has in hand is **skipped**: an open pull request already fixes the gap or closes the issue; the issue is assigned or claimed; or the pull request is a draft, already under review, or the person's own. A skipped item that a later revisit finds free is found again and worked like a new one.
 2. Sloperator checks again that the item is free right before it starts and right before it submits. If someone was faster, the item is skipped, even with the work done.
 3. Sloperator never opens an issue and never claims one.
+4. Check before code work and before submitting. At 50 open pull requests by the author in a repository, including drafts, skip new ones until the count falls. Only current maintainers and team members are exempt. Merge history grants no exception. Reviews, proof updates and recovery of an existing submission remain available.
 
 **Evidence.**
 

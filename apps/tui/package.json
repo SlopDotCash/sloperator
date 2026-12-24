@@ -1,6 +1,6 @@
 {
   "name": "@repo/tui",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "private": true,
   "type": "module",
   "description": "Sloperator in a terminal, for macOS and Linux",

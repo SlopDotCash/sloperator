@@ -80,6 +80,26 @@ pure def canBegin(i: Item): bool = i.stage == Found
 pure def begin(i: Item): Item = { ...i, stage: Working }
 ```
 
+### At 50 open pull requests the author works on existing submissions
+
+Group related fixes and tests in one pull request. Check GitHub before
+starting code work and again before submission. Count this author's open
+pull requests across the repository, including drafts. Skip a new one at
+50 and reconsider it on a later inventory. Proof, review and recovery of
+an already opened pull request stay available. A stricter project rule
+still applies. Only current maintainers and team members are exempt.
+Merge history and stale associations grant no exemption. Incomplete
+evidence cannot authorize a new submission.
+
+```quint
+pure val openPullLimit = 50
+pure val countValues = Set(0, 49, 50, 51)
+pure def roomForPull(count: int, team: bool): bool =
+  count >= 0 and (count < openPullLimit or team)
+pure def lawAtTheLimitOnlyExemptAuthorsCanOpen(count: int, team: bool): bool =
+  (count >= openPullLimit and roomForPull(count, team)) implies team
+```
+
 ### Nothing is submitted without proof
 
 For code, proof is the failure reproduced on the base branch and the

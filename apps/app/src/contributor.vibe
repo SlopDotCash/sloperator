@@ -1,8 +1,8 @@
 // spec/app/contributor/index.md, "Story: Contribute where it pays most"; spec/app/contributor/item.md, "Story: Do everything there is to do"; spec/app/contributor/item.md, "A skipped item that a later inventory finds free is found again"; spec/app/contributor/item.md, "A proved item whose submission is refused is tried again, then dropped with the reason kept"
 import type { Event as QueueEvent, Hold as QueueHold } from "../gen/app__contributor.effect.vibe"
-import { Machine as Queue, canBeat, canHoldFor, canRelease, canSetTraces } from "../gen/app__contributor.effect.vibe"
+import { Machine as Queue, canBeat, canHoldFor, canRelease, canSetTraces, contributorPromptAllowed } from "../gen/app__contributor.effect.vibe"
 import type { Event as ItemEvent } from "../gen/app__contributor__item.effect.vibe"
-import { Machine as Item, canFind, makesCode, maxAttempts, maxRefusals, todo } from "../gen/app__contributor__item.effect.vibe"
+import { Machine as Item, canFind, makesCode, maxAttempts, maxRefusals, openPullLimit, roomForPull, todo } from "../gen/app__contributor__item.effect.vibe"
 import type { Item as ItemState } from "../gen/app__contributor__item.effect.vibe"
 import { Machine as GitHubAccounts, usable as githubUsable } from "../gen/app__github.effect.vibe"
 import { placeFor } from "../gen/app__boat.effect.vibe"
@@ -28,6 +28,10 @@ schema Label { name: string }
 schema Thread { number: number; title: string; html_url: string; body?: string | null; draft?: boolean; user: Login | null; assignees?: Login[]; labels?: Label[]; pull_request?: Schema.Unknown }
 schema Reviewed { id?: number; user: Login | null; state?: string }
 schema Home { default_branch: string }
+schema Viewer { login: string; id: number }
+schema RepositoryAccess { full_name: string; permissions?: { admin?: boolean; maintain?: boolean; push?: boolean } }
+schema Membership { user: Viewer; state: string; organization: { login: string } }
+schema Authored { number: number; html_url: string; user: Viewer; state: string; pull_request?: { html_url: string } }
 schema Listed { html_url: string; node_id?: string }
 schema Description { number: number; user: Login | null; state: string; head: { sha: string }; body: string | null }
 schema GapFound { slug: string; title: string; pull?: number }
@@ -225,7 +229,13 @@ effect function able() {
   })
 }
 
+effect function projectInstructionsOnly() {
+  if (!contributorPromptAllowed((try listed()).contributor.prompt.trim()))
+    throw new Held({ why: "Clear custom contributor instructions to resume with the project's rules" })
+}
+
 effect function ready() {
+  try projectInstructionsOnly()
   const handle = try activeHandle()
   try able()
   return handle
@@ -278,7 +288,7 @@ effect function taken(project: FundedEntry, entry: ItemEntry, facts: Facts, hand
     case "Gap": {
       const slug = entry.id.split("/").at(-1) ?? ""
       const title = entry.title.trim().toLowerCase()
-      return facts.pulls.some((pull) => pull.author !== handle && !ours(pull.number) && (pull.title.trim().toLowerCase() === title || (slug.length >= 6 && slugged(pull.title).includes(slug))))
+      return facts.pulls.some((pull) => !ours(pull.number) && (pull.title.trim().toLowerCase() === title || (slug.length >= 6 && slugged(pull.title).includes(slug))))
     }
     case "Issue": {
       if (!thread || isPull(thread) || (thread.assignees ?? []).length > 0) return true
@@ -301,14 +311,9 @@ effect function taken(project: FundedEntry, entry: ItemEntry, facts: Facts, hand
 }
 
 effect function brief(project: FundedEntry, handle: string) {
-  const own = (try listed()).contributor.prompt.trim()
-  const parts = [`# What the maintainers of ${project.repo} want (from slop.cash)\n\n${project.context || "Nothing written. The repository's own files govern."}`]
-  for (const path of ["AGENTS.md", "CONTRIBUTING.md", "README.md"]) {
-    const text = try Repo.fileAt(handle, project.repo, project.base, path)
-    if (text !== "") parts.push(`# ${path} (from ${project.base})\n\n${text}`)
-  }
-  if (own !== "") parts.push(`# The contributor's own instructions\n\n${own}`)
-  return parts.join("\n\n")
+  try projectInstructionsOnly()
+  const rules = try Repo.instructions(handle, project.repo, project.base, "", "Contributor")
+  return `# What the maintainers of ${project.repo} want (from slop.cash)\n\n${project.context || "Nothing written. The repository's own files govern."}\n\n${rules}`
 }
 
 function inventoryAsk(project: FundedEntry, handle: string, facts: Facts) {
@@ -320,6 +325,7 @@ function inventoryAsk(project: FundedEntry, handle: string, facts: Facts) {
     `Open issues:\n${issues.join("\n") || "none"}`,
     `Open pull requests:\n${pulls.join("\n") || "none"}`,
     "List only real work, and never invent any:",
+    "Group related fixes and tests in one item. Prefer updating an existing pull request, including your own, over opening another. Follow the project's scope, evidence rules and any stricter intake limit.",
     "- gaps: bugs or missing pieces you can point to in the code, with file and line, that no open pull request addresses (pull is the number of an open pull request that already fixes it, or 0); each is reproduced before any fix is proposed;",
     "- issues: the numbers of open issues an agent can do;",
     `- reviews: the numbers of open pull requests by other people that need a review;`,
@@ -355,7 +361,7 @@ function workAsk(project: FundedEntry, entry: ItemEntry, handle: string, branch:
   return [
     `Work item: ${entry.kind} ${entry.number > 0 ? `#${entry.number}` : entry.id.split("/").at(-1) ?? ""} of ${project.repo} for ${handle}.`,
     entry.kind === "Review" ? "" : doing[entry.kind],
-    "Do not commit, push, open a pull request, comment, or open or claim an issue: Sloperator submits your work once it is proved. If an open pull request by someone else already does this, stop and give its number as takenBy.",
+    "Do not commit, push, open a pull request, comment, or open or claim an issue. Sloperator submits proved work. For a new fix, if a pull request already covers this work, including your own, stop and give its number as takenBy.",
     "Run all install, build, and test commands synchronously and wait for them to finish before outputting your final summary. Never spawn background jobs or exit while commands are still running.",
     `Nothing is submitted without proof. Set proved to false when you could not reproduce the failure or the required tests do not pass; never invent a result. The evidence is plain text, one line per field:\n${evidenceForm}`,
     "Run each test in its own shell tool call, on one line. Never combine it with setup, git, gh, pipes or redirects. Before reporting success, check that the entire command in the passing tool call matches command. If it was part of a longer command, run the test alone and wait for its result. For code, copy the separate failing command exactly as baseCommand, even when it is identical. When using boat, compare and copy only the part after cd and &&. Put your passing checks in Test results and the failing baseline in Proof of change. Identify independently run checks by who ran them and their actual status. Never count pending checks as passing.",
@@ -607,7 +613,58 @@ effect function cleaned(text: string) {
   return try sync(() => clean(text))
 }
 
+// spec/app/contributor/item.md, "At 50 open pull requests the author works on existing submissions"
+effect function currentTeam(repo: string, handle: string, id: number) {
+  const found = Schema.decodeUnknownOption(RepositoryAccess)(try github(handle, "GET", `/repos/${repo}`))
+  if (Option.isNone(found) || !Repo.sameName(found.value.full_name, repo)) return false
+  const access = found.value.permissions
+  if (access?.admin === true || access?.maintain === true || access?.push === true) return true
+  const owner = repo.split("/")[0] ?? ""
+  const body = github(handle, "GET", `/user/memberships/orgs/${owner}`) catch effect (error) => {
+    if (error instanceof GitHubRefused && (error.status === 404 || (error.status === 403 && !throttled(error)))) return undefined
+    throw error
+  }
+  const membership = Schema.decodeUnknownOption(Membership)(body)
+  return Option.isSome(membership) && membership.value.state === "active" && membership.value.user.id === id
+    && Repo.sameName(membership.value.user.login, handle) && Repo.sameName(membership.value.organization.login, owner)
+}
+
+effect function openByAuthor(repo: string, handle: string, id: number) {
+  const seen = new Set<number>()
+  let count = 0
+  for (let page = 1; count < openPullLimit; page += 1) {
+    const path = `/repos/${repo}/issues?state=open&creator=${encodeURIComponent(handle)}&per_page=${pageSize}&sort=created&direction=desc&page=${page}`
+    const found = Schema.decodeUnknownOption(Schema.Array(Authored))(try github(handle, "GET", path))
+    if (Option.isNone(found) || found.value.length > pageSize) throw new Repo.Unreadable({ what: "open submissions" })
+    for (const row of found.value) {
+      const url = `https://github.com/${repo}/${row.pull_request ? "pull" : "issues"}/${row.number}`
+      if (!Number.isSafeInteger(row.number) || row.number < 1 || seen.has(row.number) || row.state !== "open"
+        || row.user.id !== id || !Repo.sameName(row.user.login, handle) || !Repo.sameName(row.html_url, url)
+        || (row.pull_request && !Repo.sameName(row.pull_request.html_url, url))) throw new Repo.Unreadable({ what: "open submissions" })
+      seen.add(row.number)
+      if (row.pull_request) count += 1
+    }
+    if (found.value.length < pageSize) break
+  }
+  return count
+}
+
+effect function hasRoom(repo: string, handle: string, pulls?: readonly Repo.Pull[]) {
+  const observed = pulls === undefined ? undefined : new Set(pulls.filter((pull) => Repo.sameName(pull.author, handle)).map((pull) => pull.number)).size
+  if (observed !== undefined && roomForPull(observed, false)) return true
+  const viewer = Schema.decodeUnknownOption(Viewer)(try github(handle, "GET", "/user"))
+  if (Option.isNone(viewer) || !Repo.sameName(viewer.value.login, handle) || !Number.isSafeInteger(viewer.value.id)
+    || viewer.value.id < 1) throw new Held({ why: "Verify the active GitHub account before opening a pull request" })
+  const id = viewer.value.id
+  const count = observed ?? (try openByAuthor(repo, handle, id))
+  if (roomForPull(count, false)) return true
+  return roomForPull(count, try currentTeam(repo, handle, id))
+}
+
+const atLimit = `At the limit of ${openPullLimit} open pull requests. Update existing work or withdraw abandoned submissions.`
+
 effect function submitted(project: FundedEntry, entry: ItemEntry, facts: Facts, handle: string, text: string) {
+  try projectInstructionsOnly()
   const plain = (url: string): Opened => ({ url, node: "" })
   const sha = (try listed()).kept[shaKey(entry.id)] ?? ""
   if (!Repo.sameName(try activeHandle(), handle)) throw new Outdated({ why: "the active GitHub account changed" })
@@ -620,8 +677,12 @@ effect function submitted(project: FundedEntry, entry: ItemEntry, facts: Facts, 
       const branch = branchOf(project, entry)
       const existing = try ownPull(handle, project.repo, branch)
       if (existing.url !== "") return existing
+      if (!(try hasRoom(project.repo, handle, facts.pulls))) throw new Outdated({ why: atLimit })
       const home = Repo.sameName(project.repo.split("/")[0] ?? "", handle) ? project.repo : try Repo.fork(handle, project.repo)
       try Repo.push(handle, try Repo.workdir(purpose, project.repo), home, branch, true, `refs/heads/${branch}`)
+      if (!(try hasRoom(project.repo, handle))) throw new Outdated({ why: atLimit })
+      try projectInstructionsOnly()
+      if (!Repo.sameName(try activeHandle(), handle)) throw new Outdated({ why: "the active GitHub account changed" })
       const opening = try Repo.openPull(handle, project.repo, { title: try cleaned(entry.title), body: try cleaned(text), head: `${home.split("/")[0] ?? handle}:${branch}`, base: project.base })
       const listedNow = try ownPull(handle, project.repo, branch)
       return listedNow.url === opening.url ? listedNow : plain(opening.url)
@@ -814,17 +875,19 @@ effect function refused(project: FundedEntry, entry: ItemEntry, why: string) {
 
 effect function work(project: FundedEntry, entry: ItemEntry, handle: string) {
   const state = try itemNow(entry.id)
-  if (try taken(project, entry, try factsOf(project, handle), handle)) return try overtaken(project, entry)
+  const current = try factsOf(project, handle)
+  if (try taken(project, entry, current, handle)) return try overtaken(project, entry)
   let text = entry.evidence
   let trace = entry.trace
   if (!state.proved) {
+    if (makesCode(entry.kind) && !(try hasRoom(project.repo, handle, current.pulls))) return try overtaken(project, entry, atLimit)
     const attempt = attempted(project, entry, handle, state) catch effect (error) => {
       if (!(error instanceof Aside)) throw error
       try setAside(project, entry, error.why)
       return undefined
     }
     if (attempt === undefined) return
-    if (attempt.takenBy > 0 && (try factsOf(project, handle)).pulls.some((pull) => pull.number === attempt.takenBy && pull.author !== handle)) return try overtaken(project, entry)
+    if (attempt.takenBy > 0 && (try factsOf(project, handle)).pulls.some((pull) => pull.number === attempt.takenBy && (makesCode(entry.kind) || pull.author !== handle))) return try overtaken(project, entry)
     if (attempt.problem !== "") {
       const after = try sendItem(entry.id, { type: "failToProve" })
       const status = after.stage === "Dropped" ? `Dropped ${named(entry)} after ${after.attempts} attempts` : `No proof for ${named(entry)}, one more attempt`

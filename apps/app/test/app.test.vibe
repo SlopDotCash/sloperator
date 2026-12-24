@@ -91,7 +91,7 @@ it.effect('Add two GitHub accounts (offered from gh even while GitHub rate-limit
     const left = (try listed()).github
     try Effect.try(() => assert.deepStrictEqual(
       [withoutGh, found, foundWhileThrottled, foundRevoked, [pairing.code, pairing.url.startsWith(`${githubCallbackOrigin}/api/github/authorize?flow=`)], signedIn, signedVia, two, shown, cleared, abandoned, cancelled, afterRemoval, call, lapsed, afterLapse, none, left],
-      [[], ["ada-lovelace", "ada-at-work"], ["ada-lovelace", "ada-at-work"], [], ["", true], "grace-hopper", "OAuth", { held: 2, active: "ada-lovelace", handles: ["ada-lovelace", "grace-hopper"], lapsed: [], signingIn: false }, true, "", true, ["", false, [0, 0]], { held: 1, active: "ada-lovelace", handles: ["ada-lovelace"], lapsed: [], signingIn: false }, { login: "ada-lovelace", name: "Ada Lovelace" }, 401, { held: 1, active: "ada-lovelace", handles: ["ada-lovelace"], lapsed: ["ada-lovelace"], signingIn: false }, { held: 0, active: "", handles: [], lapsed: [], signingIn: false }, []],
+      [[], ["ada-lovelace", "ada-at-work"], ["ada-lovelace", "ada-at-work"], [], ["", true], "grace-hopper", "OAuth", { held: 2, active: "ada-lovelace", handles: ["ada-lovelace", "grace-hopper"], lapsed: [], signingIn: false }, true, "", true, ["", false, [0, 0]], { held: 1, active: "ada-lovelace", handles: ["ada-lovelace"], lapsed: [], signingIn: false }, { login: "ada-lovelace", id: 1815, name: "Ada Lovelace" }, 401, { held: 1, active: "ada-lovelace", handles: ["ada-lovelace"], lapsed: ["ada-lovelace"], signingIn: false }, { held: 0, active: "", handles: [], lapsed: [], signingIn: false }, []],
     ))
   }
 })
@@ -1091,6 +1091,118 @@ const mine = (sim: Sim, repo: string) => (sim.repos.repos.get(repo)?.pulls ?? []
 const logLines = (directory: Directory, projectId: string, pattern: RegExp) => (directory.logs[`contributor/${projectId}`] ?? []).filter((line) => pattern.test(line.text)).map((line) => line.text)
 const sections = (text: string | undefined) => (text ?? "").split("\n").filter((line) => /^(## Evidence|Closes #\d+|Slop-Wanted: \S+|Test results: .+)$/.test(line)).map((line) => line.replace(/^Test results: .+$/, "Test results"))
 
+effect function withOpenWork(count: number, association: SimPull["association"] = "CONTRIBUTOR") {
+  const { sim, layer } = funding()
+  const repo = sim.repos.repos.get(asi)
+  if (!repo) throw new Repo.Unreadable({ what: "funded repository" })
+  const own = repo.pulls.find((pull) => pull.author === me)
+  if (own) own.association = association
+  for (let index = 1; index < count; index += 1) {
+    repo.pulls.push(try sync(() => simPull(sim.repos, { number: 100 + index, title: `Fix ${index}`, author: me, association, draft: index === count - 1 }, asi)))
+  }
+  return { sim, layer, repo }
+}
+
+it.effect('Contributor counts drafts across pages, adds only the fiftieth PR, and still reviews and repairs evidence at capacity (spec/app/contributor/item.md, "At 50 open pull requests the author works on existing submissions")', () => effect {
+  const { sim, layer, repo } = try withOpenWork(49)
+  for (let index = 0; index < 52; index += 1) repo.pulls.unshift(try sync(() => simPull(sim.repos, { number: 200 + index, title: `Other ${index}`, author: "other" }, asi)))
+  let extraWork = false
+  sim.scripts.unshift((prompt) => {
+    if (prompt.includes("Take inventory of ")) return JSON.stringify({ gaps: sim.funded.gaps.get(asi), issues: [41], reviews: [64], proofs: [66] })
+    if (prompt.includes("Work item: Issue #41 ")) extraWork = true
+    return undefined
+  })
+  sim.vendors.attempts.push((prompt) => {
+    const box = /Run its tests there: boat ssh (\S+) -- 'cd (\S+) &&/.exec(prompt)
+    return box ? [`boat ssh ${box[1] ?? ""} -- 'cd ${box[2] ?? ""} && bun test'`] : undefined
+  })
+  provide layer {
+    try GitHub.takeFromThisMac(me)
+    try Accounts.add("Claude")
+    try Boat.signIn()
+    try Contributor.configure({ boxed: true })
+    try Contributor.setOn(true)
+    try queueTicks(6)
+    const after = try stages("asi")
+    const warnings = logLines(try listed(), "asi", /50/)
+    try Effect.try(() => assert.deepStrictEqual(
+      [mine(sim, asi).length, extraWork, warnings.length > 0, after, sim.funded.reviews.get(`${asi}#64`), sections(sim.funded.bodies.get(`${asi}#66`))],
+      [50, false, true, ["gap/index-evicts-newest Done proved with a pull request", "issue/41 Skipped", "review/64 Done proved", "proof/66 Done proved"], [me], ["## Evidence", "Test results"]],
+    ))
+  }
+})
+
+it.effect('Contributor rechecks capacity and admits only current team members at capacity even after hundreds of merges (spec/app/contributor/item.md, "At 50 open pull requests the author works on existing submissions")', () => effect {
+  for (const scenario of ["raced", "after-push", "member", "stale-member", "owner", "stale-owner", "push", "regular", "different-login", "unreadable"]) {
+    const racing = scenario === "raced" || scenario === "after-push" || scenario === "unreadable"
+    const { sim, layer, repo } = try withOpenWork(racing ? 49 : 50, scenario === "stale-member" ? "MEMBER" : scenario === "stale-owner" ? "OWNER" : "CONTRIBUTOR")
+    const allowed = ["member", "owner", "push"].includes(scenario)
+    if (scenario === "push") repo.may[me] = "push"
+    if (scenario === "owner") repo.may[me] = "admin"
+    if (scenario === "regular") {
+      for (let index = 0; index < 200; index += 1) {
+        repo.pulls.push(try sync(() => simPull(sim.repos, { number: 400 + index, title: `Merged work ${index}`, author: me, association: "CONTRIBUTOR", state: "merged" }, asi)))
+      }
+    }
+    let searched = false
+    let posts = 0
+    const parallelPull = () => repo.pulls.push(simPull(sim.repos, { number: 300, title: "Parallel submission", author: me, association: "CONTRIBUTOR", draft: true }, asi))
+    sim.scripts.unshift((prompt) => {
+      if (prompt.includes("Take inventory of ")) return JSON.stringify({ gaps: [], issues: [41], reviews: [], proofs: [] })
+      if (scenario === "raced" && prompt.includes("Work item: Issue #41 ")) parallelPull()
+      return undefined
+    })
+    provide layer {
+      try GitHub.takeFromThisMac(me)
+      try Accounts.add("Claude")
+      try sync(() => answering(sim, (ask) => {
+        if (scenario === "different-login" && ask.url === "https://api.github.com/user") return answered({ login: "another", id: 1815 })
+        const url = new URL(ask.url)
+        if (scenario === "member" && url.pathname === "/user/memberships/orgs/SlopDotCash") return answered({ state: "active", user: { login: me, id: 1815 }, organization: { login: "SlopDotCash" } })
+        if (scenario === "after-push" && url.pathname === `/repos/${asi}/issues` && url.searchParams.get("creator") === me && url.searchParams.get("state") === "open" && sim.repos.repos.get(`${me}/asi`)?.branches["sloperator/issue-41"]?.length && !repo.pulls.some((pull) => pull.number === 300)) parallelPull()
+        if (url.pathname === "/search/issues") searched = true
+        if (scenario === "unreadable" && url.pathname === `/repos/${asi}/issues` && url.searchParams.get("creator") === me) return answered([{ number: 101, state: "open" }])
+        if (ask.method === "POST" && ask.url.endsWith("/pulls")) posts += 1
+        return undefined
+      }))
+      try Contributor.setOn(true)
+      try queueTicks(3)
+      const after = try stages("asi")
+      try Effect.try(() => assert.deepStrictEqual(
+        [repo.pulls.filter((pull) => pull.author === me && pull.state === "open").length, posts, searched, after.includes("issue/41 Done proved with a pull request"), after.includes("issue/41 Skipped proved")],
+        [allowed ? 51 : scenario === "unreadable" ? 49 : 50, allowed ? 1 : 0, false, allowed, racing && scenario !== "unreadable"], scenario,
+      ))
+    }
+  }
+})
+
+it.effect('Contributor refuses custom instructions before any agent work and resumes once cleared (spec/app/contributor/index.md, "When contributing cannot run it is held with a cause, and a quiet loop is shown as stalled")', () => effect {
+  const { sim, layer } = funding()
+  const custom = "A contributor override"
+  const rule = "Include tests in the same PR as the fix."
+  const repo = sim.repos.repos.get(asi)
+  if (!repo) throw new Repo.Unreadable({ what: "funded repository" })
+  repo.files["README.md"] = `${"Background. ".repeat(1100)}\n${rule}`
+  const seen: boolean[] = []
+  sim.scripts.unshift((prompt) => {
+    seen.push(prompt.includes(rule) && !prompt.includes(custom))
+    return undefined
+  })
+  provide layer {
+    try GitHub.takeFromThisMac(me)
+    try Accounts.add("Claude")
+    try Contributor.configure({ prompt: custom })
+    try Contributor.setOn(true)
+    try queueTicks(3)
+    const held = (try listed()).contributor.held
+    const before = [seen.length, mine(sim, asi).length, /clear/i.test(held) && /custom/i.test(held)]
+    try Contributor.configure({ prompt: "" })
+    try queueTicks(3)
+    const resumed = (try listed()).contributor.held
+    try Effect.try(() => assert.deepStrictEqual([before, resumed, seen, mine(sim, asi).length], [[0, 1, true], "", [true, true], 2]))
+  }
+})
+
 it.effect('Contributor leaves a description intact if the account or tested head has changed or the evidence cannot fit (spec/app/contributor/item.md, "Story: Do everything there is to do")', () => effect {
   for (const scenario of ["switched", "moved", "oversized", "lateMoved", "lateOwner", "edited", "closed", "unreadable", "evidenced"]) {
     const { sim, layer } = funding()
@@ -1484,7 +1596,7 @@ const transcript = jsonl([
 const contribution = { author: me, project: "asi", repo: "SlopDotCash/asi", pull: 7, url: "https://github.com/SlopDotCash/asi/pull/7", node: "PR_kwDOSlop7", kind: "Contributor" as const, provider: "Claude", model: "claude-fable-5", account: "claude-00000001", checkout: root, startCommit: started, endCommit: ended, transcript, share: true }
 
 const exported = [
-  { format: "slop-session-v1", source: "client-file", client: "sloperator", detectedClient: "claude-code", clientVersion: "0.1.13", provider: "Claude", model: "claude-fable-5", repository: "SlopDotCash/asi", startCommit: started, endCommit: ended, startedAt: at(1), endedAt: at(9), cleaner: "slop-session-cleaner-1", licence: "MIT", repoFilesKept: true, contentGuard: "capped", counts: { OUTSIDE_REPO: 1, SOURCE: 4, CREDENTIAL: 3, EMAIL: 1 }, rules: "https://slop.cash/protocol/private-trace-v4.md" },
+  { format: "slop-session-v1", source: "client-file", client: "sloperator", detectedClient: "claude-code", clientVersion: "0.1.14", provider: "Claude", model: "claude-fable-5", repository: "SlopDotCash/asi", startCommit: started, endCommit: ended, startedAt: at(1), endedAt: at(9), cleaner: "slop-session-cleaner-1", licence: "MIT", repoFilesKept: true, contentGuard: "capped", counts: { OUTSIDE_REPO: 1, SOURCE: 4, CREDENTIAL: 3, EMAIL: 1 }, rules: "https://slop.cash/protocol/private-trace-v4.md" },
   { t: at(1), kind: "user", text: "Fix #41: retry the planner when a tool call times out" },
   { t: at(2), kind: "assistant", text: "I will reproduce it in src/planner.ts first." },
   { t: at(2), kind: "assistant", text: "[REDACTED:OUTSIDE_REPO]" },
@@ -3398,7 +3510,7 @@ it.effect('Exact GitHub 403 refusal surfaces without retry loops, rate-limit 403
     const spared = [try read(), calls]
     try TestClock.adjust(Duration.millis((deadline + 2) * 1000 - (try Clock.currentTimeMillis)))
     const free = try read()
-    try Effect.try(() => assert.deepStrictEqual([spared, free, calls], [[429, 5], { login: me, name: "Ada Lovelace" }, 6]))
+    try Effect.try(() => assert.deepStrictEqual([spared, free, calls], [[429, 5], { login: me, id: 1815, name: "Ada Lovelace" }, 6]))
   }
   const restart = restartable()
   const resetAfterRestart = Math.floor((try Clock.currentTimeMillis) / 1000) + 320
@@ -5559,7 +5671,7 @@ it.effect('pollAllBranches updates watched branches across Stopped, Held, and Wa
     const failures = Object.values((try listed()).logs).flat().filter((line) => line.text.includes("CI poll failed"))
     try Effect.try(() => assert.deepStrictEqual(
       [firstPoll, quiet, json, raw, other, requests.length, failures],
-      [1, 1, 429, 429, { login: "ada-at-work", name: "Ada (Analytical Engines)" }, 2, []],
+      [1, 1, 429, 429, { login: "ada-at-work", id: 1816, name: "Ada (Analytical Engines)" }, 2, []],
     ))
     try TestClock.adjust("3 seconds")
     try Maintainer.pollAllBranches()
