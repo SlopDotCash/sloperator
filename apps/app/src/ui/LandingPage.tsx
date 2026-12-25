@@ -1,7 +1,7 @@
 import { Button, Card, CardTitle, cn } from "@repo/ui";
 import { ArrowUpRight, Box, Download, FileLock2, GitBranch, GitPullRequest, KeyRound, ShieldCheck, type LucideIcon } from "lucide-react";
 import { useState } from "react";
-import { appVersion, archDownload, debDownload, dmgDownload, releases, repoUrl, slopCashUrl } from "./downloads.ts";
+import { appVersion, archDownload, debDownload, dmgDownload, listRepositoryUrl, releases, repoUrl, slopCashUrl } from "./downloads.ts";
 import { type View, views } from "./route.ts";
 import { SlopMark, SlopWordmark } from "./SlopMark.tsx";
 
@@ -190,6 +190,7 @@ function LandingFooter() {
         </div>
         <div className="flex flex-wrap items-center gap-5 font-medium">
           <a href={slopCashUrl} target="_blank" rel="noreferrer" className={linkStyle}>slop.cash</a>
+          <a href={listRepositoryUrl} target="_blank" rel="noreferrer" className={linkStyle}>List your repository</a>
           <a href={repoUrl} target="_blank" rel="noreferrer" className={linkStyle}>GitHub</a>
           <a href={releases} target="_blank" rel="noreferrer" className={linkStyle}>Releases</a>
         </div>
