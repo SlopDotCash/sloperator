@@ -246,6 +246,28 @@ describe("project CLI", () => {
       fs.rmSync(excludedTmp, { recursive: true, force: true });
     }
 
+    const indentlessTmp = fs.mkdtempSync(path.join(os.tmpdir(), "cli-status-indentless-"));
+    try {
+      fs.writeFileSync(path.join(indentlessTmp, "package.json"), JSON.stringify({ name: "indentless-check" }));
+      fs.writeFileSync(
+        path.join(indentlessTmp, "pnpm-workspace.yaml"),
+        'packages:\n- "libs/*"\n- "!libs/skip"\ncatalog:\n- "apps/*"\n',
+      );
+      for (const [rel, name] of [["libs/foo", "foo"], ["libs/skip", "skip"], ["apps/bar", "bar"]]) {
+        fs.mkdirSync(path.join(indentlessTmp, rel), { recursive: true });
+        fs.writeFileSync(path.join(indentlessTmp, rel, "package.json"), JSON.stringify({ name }));
+      }
+      const indentless = createRecorder();
+      expect(await runCli({ argv: ["status", "--json"], commands, rootDir: indentlessTmp, cwd: indentlessTmp, io: indentless.io })).toBe(0);
+      expect((parseJson(indentless.out()) as {
+        readonly data: { readonly packages: readonly { readonly name: string; readonly path: string }[] };
+      }).data.packages.map((pkg) => ({ name: pkg.name, path: pkg.path }))).toEqual([
+        { name: "foo", path: "libs/foo" },
+      ]);
+    } finally {
+      fs.rmSync(indentlessTmp, { recursive: true, force: true });
+    }
+
     const filtered = createRecorder();
     expect(await runCli({ argv: ["status", "-p", "@repo/app", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: filtered.io })).toBe(0);
     const filteredParsed = parseJson(filtered.out()) as {

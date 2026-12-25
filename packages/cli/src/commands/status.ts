@@ -108,9 +108,11 @@ function readWorkspacePatterns(rootDir: string): readonly string[] {
       if (/^packages\s*:\s*$/.test(stripped)) inPackages = true;
       continue;
     }
-    if (/^\S/.test(stripped)) break;
     const item = /^\s*-\s+(.+?)\s*$/.exec(stripped);
-    if (!item) continue;
+    if (!item) {
+      if (/^\S/.test(stripped)) break;
+      continue;
+    }
     const value = item[1].replace(/^["']|["']$/g, "");
     if (value.length > 0) patterns.push(value);
   }
