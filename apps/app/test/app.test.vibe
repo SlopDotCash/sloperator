@@ -2723,6 +2723,84 @@ it.effect('Claude reads real five-hour and weekly usage immediately via /usage w
   }
 })
 
+it.effect('Antigravity reads Gemini Models quota without marking the account spent when third-party Claude and GPT quota runs out, and falls back with clamped fractions when no Gemini buckets are active (spec/app/accounts/index.md, "Story: See what is left on each account")', () => effect {
+  const { sim, layer } = withFixer()
+  provide layer {
+    const agy = try Accounts.add("Antigravity")
+    let groups: readonly Record<string, unknown>[] = [
+      {
+        name: "Gemini Models",
+        buckets: [
+          { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.2389, reset_time: new Date(hours(72)).toISOString() },
+          { id: "gemini-5h", window: "5h", remaining_fraction: 0.5028, reset_time: new Date(hours(4)).toISOString() },
+        ],
+      },
+      {
+        name: "Claude and GPT models",
+        buckets: [
+          { id: "3p-weekly", window: "weekly", remaining_fraction: 0, reset_time: new Date(hours(24)).toISOString() },
+          { id: "3p-5h", window: "5h", disabled: true, remaining_fraction: 1 },
+        ],
+      },
+    ]
+    spawning(sim, (command) => command.program === "agy" && command.args[0] === "usage"
+      ? ran(`${JSON.stringify({ conversation_id: "", status: "SUCCESS", response: "", command: { name: "usage", data: { groups } } })}\n`)
+      : undefined)
+    const multiGroup = try Accounts.readUsage(agy)
+    const multiGroupSpent = (try Accounts.rosterOf("Antigravity")).activeSpent
+    const stillRuns = try worked("Antigravity", agy)
+    try sync(() => {
+      groups = [
+        {
+          name: "Gemini Models",
+          buckets: [
+            { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.4, reset_time: new Date(hours(72)).toISOString() },
+            { id: "gemini-5h", window: "5h", disabled: true, remaining_fraction: 0 },
+          ],
+        },
+        {
+          name: "Claude and GPT models",
+          buckets: [
+            { id: "3p-weekly", window: "weekly", remaining_fraction: 0, reset_time: new Date(hours(12)).toISOString() },
+            { id: "3p-5h", window: "5h", remaining_fraction: 0.1, reset_time: new Date(hours(2)).toISOString() },
+          ],
+        },
+      ]
+    })
+    const geminiWeeklyOnly = try Accounts.readUsage(agy)
+    const weeklyOnlySpent = (try Accounts.rosterOf("Antigravity")).activeSpent
+    try sync(() => {
+      groups = [
+        {
+          name: "Gemini Models",
+          buckets: [{ id: "gemini-weekly", window: "weekly", disabled: true, remaining_fraction: 0.5 }],
+        },
+        {
+          name: "Other Models",
+          buckets: [
+            { id: "other-weekly", window: "weekly", remaining_fraction: -0.2, reset_time: new Date(hours(48)).toISOString() },
+            { id: "other-5h", window: "5h", remaining_fraction: 1.4, reset_time: new Date(hours(3)).toISOString() },
+          ],
+        },
+      ]
+    })
+    const fallback = try Accounts.readUsage(agy)
+    const fallbackSpent = (try Accounts.rosterOf("Antigravity")).activeSpent
+    try Effect.try(() => assert.deepStrictEqual(
+      [
+        [multiGroup.session, multiGroup.sessionReset, multiGroup.long, multiGroup.longReset, multiGroup.longDays, multiGroupSpent, stillRuns],
+        [geminiWeeklyOnly.session, geminiWeeklyOnly.sessionReset, geminiWeeklyOnly.long, geminiWeeklyOnly.longReset, weeklyOnlySpent],
+        [fallback.session, fallback.sessionReset, fallback.long, fallback.longReset, fallbackSpent],
+      ],
+      [
+        [50, 14400, 76, 259200, 7, false, `Fixed it. ${agy}`],
+        [-1, 0, 60, 259200, false],
+        [0, 0, 100, 172800, true],
+      ],
+    ))
+  }
+})
+
 it.effect('Setting up Claude releases a held Maintainer project without Rejected errors, and stopping concurrently during a held pass never logs Rejected (spec/app/maintainer/index.md, "Story: See that it is running"; spec/app/accounts/index.md, "Story: See what is left on each account")', () => effect {
   const { layer } = following([{ number: 1, title: "Fix parser", rounds: ["approve"] }])
   provide layer {

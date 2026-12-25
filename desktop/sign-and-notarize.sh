@@ -198,21 +198,42 @@ detect_notary_auth() {
 
 notary_submit() {
   local target="$1"
+  local auth_args=()
   case "$NOTARY_MODE" in
     profile)
-      xcrun notarytool submit "$target" --keychain-profile "$NOTARY_PROFILE" --wait
+      auth_args=(--keychain-profile "$NOTARY_PROFILE")
       ;;
     api-key)
-      xcrun notarytool submit "$target" --key "$API_KEY_PATH" --key-id "$API_KEY_ID" --issuer "$API_ISSUER" --wait
+      auth_args=(--key "$API_KEY_PATH" --key-id "$API_KEY_ID" --issuer "$API_ISSUER")
       ;;
     apple-id)
-      xcrun notarytool submit "$target" --apple-id "$NOTARY_APPLE_ID" --password "$NOTARY_APPLE_PASSWORD" --team-id "$NOTARY_TEAM_ID" --wait
+      auth_args=(--apple-id "$NOTARY_APPLE_ID" --password "$NOTARY_APPLE_PASSWORD" --team-id "$NOTARY_TEAM_ID")
       ;;
     *)
       echo "error: internal: notary auth mode not configured" >&2
       exit 1
       ;;
   esac
+  local out status sub_id
+  out="$(xcrun notarytool submit "$target" "${auth_args[@]}" --output-format json --wait)"
+  printf '%s\n' "$out"
+  if command -v python3 >/dev/null 2>&1; then
+    status="$(printf '%s' "$out" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("status", ""))')"
+    sub_id="$(printf '%s' "$out" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("id", ""))')"
+  elif command -v jq >/dev/null 2>&1; then
+    status="$(printf '%s' "$out" | jq -r '.status // empty')"
+    sub_id="$(printf '%s' "$out" | jq -r '.id // empty')"
+  else
+    status="$(printf '%s' "$out" | sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+    sub_id="$(printf '%s' "$out" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+  fi
+  if [ "$status" != "Accepted" ]; then
+    echo "error: Apple notarization for $(basename "$target") did not succeed (status: ${status:-unknown}, id: ${sub_id:-none})" >&2
+    if [ -n "$sub_id" ]; then
+      xcrun notarytool log "$sub_id" "${auth_args[@]}" >&2 || true
+    fi
+    return 1
+  fi
 }
 
 verify_bundles() {
@@ -397,15 +418,19 @@ verify_bundles "$APP_PATH" "$DMG_PATH"
 mkdir -p "$DIST_DIR"
 cp "$DMG_PATH" "$DIST_DIR/Sloperator.dmg"
 cp "$DMG_PATH" "$DIST_DIR/Sloperator-${VERSION}-universal.dmg"
+cmp -s "$DIST_DIR/Sloperator.dmg" "$DIST_DIR/Sloperator-${VERSION}-universal.dmg"
+(cd "$DIST_DIR" && shasum -a 256 Sloperator.dmg "Sloperator-${VERSION}-universal.dmg" > SHA256SUMS-macos.txt)
 
 echo "==> Verified notarized DMGs written to:"
 echo "  $DIST_DIR/Sloperator.dmg"
 echo "  $DIST_DIR/Sloperator-${VERSION}-universal.dmg"
+echo "  $DIST_DIR/SHA256SUMS-macos.txt"
 
 if [ -n "$UPLOAD_TAG" ]; then
-  echo "==> Uploading notarized DMGs to GitHub release $UPLOAD_TAG"
+  echo "==> Uploading notarized DMGs and checksums to GitHub release $UPLOAD_TAG"
   gh release upload "$UPLOAD_TAG" \
     "$DIST_DIR/Sloperator.dmg" \
     "$DIST_DIR/Sloperator-${VERSION}-universal.dmg" \
+    "$DIST_DIR/SHA256SUMS-macos.txt" \
     --clobber
 fi

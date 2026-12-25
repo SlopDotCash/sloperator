@@ -11,6 +11,7 @@ import { vibestackConfig } from "vibestack/eslint";
 export default vibestackConfig({
   root: import.meta.dirname,
   design: "packages/design-system",
+  versionCheck: { zeroVerMajor: true },
   plugins: { js, tseslint, vibelang, react, reactHooks, refresh, boundaries, tailwind },
   commented: {
     "packages/ui/.storybook/preview.ts": 1, "packages/ui/src/components/Button.meta.tsx": 4,
