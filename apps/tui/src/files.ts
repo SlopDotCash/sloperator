@@ -86,7 +86,7 @@ export function filesIn(support: string) {
     const within = inside(support, file);
     if (typeof within !== "string") return yield* Effect.fail(within);
     if (within === support) return yield* Effect.fail(failed(`remove ${file}`, "the support directory itself is kept"));
-    const symlinked = yield* Effect.promise(() => noSymlinks(support, within));
+    const symlinked = yield* Effect.promise(() => noSymlinks(support, path.dirname(within)));
     if (symlinked !== "") return yield* Effect.fail(failed(`remove ${file}`, symlinked));
     yield* tried(`remove ${file}`, () => fs.rm(within, { recursive: true, force: true }));
   });

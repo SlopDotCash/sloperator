@@ -25,6 +25,10 @@ it('Refuses to list or remove through a symlink out of the data folder, as read 
     expect(Exit.isFailure(removed)).toBe(true);
     expect(existsSync(path.join(outside, "victim.txt"))).toBe(true);
 
+    await Effect.runPromise(files.remove(path.join(support, "link")));
+    expect(existsSync(path.join(support, "link"))).toBe(false);
+    expect(existsSync(path.join(outside, "victim.txt"))).toBe(true);
+
     expect(await Effect.runPromise(files.list(support))).toContain("own.txt");
     await Effect.runPromise(files.remove(path.join(support, "own.txt")));
     expect(existsSync(path.join(support, "own.txt"))).toBe(false);
