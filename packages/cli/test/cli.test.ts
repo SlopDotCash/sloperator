@@ -246,6 +246,30 @@ describe("project CLI", () => {
       fs.rmSync(excludedTmp, { recursive: true, force: true });
     }
 
+    for (const [label, yaml, expected] of [
+      ["indentless", 'packages:\n- "libs/*"\n- "!libs/skip"\ncatalog:\n- "apps/*"\n', ["libs/foo"]],
+      ["flow-multi", 'packages: [\n  "libs/*",\n  "!libs/skip",\n]\n', ["libs/foo"]],
+      ["empty-flow", "packages: []\n", []],
+      ["empty-block", "packages:\ncatalog:\n  react: 19\n", []],
+    ] as const) {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `cli-status-${label}-`));
+      try {
+        fs.writeFileSync(path.join(tmp, "package.json"), JSON.stringify({ name: `${label}-check` }));
+        fs.writeFileSync(path.join(tmp, "pnpm-workspace.yaml"), yaml);
+        for (const [rel, name] of [["libs/foo", "foo"], ["libs/skip", "skip"], ["apps/bar", "bar"], ["packages/baz", "baz"]]) {
+          fs.mkdirSync(path.join(tmp, rel), { recursive: true });
+          fs.writeFileSync(path.join(tmp, rel, "package.json"), JSON.stringify({ name }));
+        }
+        const recorder = createRecorder();
+        expect(await runCli({ argv: ["status", "--json"], commands, rootDir: tmp, cwd: tmp, io: recorder.io })).toBe(0);
+        expect((parseJson(recorder.out()) as {
+          readonly data: { readonly packages: readonly { readonly path: string }[] };
+        }).data.packages.map((pkg) => pkg.path)).toEqual(expected);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+
     const filtered = createRecorder();
     expect(await runCli({ argv: ["status", "-p", "@repo/app", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: filtered.io })).toBe(0);
     const filteredParsed = parseJson(filtered.out()) as {

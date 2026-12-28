@@ -93,28 +93,51 @@ function readWorkspacePatterns(rootDir: string): readonly string[] {
   if (!fs.existsSync(workspaceFile)) return ["apps/*", "packages/*"];
   const content = fs.readFileSync(workspaceFile, "utf8");
   const patterns: string[] = [];
+  let found = false;
   let inPackages = false;
+  let flow: string | undefined;
   for (const rawLine of content.split(/\r?\n/)) {
     const stripped = stripYamlComment(rawLine);
+    if (flow !== undefined) {
+      flow += `\n${stripped}`;
+      const close = flow.indexOf("]");
+      if (close === -1) continue;
+      for (const entry of flow.slice(0, close).split(",")) {
+        const value = entry.trim().replace(/^["']|["']$/g, "");
+        if (value.length > 0) patterns.push(value);
+      }
+      break;
+    }
     if (!inPackages) {
-      const inline = /^packages\s*:\s*\[([^\]]*)\]\s*$/.exec(stripped);
+      const inline = /^packages\s*:\s*\[(.*)$/.exec(stripped);
       if (inline) {
-        for (const entry of inline[1].split(",")) {
+        found = true;
+        const close = inline[1].indexOf("]");
+        if (close === -1) {
+          flow = inline[1];
+          continue;
+        }
+        for (const entry of inline[1].slice(0, close).split(",")) {
           const value = entry.trim().replace(/^["']|["']$/g, "");
           if (value.length > 0) patterns.push(value);
         }
         break;
       }
-      if (/^packages\s*:\s*$/.test(stripped)) inPackages = true;
+      if (/^packages\s*:\s*$/.test(stripped)) {
+        found = true;
+        inPackages = true;
+      }
       continue;
     }
-    if (/^\S/.test(stripped)) break;
     const item = /^\s*-\s+(.+?)\s*$/.exec(stripped);
-    if (!item) continue;
+    if (!item) {
+      if (/^\S/.test(stripped)) break;
+      continue;
+    }
     const value = item[1].replace(/^["']|["']$/g, "");
     if (value.length > 0) patterns.push(value);
   }
-  return patterns.length > 0 ? patterns : ["apps/*", "packages/*"];
+  return found ? patterns : ["apps/*", "packages/*"];
 }
 
 function listWorkspacePackages(rootDir: string): readonly PackageSummary[] {
