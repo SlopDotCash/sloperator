@@ -86,12 +86,19 @@ export function filesIn(support: string) {
     const within = inside(support, file);
     if (typeof within !== "string") return yield* Effect.fail(within);
     if (within === support) return yield* Effect.fail(failed(`remove ${file}`, "the support directory itself is kept"));
+    // Refuse removing through a symlinked component, which would delete
+    // outside the data folder. Removing the link itself stays allowed:
+    // only its parent path is checked, and rm unlinks the link, not its target.
+    const symlinked = yield* Effect.promise(() => noSymlinks(support, path.dirname(within)));
+    if (symlinked !== "") return yield* Effect.fail(failed(`remove ${file}`, symlinked));
     yield* tried(`remove ${file}`, () => fs.rm(within, { recursive: true, force: true }));
   });
 
   const list = (folder: string): Effect.Effect<readonly string[], HostFailed> => Effect.gen(function* () {
     const within = inside(support, folder);
     if (typeof within !== "string") return yield* Effect.fail(within);
+    const symlinked = yield* Effect.promise(() => noSymlinks(support, within));
+    if (symlinked !== "") return yield* Effect.fail(failed(`list ${folder}`, symlinked));
     return yield* tried(`list ${folder}`, async () => {
       const names = await fs.readdir(within).catch((error: unknown) => {
         if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
