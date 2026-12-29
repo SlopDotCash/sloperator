@@ -69,7 +69,7 @@ export function requester(readBytes: (file: string, allowMissing: boolean) => Ef
         if (typeof next === "string") throw new Error(next);
         if (next.host !== url.host) outgoing = withoutCredentials(outgoing);
         url = next;
-        if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
+        if ((response.status === 303 && method !== "HEAD") || ((response.status === 301 || response.status === 302) && method === "POST")) {
           method = "GET";
           sent = undefined;
         }
