@@ -78,7 +78,7 @@ export function resolveBinCommand(rootDir: string, name: string, pkgName?: strin
 export function readJsonRecord(filePath: string): Record<string, unknown> | undefined {
   if (!fs.existsSync(filePath)) return undefined;
   try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    const parsed: unknown = JSON.parse(fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, ""));
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
     return parsed as Record<string, unknown>;
   } catch {
