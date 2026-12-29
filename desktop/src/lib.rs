@@ -826,7 +826,7 @@ fn plain(raw: &[u8]) -> String {
                     }
                 }
             }
-            Some(']') => {
+            Some(']' | 'P' | 'X' | '^' | '_') => {
                 while let Some(inner) = letters.next() {
                     if inner == '\u{7}' {
                         break;
@@ -835,6 +835,14 @@ fn plain(raw: &[u8]) -> String {
                         letters.next();
                         break;
                     }
+                }
+            }
+            Some(next) if ('\u{20}'..='\u{2f}').contains(&next) => {
+                while letters.peek().is_some_and(|inner| ('\u{20}'..='\u{2f}').contains(inner)) {
+                    letters.next();
+                }
+                if letters.peek().is_some_and(|inner| ('\u{30}'..='\u{7e}').contains(inner)) {
+                    letters.next();
                 }
             }
             _ => {}
@@ -2728,6 +2736,10 @@ mod tests {
             "open"
         );
         assert_eq!(plain(b"  a\tb\x01c  "), "a\tbc");
+        assert_eq!(plain(b"\x1b(Bhello"), "hello");
+        assert_eq!(plain(b"\x1b#8hello"), "hello");
+        assert_eq!(plain(b"\x1bPz$rg\x1b\\hello"), "hello");
+        assert_eq!(plain(b"\x1b_Gi=1;abc\x1b\\hello"), "hello");
     }
 
     #[test]
