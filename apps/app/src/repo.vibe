@@ -519,8 +519,9 @@ export effect function editPull(handle: string, repo: string, number: number, ch
 export function signedOffMessage(message: string, trailer: string): string {
   const text = message.trimEnd()
   if (text.split("\n").some((line) => line.trim() === trailer)) return message
-  const last = text.split(/\n\s*\n/).at(-1) ?? ""
-  const trailers = last.split("\n").every((line) => /^[A-Za-z][A-Za-z-]*: /.test(line.trim()))
+  const paragraphs = text.split(/\n\s*\n/)
+  const last = paragraphs.at(-1) ?? ""
+  const trailers = paragraphs.length > 1 && last.split("\n").every((line) => /^[A-Za-z][A-Za-z-]*: /.test(line.trim()))
   return `${text}${trailers && text !== "" ? "\n" : "\n\n"}${trailer}\n`
 }
 
