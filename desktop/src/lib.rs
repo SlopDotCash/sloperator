@@ -429,7 +429,9 @@ fn widened(found: &str) -> String {
         .map(str::to_owned);
     let mut parts: Vec<String> = Vec::new();
     for part in found.split(':').map(str::to_owned).chain(near).chain(far) {
-        if !part.is_empty() && !parts.contains(&part) && !platform::bundled(&part) {
+        // Relative entries resolve against the child's cwd (the repo),
+        // not the host's, so they are never searched or passed on.
+        if Path::new(&part).is_absolute() && !parts.contains(&part) && !platform::bundled(&part) {
             parts.push(part);
         }
     }
@@ -499,7 +501,7 @@ fn locate_tool(program: &str, path: &str) -> Option<PathBuf> {
         return None;
     }
     path.split(':')
-        .filter(|part| !part.is_empty())
+        .filter(|part| Path::new(part).is_absolute())
         .map(|part| Path::new(part).join(program))
         .find(|file| runs(file))
 }
@@ -2767,7 +2769,9 @@ mod tests {
         let (csh_bin, _) = login_shell_command("/bin/csh");
         assert_eq!(csh_bin, platform::FALLBACK_SHELL);
 
-        let path = widened("/custom/bin");
+        let path = widened("bin:.:/custom/bin");
+        assert!(!path.split(':').any(|part| part == "bin" || part == "."));
+        assert!(locate_tool("git", "bin:.:./bin").is_none());
         assert!(path.contains(".local/bin"));
         assert!(path.contains(".volta/bin"));
         assert!(path.contains(".local/share/mise/shims"));
