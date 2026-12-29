@@ -748,10 +748,10 @@ effect function raw(handle: string, path: string, accept: string = "application/
   }
 }
 
-function stripLockfilesFromDiff(diff: string): string {
+export function stripLockfilesFromDiff(diff: string): string {
   const sections = diff.split(/(?=^diff --git )/m)
   const kept = sections.filter((section) => {
-    const header = section.split("\n", 1)[0] ?? ""
+    const header = (section.split("\n", 1)[0] ?? "").replace(/"/g, "")
     return !excludedLockfiles.some((lock) => header.includes(`/${lock} `) || header.endsWith(`/${lock}`) || header.includes(`a/${lock} `) || header.endsWith(`b/${lock}`))
   })
   return kept.join("")
