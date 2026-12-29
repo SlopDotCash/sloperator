@@ -165,6 +165,9 @@ export async function runDeploy(
   if (flags["verify-only"] && !flags.url) {
     return { ok: false, message: "Flag --verify-only requires --url <url>.", exitCode: 2 };
   }
+  if (flags.url !== undefined && !flags.verify && !flags["verify-only"]) {
+    return { ok: false, message: "Flag --url only applies with --verify or --verify-only.", exitCode: 2 };
+  }
 
   const { resolveStage, verifyDeploymentEndpoints } = await import("vibestack/alchemy");
   const configPath = path.join(ctx.rootDir, "alchemy.run.ts");
