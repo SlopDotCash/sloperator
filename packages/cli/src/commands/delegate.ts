@@ -35,13 +35,20 @@ function parseJsonOrUndefined(text: string): unknown {
     return JSON.parse(trimmed) as unknown;
   } catch {
     const lines = trimmed.split(/\r?\n/);
-    for (let index = lines.length - 1; index >= 0; index -= 1) {
-      const candidate = lines.slice(index).join("\n").trim();
-      if (!candidate.startsWith("{") && !candidate.startsWith("[")) continue;
-      try {
-        return JSON.parse(candidate) as unknown;
-      } catch {
-        continue;
+    // Noise may precede the JSON (a banner) or follow it (a closing log
+    // line), so try every line range that could hold the whole document,
+    // longest first.
+    for (let length = lines.length - 1; length >= 1; length -= 1) {
+      for (let start = 0; start + length <= lines.length; start += 1) {
+        const first = (lines[start] ?? "").trimStart();
+        const last = (lines[start + length - 1] ?? "").trimEnd();
+        if ((!first.startsWith("{") && !first.startsWith("[")) || (!last.endsWith("}") && !last.endsWith("]"))) continue;
+        const candidate = lines.slice(start, start + length).join("\n").trim();
+        try {
+          return JSON.parse(candidate) as unknown;
+        } catch {
+          continue;
+        }
       }
     }
     return undefined;
