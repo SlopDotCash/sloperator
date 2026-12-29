@@ -1110,7 +1110,10 @@ function globTouches(word: string, g: Guard, base: string): Verdict {
 
 function commandTouches(cmd: string, g: Guard, base: string): Verdict {
   let verdict: Verdict = "ok";
-  for (const raw of cmd.split(/[\s;&|<>()"'`=,]+/).slice(0, 400)) {
+  const raws = cmd.split(/[\s;&|<>()"'`=,]+/).filter(Boolean);
+  if (raws.length > 400) return "source";
+  const quoted = [...cmd.matchAll(/"([^"]+)"|'([^']+)'/g)].map((match) => match[1] ?? match[2] ?? "");
+  for (const raw of [...raws, ...quoted]) {
     if (!raw || raw.startsWith("-")) continue;
     if (safeAbsolute.has(raw)) continue;
     if (globChars.test(raw)) {
