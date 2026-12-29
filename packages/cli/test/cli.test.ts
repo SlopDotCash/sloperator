@@ -560,6 +560,23 @@ describe("project CLI", () => {
       expect(parseJson(blank.out())).toMatchObject({ ok: false, command: "deploy" });
     }
 
+    for (const malformedArgv of [
+      ["deploy", "--verify-only", "--url", "not-a-url", "--json"],
+      ["deploy", "--verify", "--url", "example.com", "--json"],
+      ["deploy", "--verify-only", "--url", "ftp://example.com", "--json"],
+    ]) {
+      const malformed = createRecorder();
+      expect(await runCli({
+        argv: malformedArgv,
+        commands,
+        rootDir: templateRoot,
+        cwd: templateRoot,
+        io: malformed.io,
+      })).toBe(2);
+      expect(parseJson(malformed.out())).toMatchObject({ ok: false, command: "deploy" });
+      expect(malformed.out()).toContain("--url");
+    }
+
     const server = http.createServer((_req, res) => {
       res.writeHead(200, { "content-type": "text/html" });
       res.end('<div id="root">ok</div>');
