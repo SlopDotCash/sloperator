@@ -179,6 +179,13 @@ export const statusCommand = defineCommand({
     }
     const rootManifest = readJsonRecord(path.join(ctx.rootDir, "package.json"));
     const project = typeof rootManifest?.name === "string" ? rootManifest.name : path.basename(ctx.rootDir);
+    if (flags.package !== undefined && flags.package.trim() === "") {
+      return {
+        ok: false,
+        message: "--package requires a workspace package name or path.",
+        exitCode: 2,
+      };
+    }
     const allPackages = listWorkspacePackages(ctx.rootDir);
     const packages = flags.package
       ? allPackages.filter((pkg) => pkg.name === flags.package || pkg.path === flags.package)
