@@ -59,7 +59,7 @@ export function plain(raw: string): string {
     const letter = raw[index];
     if (letter !== "\u001b") {
       const code = letter.charCodeAt(0);
-      if (letter === "\t" || (code >= 0x20 && code !== 0x7f)) kept += letter;
+      if (letter === "\t" || (code >= 0x20 && code !== 0x7f && (code < 0x80 || code > 0x9f))) kept += letter;
       continue;
     }
     const next = raw[index + 1];
