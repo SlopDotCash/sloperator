@@ -8,7 +8,8 @@ const edge = String.raw`(?:(?<=\\[nrtbf])|(?<![A-Za-z0-9_\\]))`;
 const unmarked = String.raw`(?!\[REDACTED)`;
 const plain = String.raw`(?!(?:true|false|null|undefined)\b)(?![0-9.]+(?![^\s"',;\\{}[\]]))`;
 const value = String.raw`[^\s"',;\\{}[\]]+`;
-const named = String.raw`[A-Za-z0-9_.-]*?(?:passw(?:or)?d|passphrase|_pass\b|_pass_|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credentials?|session[_-]?key)[A-Za-z0-9_.-]*`;
+const named = String.raw`[A-Za-z0-9_.-]*?(?:passw(?:or)?d|passphrase|_pass\b|_pass_|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credentials?|session[_-]?(?:id|key)|mnemonic|seed[_-]?phrase)[A-Za-z0-9_.-]*`;
+const phraseNamed = String.raw`[A-Za-z0-9_.-]*?(?:mnemonic|seed[_ -]?phrase)[A-Za-z0-9_.-]*`;
 const separated = String.raw`(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?`;
 const shaped = (source: string, flags = "g"): RegExp => new RegExp(source, flags);
 
@@ -40,6 +41,8 @@ const swaps: readonly Swap[] = [
   [shaped(`${edge}xox[abposr]-[A-Za-z0-9-]{10,}`), credential, "slack"],
   [shaped(`${edge}(?:npm|hf)_[A-Za-z0-9]{20,}`), credential, "registry"],
   [shaped(`${edge}eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}`), credential, "jwt"],
+  [shaped(`${edge}(${phraseNamed}\\s*[:=]\\s*)(["'])${unmarked}[^"'\\n\\\\]+\\2`, "gi"), "$1$2[REDACTED:CREDENTIAL]$2", "secret"],
+  [shaped(`${edge}(${phraseNamed}${separated})${unmarked}(?:[a-z]+\\s+){1,}[a-z]+`, "gi"), "$1[REDACTED:CREDENTIAL]", "secret"],
   [shaped(`${edge}(${named}\\s*[:=]\\s*)(["'])${unmarked}[^"'\\n\\\\]+\\2`, "gi"), "$1$2[REDACTED:CREDENTIAL]$2", "secret"],
   [shaped(`${edge}(${named}${separated})${unmarked}${plain}${value}`, "gi"), "$1[REDACTED:CREDENTIAL]", "secret"],
   [shaped(`${edge}(?:_authToken|_auth|_password)=${unmarked}${value}`, "gi"), credential, "secret"],
