@@ -94,11 +94,13 @@ function readWorkspacePatterns(rootDir: string): readonly string[] {
   const content = fs.readFileSync(workspaceFile, "utf8");
   const patterns: string[] = [];
   let inPackages = false;
+  let declared = false;
   for (const rawLine of content.split(/\r?\n/)) {
     const stripped = stripYamlComment(rawLine);
     if (!inPackages) {
       const inline = /^packages\s*:\s*\[([^\]]*)\]\s*$/.exec(stripped);
       if (inline) {
+        declared = true;
         for (const entry of inline[1].split(",")) {
           const value = entry.trim().replace(/^["']|["']$/g, "");
           if (value.length > 0) patterns.push(value);
@@ -114,7 +116,7 @@ function readWorkspacePatterns(rootDir: string): readonly string[] {
     const value = item[1].replace(/^["']|["']$/g, "");
     if (value.length > 0) patterns.push(value);
   }
-  return patterns.length > 0 ? patterns : ["apps/*", "packages/*"];
+  return declared || patterns.length > 0 ? patterns : ["apps/*", "packages/*"];
 }
 
 function listWorkspacePackages(rootDir: string): readonly PackageSummary[] {
