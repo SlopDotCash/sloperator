@@ -70,7 +70,7 @@ export function plain(raw: string): string {
         const inner = raw.charCodeAt(index);
         if (inner >= 0x40 && inner <= 0x7e) break;
       }
-    } else if (next === "]") {
+    } else if (next !== undefined && "]PX^_".includes(next)) {
       while (index + 1 < raw.length) {
         index += 1;
         if (raw[index] === "\u0007") break;
@@ -78,6 +78,13 @@ export function plain(raw: string): string {
           index += 1;
           break;
         }
+      }
+    } else if (next !== undefined && next >= " " && next <= "/") {
+      while (index + 1 < raw.length) {
+        index += 1;
+        const inner = raw.charCodeAt(index);
+        if (inner >= 0x30 && inner <= 0x7e) break;
+        if (inner < 0x20 || inner > 0x2f) { index -= 1; break; }
       }
     }
   }

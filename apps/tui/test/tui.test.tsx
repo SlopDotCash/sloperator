@@ -13,7 +13,7 @@ import { board } from "../src/board.ts";
 import { installPlan, linuxGitPlan, locate, nodeHost, widened } from "../src/host.node.ts";
 import { chooseVault, privateFile, serviceOf } from "../src/keeper.ts";
 import { dataFolder, holdFolder, systemOf } from "../src/places.ts";
-import { macPty } from "../src/processes.ts";
+import { macPty, plain as plainText } from "../src/processes.ts";
 import { validatedUrl, withoutCredentials } from "../src/requests.ts";
 import { folderStorage } from "../src/storage.ts";
 import { keys, opened, shown } from "./terminal.tsx";
@@ -797,3 +797,12 @@ it('Starts on this machine with its own data folder and keyring, refuses a secon
     first.stop();
   }
 }, 90_000);
+
+it("strips DCS, APC and charset escape sequences from process output", () => {
+  expect(plainText("\u001b(BHello")).toBe("Hello");
+  expect(plainText("\u001b#8Hello")).toBe("Hello");
+  expect(plainText("\u001bPz$rg\u001b\\Hello")).toBe("Hello");
+  expect(plainText("\u001b_Gi=1;abc\u001b\\Hello")).toBe("Hello");
+  expect(plainText("\u001b[32mHello\u001b[0m")).toBe("Hello");
+  expect(plainText("\u001b]0;title\u0007Hello")).toBe("Hello");
+});
