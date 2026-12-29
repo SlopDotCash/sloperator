@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -598,6 +598,22 @@ it('Keeps its files in its own folder, readable by the person alone, and talks o
   await runtime.runPromise(Effect.flatMap(Host, (host) => host.attention(["#44 needs you"])));
   expect(pins.get().notice).toEqual({ title: "Merged", body: "#41 is in" });
   expect(pins.get().attention).toEqual(["#44 needs you"]);
+  // A relative PATH entry resolves against the child's cwd (the repo
+  // being worked on), not the host's, so it must never be searched or
+  // passed on: the binary checked would not be the binary run.
+  const relativeHome = mkdtempSync(path.join(tmpdir(), "sloperator-relative-path-"));
+  mkdirSync(path.join(relativeHome, "bin"));
+  writeFileSync(path.join(relativeHome, "bin", "git"), "#!/bin/sh\n", { mode: 0o700 });
+  const beforeCwd = process.cwd();
+  process.chdir(relativeHome);
+  try {
+    expect(locate("git", "bin:.:./bin")).toBe("");
+    expect(widened("bin:.:/usr/bin", relativeHome).split(":")).not.toEqual(expect.arrayContaining(["bin", "."]));
+    expect(locate("git", widened("bin", relativeHome))).toBe("");
+  } finally {
+    process.chdir(beforeCwd);
+    rmSync(relativeHome, { recursive: true, force: true });
+  }
   const plan = installPlan("Linux", "gh", "");
   expect("why" in plan ? plan.why : "").toContain("package manager");
   expect(installPlan("MacOS", "git", "")).toEqual({ file: "/usr/bin/xcode-select", args: ["--install"] });
