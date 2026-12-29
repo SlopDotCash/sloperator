@@ -11,11 +11,27 @@ export interface ResolvedBin {
 const JS_BIN_EXT = /\.(?:[cm]?js|ts)$/;
 const WIN_SHIM_EXT = /\.(?:cmd|bat)$/i;
 
+function runnableBin(candidate: string): boolean {
+  try {
+    if (!fs.statSync(candidate).isFile()) return false;
+    if (process.platform === "win32") return true;
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return true;
+    } catch {
+      // A shim that resolves to a JS entry still runs through Node below.
+      return JS_BIN_EXT.test(fs.realpathSync(candidate));
+    }
+  } catch {
+    return false;
+  }
+}
+
 export function findBin(rootDir: string, name: string): string | undefined {
   const file = process.platform === "win32" ? `${name}.cmd` : name;
   for (let dir = path.resolve(rootDir); ; ) {
     const candidate = path.join(dir, "node_modules", ".bin", file);
-    if (fs.existsSync(candidate)) return candidate;
+    if (runnableBin(candidate)) return candidate;
     const parent = path.dirname(dir);
     if (parent === dir) return undefined;
     dir = parent;
