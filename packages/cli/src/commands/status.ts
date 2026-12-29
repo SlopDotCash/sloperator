@@ -88,6 +88,28 @@ function stripYamlComment(line: string): string {
   return line;
 }
 
+function splitFlowEntries(flow: string): string[] {
+  const entries: string[] = [];
+  let quote: "'" | '"' | undefined;
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < flow.length; index += 1) {
+    const ch = flow[index];
+    if (quote !== undefined) {
+      if (ch === "\\" && quote === '"') index += 1;
+      else if (ch === quote) quote = undefined;
+    } else if (ch === "'" || ch === '"') quote = ch;
+    else if (ch === "{" || ch === "[") depth += 1;
+    else if (ch === "}" || ch === "]") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) {
+      entries.push(flow.slice(start, index));
+      start = index + 1;
+    }
+  }
+  entries.push(flow.slice(start));
+  return entries;
+}
+
 function readWorkspacePatterns(rootDir: string): readonly string[] {
   const workspaceFile = path.join(rootDir, "pnpm-workspace.yaml");
   if (!fs.existsSync(workspaceFile)) return ["apps/*", "packages/*"];
@@ -99,7 +121,7 @@ function readWorkspacePatterns(rootDir: string): readonly string[] {
     if (!inPackages) {
       const inline = /^packages\s*:\s*\[([^\]]*)\]\s*$/.exec(stripped);
       if (inline) {
-        for (const entry of inline[1].split(",")) {
+        for (const entry of splitFlowEntries(inline[1])) {
           const value = entry.trim().replace(/^["']|["']$/g, "");
           if (value.length > 0) patterns.push(value);
         }
