@@ -9,6 +9,7 @@ import { text as readText } from "node:stream/consumers";
 import { chromium } from "playwright";
 import { buildTokenProject } from "vibestack/design/project";
 import { describe, expect, test } from "vitest";
+import { buildDelegatedArgs } from "../src/commands/delegate.ts";
 import { extractDeployedUrl } from "../src/commands/deploy.ts";
 import { commands, defineCommand, runCli, type CliIo } from "../src/index.ts";
 
@@ -594,6 +595,20 @@ describe("project CLI", () => {
     expect(extractDeployedUrl("Deployed https://sloperator.example.workers.dev\nDocs: https://developers.cloudflare.com/workers\nRepo: https://github.com/SlopDotCash/sloperator")).toBe("https://sloperator.example.workers.dev");
     expect(extractDeployedUrl("Published at https://app.slop.cash\nDocs: https://alchemy.run/docs", "app.slop.cash")).toBe("https://app.slop.cash");
     expect(extractDeployedUrl("Docs: https://developers.cloudflare.com/workers\nRepo: https://github.com/SlopDotCash/sloperator")).toBeUndefined();
+  });
+
+  test("delegated args keep flag-like values and positionals intact", () => {
+    // A value the outer CLI accepted as --note=--json must not be
+    // reinterpreted as a switch by the delegated parser, and a positional
+    // that looks like a flag must stay a positional.
+    expect(buildDelegatedArgs({
+      positionals: ["record", "--json"],
+      strings: [["--note", "--json"], ["--story", undefined]],
+      multiStrings: [["--header", ["--changed", "x=y"]]],
+      booleans: [["--all", true], ["--summary", false]],
+      json: true,
+    })).toEqual(["--note=--json", "--header=--changed", "--header=x=y", "--all", "--json", "--", "record", "--json"]);
+    expect(buildDelegatedArgs({ positionals: [], json: false })).toEqual([]);
   });
 
   test("emulate and qa delegate to vibestack/emulate and vibestack/qa", async () => {
