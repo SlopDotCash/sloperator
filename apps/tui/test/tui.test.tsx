@@ -41,6 +41,16 @@ it('Does what a confirmation asks only once the terminal has accepted the yes, a
   expect(ran).toBe(0);
   refused.close();
   expect(Exit.isSuccess(await send({ type: "ask", asking: "Confirming" }))).toBe(true);
+  // Editing a typed answer moves by grapheme: backspace over an emoji
+  // or a ZWJ family removes the whole cluster, not half a surrogate pair.
+  for (const [initial, expected] of [["a\u{1F338}", "a"], ["x\u{1F468}\u200D\u{1F469}\u200D\u{1F467}", "x"], ["e\u0301", ""]] as const) {
+    let saved = "";
+    const field = shown(<Asked question={{ kind: "Typing", label: "Name", initial, done: (text) => { saved = text; } }} answered={() => undefined} confirmed={() => Promise.resolve(false)} height={20} width={80} />);
+    await field.press(keys.backspace);
+    await field.press(keys.enter);
+    expect(saved).toBe(expected);
+    field.close();
+  }
   const asked = shown(<Asked question={question} answered={() => undefined} confirmed={() => accepted(send({ type: "confirm" }))} height={20} width={80} />);
   await asked.press("y");
   expect(ran).toBe(1);
