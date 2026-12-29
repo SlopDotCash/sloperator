@@ -93,16 +93,31 @@ function readWorkspacePatterns(rootDir: string): readonly string[] {
   if (!fs.existsSync(workspaceFile)) return ["apps/*", "packages/*"];
   const content = fs.readFileSync(workspaceFile, "utf8");
   const patterns: string[] = [];
+  const pushFlow = (text: string): void => {
+    const inline = /\[([^\]]*)\]/.exec(text);
+    if (!inline) return;
+    for (const entry of inline[1].split(",")) {
+      const value = entry.trim().replace(/^["']|["']$/g, "");
+      if (value.length > 0) patterns.push(value);
+    }
+  };
   let inPackages = false;
+  let flow: string | undefined;
   for (const rawLine of content.split(/\r?\n/)) {
     const stripped = stripYamlComment(rawLine);
+    if (flow !== undefined) {
+      // A flow-style list may span lines: packages: [\n 'libs/*',\n]
+      flow += ` ${stripped.trim()}`;
+      if (!stripped.includes("]")) continue;
+      pushFlow(flow);
+      break;
+    }
     if (!inPackages) {
-      const inline = /^packages\s*:\s*\[([^\]]*)\]\s*$/.exec(stripped);
-      if (inline) {
-        for (const entry of inline[1].split(",")) {
-          const value = entry.trim().replace(/^["']|["']$/g, "");
-          if (value.length > 0) patterns.push(value);
-        }
+      const opened = /^packages\s*:\s*\[(.*)$/.exec(stripped);
+      if (opened) {
+        flow = `[${opened[1]}`;
+        if (!stripped.includes("]")) continue;
+        pushFlow(flow);
         break;
       }
       if (/^packages\s*:\s*$/.test(stripped)) inPackages = true;
