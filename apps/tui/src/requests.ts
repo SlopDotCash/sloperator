@@ -4,6 +4,7 @@ import { failed } from "./processes.ts";
 
 const maxResponseBytes = 16 * 1024 * 1024;
 const maxRedirects = 10;
+const redirectStatuses = new Set([301, 302, 303, 307, 308]);
 
 const allowedHosts = new Set([
   "api.github.com",
@@ -63,7 +64,7 @@ export function requester(readBytes: (file: string, allowMissing: boolean) => Ef
     for (let hops = 0; ; hops += 1) {
       const response = await fetch(url, { method, headers: outgoing, body: sent === undefined ? undefined : new Blob([new Uint8Array(sent)]), redirect: "manual", signal });
       const location = response.headers.get("location");
-      if (response.status >= 300 && response.status < 400 && location !== null) {
+      if (redirectStatuses.has(response.status) && location !== null) {
         if (hops >= maxRedirects) throw new Error("too many redirects");
         const next = validatedUrl(new URL(location, url).toString());
         if (typeof next === "string") throw new Error(next);
