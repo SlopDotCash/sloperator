@@ -24,6 +24,7 @@ const block: Swap = [/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:--
 
 const swaps: readonly Swap[] = [
   block,
+  [shaped(`${edge}((?:proxy-)?authorization${separated})digest\\s+(?:[A-Za-z][A-Za-z0-9_-]*=(?:\\\\?"(?:[^"\\\\\\n]|\\\\.)*\\\\?"|[^,\\s"']+)(?:\\s*,\\s*)?)+`, "gi"), "$1[REDACTED:CREDENTIAL]", "authorization"],
   [shaped(`${edge}((?:proxy-)?authorization${separated})(?!(?:(?:bearer|basic|token)\\s+)?\\[REDACTED)(?:(?:bearer|basic|token)\\s+)?${value}`, "gi"), "$1[REDACTED:CREDENTIAL]", "authorization"],
   [shaped(`${edge}((?:x-api-key|x-goog-api-key|api-key)${separated})${unmarked}${value}`, "gi"), "$1[REDACTED:CREDENTIAL]", "authorization"],
   [shaped(`${edge}(bearer\\s+)${unmarked}[A-Za-z0-9._~+/=-]{16,}`, "gi"), "$1[REDACTED:CREDENTIAL]", "authorization"],
