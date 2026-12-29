@@ -231,7 +231,11 @@ export function started(asked: Spawn): Running {
     answered,
     out,
     err,
-    say: (text) => (!ended && child.stdin.writable ? child.stdin.write(text) : false),
+    say: (text) => {
+      if (ended || !child.stdin.writable) return false;
+      child.stdin.write(text);
+      return true;
+    },
     close: () => { if (child.stdin.writable) child.stdin.end(); },
     alive: () => !ended,
     signal,
