@@ -26,6 +26,7 @@ const swaps: readonly Swap[] = [
   block,
   [shaped(`${edge}((?:proxy-)?authorization${separated})(?!(?:(?:bearer|basic|token)\\s+)?\\[REDACTED)(?:(?:bearer|basic|token)\\s+)?${value}`, "gi"), "$1[REDACTED:CREDENTIAL]", "authorization"],
   [shaped(`${edge}((?:x-api-key|x-goog-api-key|api-key)${separated})${unmarked}${value}`, "gi"), "$1[REDACTED:CREDENTIAL]", "authorization"],
+  [shaped(`${edge}((?:set-)?cookie(?![A-Za-z])${separated})${unmarked}[^\\s\"',;\\\\{}[\\]]+(?:;\\s*[^\\s\"',;\\\\{}[\\]]+)*`, "gi"), "$1[REDACTED:CREDENTIAL]", "cookie"],
   [shaped(`${edge}(bearer\\s+)${unmarked}[A-Za-z0-9._~+/=-]{16,}`, "gi"), "$1[REDACTED:CREDENTIAL]", "authorization"],
   [shaped(`((?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\\/\\/)${unmarked}(?:[^\\s/@:"'\\\\]+:[^\\s/@"'\\\\]+|[^\\s/@:"'\\\\]{16,})@`, "gi"), "$1[REDACTED:CREDENTIAL]@", "credentials"],
   [shaped(`${edge}(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,})`), credential, "git-host"],
