@@ -96,7 +96,9 @@ export function linuxGitPlan(available: readonly string[], desktop: boolean): In
 export function installPlan(system: System, program: string, searched: string, desktop = false): InstallPlan | HostFailed {
   const brew = locate("brew", searched);
   const npm = locate("npm", searched);
-  const curl = (script: string, shell = "/bin/bash"): InstallPlan => ({ file: shell, args: ["-c", script] });
+  const curl = (script: string, shell = "/bin/bash"): InstallPlan | HostFailed => (locate("curl", searched) !== ""
+    ? { file: shell, args: ["-c", script] }
+    : failed(`install ${program}`, `Install curl to download ${program}, or install ${program} with your package manager, then press c.`, "Missing"));
   switch (program) {
     case "gh":
       if (brew !== "") return { file: brew, args: ["install", "gh"] };
@@ -109,7 +111,7 @@ export function installPlan(system: System, program: string, searched: string, d
     case "claude": return npm !== "" ? { file: npm, args: ["install", "-g", "@anthropic-ai/claude-code"] } : curl("curl -fsSL https://claude.ai/install.sh | bash");
     case "codex":
       if (npm !== "") return { file: npm, args: ["install", "-g", "@openai/codex"] };
-      return brew !== "" ? { file: brew, args: ["install", "--cask", "codex"] } : failed("install codex", "npm or Homebrew is required to install codex", "Missing");
+      return brew !== "" ? { file: brew, args: system === "MacOS" ? ["install", "--cask", "codex"] : ["install", "codex"] } : failed("install codex", "npm or Homebrew is required to install codex", "Missing");
     case "grok": return curl("curl -fsSL https://x.ai/cli/install.sh | bash");
     case "agy": return curl("curl -fsSL https://antigravity.google/cli/install.sh | bash");
     case "boat": return curl("curl -fsSL https://boat.dev/install | sh", "/bin/sh");
