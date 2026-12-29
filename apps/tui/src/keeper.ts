@@ -81,10 +81,10 @@ export const secretsFile = (folder: string): string => path.join(folder, "secret
 export function privateFile(folder: string): Vault & { readonly entries: () => Record<string, string> } {
   const file = secretsFile(folder);
   const read = (): Record<string, string> => {
-    if (!existsSync(file)) return {};
+    if (!existsSync(file)) return Object.create(null) as Record<string, string>;
     const found: unknown = JSON.parse(readFileSync(file, "utf8"));
     if (typeof found !== "object" || found === null || Array.isArray(found) || Object.values(found).some((value) => typeof value !== "string")) throw new Error("Invalid sign-in file. The original has been preserved.");
-    return Object.fromEntries(Object.entries(found).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+    return Object.assign(Object.create(null) as Record<string, string>, Object.fromEntries(Object.entries(found).filter((entry): entry is [string, string] => typeof entry[1] === "string")));
   };
   const write = (all: Record<string, string>) => {
     const draft = path.join(folder, `.secrets.${process.pid}.${randomUUID()}.tmp`);
