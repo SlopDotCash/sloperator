@@ -49,10 +49,10 @@ function isExcludedHost(host: string): boolean {
 }
 
 function isWorkerOrAppHost(host: string, appDomain?: string): boolean {
-  const lower = host.toLowerCase();
+  const lower = host.toLowerCase().replace(/\.$/, "");
   if (isExcludedHost(lower)) return false;
   if (appDomain !== undefined) {
-    const normalized = appDomain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    const normalized = appDomain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/:\d+$/, "").replace(/\.$/, "");
     if (normalized.length > 0 && lower === normalized) return true;
   }
   return lower.endsWith(".workers.dev")
