@@ -557,7 +557,7 @@ it('Signs in through a terminal on both systems: answers a prompt that ends with
   expect(heard.some((line) => line.startsWith("Username for 'https://example.com'"))).toBe(true);
   expect(Exit.isSuccess(filled) ? filled.value.out : failure(filled)).toContain("username=ada");
   expect(Exit.isSuccess(filled) ? filled.value.out : "").toContain("password=hunter2");
-  expect(withoutCredentials({ Authorization: "Bearer gho_x", accept: "application/json", Cookie: "a=b" })).toEqual({ accept: "application/json" });
+  expect(withoutCredentials({ Authorization: "Bearer gho_x", accept: "application/json", Cookie: "a=b", "x-slop-identity-assertion": "assertion_x", "X-Api-Key": "key_x" })).toEqual({ accept: "application/json" });
   await runtime.dispose();
 }, 60_000);
 
