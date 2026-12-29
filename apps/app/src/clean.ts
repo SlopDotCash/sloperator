@@ -33,6 +33,7 @@ const swaps: readonly Swap[] = [
   [shaped(`${edge}sk-[A-Za-z0-9_-]{20,}`), credential, "openai"],
   [shaped(`${edge}(?:[sr]k|pk)_(?:live|test)_[A-Za-z0-9]{16,}|${edge}whsec_[A-Za-z0-9]{20,}`), credential, "stripe"],
   [shaped(`${edge}xai-[A-Za-z0-9_-]{20,}`), credential, "xai"],
+  [shaped(`${edge}SG\.[A-Za-z0-9_-]{16,64}\.[A-Za-z0-9_-]{16,64}(?![A-Za-z0-9_-])`), credential, "sendgrid"],
   [shaped(`${edge}AIza[0-9A-Za-z_-]{35,}`), credential, "google"],
   [shaped(`${edge}ya29\\.[0-9A-Za-z_-]{20,}`), credential, "google"],
   [shaped(`${edge}1(?:\\\\?\\/){2}[0-9A-Za-z_-]{20,}`), credential, "google"],
