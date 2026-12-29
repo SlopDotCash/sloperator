@@ -774,3 +774,23 @@ describe("project CLI", () => {
     }
   });
 });
+
+describe("status workspace patterns", () => {
+  test("reads a flow-style packages list whose glob contains a comma", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cli-status-flow-"));
+    try {
+      fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "flow-check" }));
+      fs.writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages: ['apps/{web,api}', 'libs/*']\n");
+      for (const rel of ["apps/web", "apps/api", "apps/other", "libs/util"]) {
+        fs.mkdirSync(path.join(root, rel), { recursive: true });
+        fs.writeFileSync(path.join(root, rel, "package.json"), JSON.stringify({ name: rel.replace("/", "-") }));
+      }
+      const rec = createRecorder();
+      expect(await runCli({ argv: ["status", "--json"], commands, rootDir: root, cwd: root, io: rec.io })).toBe(0);
+      const parsed = parseJson(rec.out()) as { readonly data: { readonly packages: readonly { readonly path: string }[] } };
+      expect(parsed.data.packages.map((pkg) => pkg.path)).toEqual(["apps/api", "apps/web", "libs/util"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
