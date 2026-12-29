@@ -38,6 +38,7 @@ const swaps: readonly Swap[] = [
   [shaped(`${edge}1(?:\\\\?\\/){2}[0-9A-Za-z_-]{20,}`), credential, "google"],
   [shaped(`${edge}(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])`), credential, "aws"],
   [shaped(`${edge}xox[abposr]-[A-Za-z0-9-]{10,}`), credential, "slack"],
+  [shaped(String.raw`\b((?:hooks\.slack\.com\/(?:actions|services|triggers|workflows)|(?:discord|discordapp)\.com\/api(?:\/v\d+)?\/webhooks|hooks\.zapier\.com\/hooks\/catch)\/)[A-Za-z0-9/_-]+`, "gi"), "$1[REDACTED:CREDENTIAL]", "webhook"],
   [shaped(`${edge}(?:npm|hf)_[A-Za-z0-9]{20,}`), credential, "registry"],
   [shaped(`${edge}eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}`), credential, "jwt"],
   [shaped(`${edge}(${named}\\s*[:=]\\s*)(["'])${unmarked}[^"'\\n\\\\]+\\2`, "gi"), "$1$2[REDACTED:CREDENTIAL]$2", "secret"],
