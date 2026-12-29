@@ -162,6 +162,10 @@ export async function runDeploy(
   if (flags.url !== undefined && flags.url.trim().length === 0) {
     return { ok: false, message: "Flag --url requires a non-empty URL.", exitCode: 2 };
   }
+  const explicitUrl = flags.url?.trim();
+  if (explicitUrl !== undefined && parseHttpUrl(explicitUrl) === undefined) {
+    return { ok: false, message: "Flag --url requires an http(s) URL.", exitCode: 2 };
+  }
   if (flags["verify-only"] && !flags.url) {
     return { ok: false, message: "Flag --verify-only requires --url <url>.", exitCode: 2 };
   }
@@ -170,9 +174,9 @@ export async function runDeploy(
   const configPath = path.join(ctx.rootDir, "alchemy.run.ts");
   const target = resolveStage({ stage: flags.stage, cwd: ctx.rootDir });
 
-  if (flags["verify-only"] && flags.url) {
+  if (flags["verify-only"] && explicitUrl) {
     const receipt = await verifyDeploymentEndpoints(
-      flags.url,
+      explicitUrl,
       [{ path: "/", expectedStatus: 200 }],
       { throwOnFailure: false },
     );
@@ -182,12 +186,12 @@ export async function runDeploy(
       stageKind: target.kind,
       config: path.relative(ctx.rootDir, configPath),
       exitCode: receipt.ok ? 0 : 1,
-      url: flags.url,
+      url: explicitUrl,
       receipt,
     };
     return receipt.ok
-      ? { ok: true, data, lines: [`verified ${flags.url} (${String(receipt.probes.length)} probe(s) ok)`] }
-      : { ok: false, message: `Verification failed for ${flags.url}.`, exitCode: 1, data };
+      ? { ok: true, data, lines: [`verified ${explicitUrl} (${String(receipt.probes.length)} probe(s) ok)`] }
+      : { ok: false, message: `Verification failed for ${explicitUrl}.`, exitCode: 1, data };
   }
 
   if (!fs.existsSync(configPath)) {
@@ -212,7 +216,7 @@ export async function runDeploy(
   }
 
   const exitCode = result.exitCode;
-  const detectedUrl = flags.url ?? extractDeployedUrl(result.output, process.env.APP_DOMAIN);
+  const detectedUrl = explicitUrl ?? extractDeployedUrl(result.output, process.env.APP_DOMAIN);
   const output = capture ? summarizeOutput(result.output) : undefined;
 
   if (exitCode !== 0) {
