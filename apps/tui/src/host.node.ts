@@ -44,7 +44,9 @@ function runs(file: string): boolean {
 export function locate(program: string, searched: string): string {
   if (program === "" || program.includes("/") || program.includes("..")) return "";
   for (const part of searched.split(":")) {
-    if (part === "") continue;
+    // A relative entry resolves against the child's cwd (the repo), not
+    // the host's: the binary checked would not be the binary run.
+    if (!path.isAbsolute(part)) continue;
     const file = path.join(part, program);
     if (runs(file)) return file;
   }
@@ -55,7 +57,7 @@ export function widened(found: string, home: string = homedir()): string {
   const near = [".local/bin", ".volta/bin", ".local/share/mise/shims", "Library/pnpm", ".local/share/pnpm", ".fnm/current/bin", ".nvm/current/bin", ".bun/bin", ".grok/bin", ".asdf/shims", ".cargo/bin", ".npm-global/bin", ".linuxbrew/bin", ".ascii/bin"].map((part) => path.join(home, part));
   const far = ["/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/snap/bin"];
   const parts: string[] = [];
-  for (const part of [...found.split(":"), ...near, ...far]) if (part !== "" && !parts.includes(part)) parts.push(part);
+  for (const part of [...found.split(":"), ...near, ...far]) if (path.isAbsolute(part) && !parts.includes(part)) parts.push(part);
   return parts.join(":");
 }
 
