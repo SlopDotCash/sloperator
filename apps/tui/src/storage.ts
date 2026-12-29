@@ -8,7 +8,7 @@ export function folderStorage(folder: string): Storage {
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const held = new Map<string, string>();
   for (const name of readdirSync(folder)) {
-    if (!name.endsWith(suffix) || name.startsWith(".")) continue;
+    if (!name.endsWith(suffix)) continue;
     try {
       held.set(decodeURIComponent(name.slice(0, -suffix.length)), readFileSync(path.join(folder, name), "utf8"));
     } catch {
