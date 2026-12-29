@@ -6,6 +6,7 @@ import { render } from "ink";
 import { Engine, Here, type Host, type World, appVersion, memoryStorage, runLoops, simulatedHost, simulation, worldOver } from "@repo/app";
 import { machine } from "../gen/tui.effect.vibe";
 import { board } from "./board.ts";
+import { setupNeeded, watchEvents, withoutScreen } from "./headless.ts";
 import { locate, nodeHost, widened } from "./host.node.ts";
 import { chooseVault } from "./keeper.ts";
 import { dataFolder, holdFolder, privateFolder, systemOf } from "./places.ts";
@@ -14,8 +15,9 @@ import { Terminal } from "./ui/Terminal.tsx";
 
 const usage = `Sloperator ${appVersion}: keeps your repositories reviewed and merged, and contributes to funded slop.cash projects, from a terminal.
 
-Usage: sloperator [--demo]
+Usage: sloperator [--demo] [--headless]
 
+  --headless  run without a screen and print plain event summaries
   --demo      run on the simulation: signs in to nothing, runs nothing, stores nothing
   --version   print the version
   --help      print this
@@ -33,68 +35,88 @@ const complain = (text: string) => {
 async function main(argv: readonly string[]): Promise<void> {
   if (argv.includes("--help") || argv.includes("-h")) return say(usage);
   if (argv.includes("--version") || argv.includes("-v")) return say(`${appVersion}\n`);
-  const unknown = argv.find((arg) => arg !== "--demo");
+  const headless = argv.includes("--headless");
+  const unknown = argv.find((arg) => arg !== "--demo" && arg !== "--headless");
+  if (headless && unknown !== undefined) return complain("sloperator: unknown option. See --help.\n");
   if (unknown !== undefined) return complain(`sloperator: unknown option ${unknown}\n\n${usage}`);
   const system = systemOf(process.platform);
   if (!system) return complain(`sloperator runs on macOS and Linux, not ${process.platform}\n`);
-  if (!process.stdin.isTTY || !process.stdout.isTTY) return complain("sloperator needs an interactive terminal\n");
+  if (!headless && (!process.stdin.isTTY || !process.stdout.isTTY)) return complain("sloperator needs an interactive terminal\n");
   const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
   const demo = argv.includes("--demo");
+  const stopStarting = () => { process.exit(0); };
+  if (headless) process.once("SIGTERM", stopStarting);
   const pinned = board();
-  let release = () => undefined as void;
   let stopAll = () => undefined as void;
   let support = "";
   let world: World;
-  let host: Layer.Layer<Host>;
   if (demo) {
     world = worldOver(memoryStorage());
-    host = simulatedHost(simulation(), 300);
   } else {
     support = realpathSync(privateFolder(dataFolder(system, env)));
     const held = holdFolder(support);
+    if (!held.held && headless) return complain("Another Sloperator is already working this folder. Quit it first.\n");
     if (!held.held) return complain(`Another Sloperator (process ${held.holder}) is already working ${support}.\nQuit it first, or set SLOPERATOR_HOME to use another folder.\n`);
-    release = held.release;
-    const choice = await Effect.runPromise(chooseVault(system, support, (program) => locate(program, widened(env.PATH ?? "")), env));
-    pinned.kept(choice.status, choice.warning);
+    process.once("exit", held.release);
     world = worldOver(folderStorage(path.join(support, "state")));
+  }
+  if (headless) {
+    const missing = await setupNeeded(world, demo);
+    if (missing) return complain(missing + "\n");
+  }
+  let host: Layer.Layer<Host>;
+  if (demo) {
+    host = simulatedHost(simulation(), 300);
+  } else {
+    const choice = await Effect.runPromise(chooseVault(system, support, (program) => locate(program, widened(env.PATH ?? "")), env));
+    if (headless && choice.warning) say("Check sign-in storage in Diagnostics\n");
+    pinned.kept(choice.status, choice.warning);
     const made = nodeHost({ system, support, vault: choice.vault, board: pinned, env });
     host = made.layer;
     stopAll = made.stopAll;
   }
+  const report = (line: string) => { say(line + "\n"); };
+  const unsubscribe = headless ? watchEvents(world, report) : undefined;
+  if (headless) host = withoutScreen(host, world, report);
   const engine = ManagedRuntime.make(Layer.mergeAll(Layer.succeed(Engine.World, world), host));
-  const terminal = ManagedRuntime.make(machine());
+  const terminal = headless ? undefined : ManagedRuntime.make(machine());
   const loops = engine.runFork(runLoops());
   const flushing = engine.runFork(Effect.forever(Effect.andThen(Effect.sleep("30 seconds"), Effect.sync(() => { world.directory.flush(); }))));
-  const shown = world;
-  process.stdout.write("\u001b[?1049h\u001b[H");
+  if (terminal) process.stdout.write("\u001b[?1049h\u001b[H");
   let quitting: Promise<void> | undefined;
   const quit = () => {
     quitting ??= (async () => {
-      app.unmount();
+      app?.unmount();
       loops.interruptUnsafe();
       flushing.interruptUnsafe();
       await Promise.race([engine.dispose(), Effect.runPromise(Effect.sleep("5 seconds"))]).catch(() => undefined);
       stopAll();
-      shown.directory.flush();
-      await terminal.dispose().catch(() => undefined);
-      release();
+      world.directory.flush();
+      unsubscribe?.();
+      await terminal?.dispose().catch(() => undefined);
+      if (headless) report("Loops stopped");
       process.exit(0);
     })();
   };
-  const app = render(
+  const app = terminal && render(
     <Here value={{ world, engine, simulated: demo }}>
       <Terminal cell={terminal} board={pinned} support={support} onQuit={quit} />
     </Here>,
     { exitOnCtrlC: false, patchConsole: false, interactive: true },
   );
   process.once("SIGINT", quit);
+  if (headless) process.off("SIGTERM", stopStarting);
   process.once("SIGTERM", quit);
   process.once("SIGHUP", quit);
   process.once("exit", () => {
     stopAll();
-    release();
-    process.stdout.write("\u001b[?1049l");
+    if (terminal) process.stdout.write("\u001b[?1049l");
   });
+  if (headless) report(demo ? "Demo loops started" : "Loops started");
 }
 
-await main(process.argv.slice(2));
+const args = process.argv.slice(2);
+await main(args).catch((error: unknown) => {
+  if (!args.includes("--headless")) throw error;
+  complain("Sloperator could not start. Check the data folder and saved accounts.\n");
+});

@@ -7,9 +7,10 @@ import { Effect, Exit, Layer, ManagedRuntime } from "effect";
 import { Box } from "ink";
 import { build } from "vite";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import { Accounts, Engine, Host, type HostFailed, appVersion, worldOver } from "@repo/app";
+import { Accounts, Engine, Host, type HostFailed, ProjectSpec, appVersion, worldOver } from "@repo/app";
 import { keeperFor, keyringOf } from "../gen/tui.ts";
 import { board } from "../src/board.ts";
+import { setupNeeded, watchEvents, withoutScreen } from "../src/headless.ts";
 import { installPlan, linuxGitPlan, locate, nodeHost, widened } from "../src/host.node.ts";
 import { chooseVault, privateFile, serviceOf } from "../src/keeper.ts";
 import { dataFolder, holdFolder, systemOf } from "../src/places.ts";
@@ -797,3 +798,134 @@ it('Starts on this machine with its own data folder and keyring, refuses a secon
     first.stop();
   }
 }, 90_000);
+
+it('Reports missing setup without a screen and leaves the folder free (spec/tui/index.md, "Run the loops without a screen")', () => {
+  const home = folder();
+  const launch = () => spawnSync(process.execPath, [bundle, "--headless"], { encoding: "utf8", env: { HOME: home, SLOPERATOR_HOME: home }, timeout: 12_000 });
+  const empty = launch();
+  expect(empty.status).toBe(1);
+  expect(empty.stderr).toContain("Accounts");
+  expect(empty.stderr).toContain("follow");
+  expect(empty.stderr).not.toContain(home);
+  const lock = path.join(home, "terminal.lock");
+  expect(existsSync(lock)).toBe(false);
+  const held = holdFolder(home);
+  if (!held.held) throw new Error("folder not released");
+  try {
+    const busy = launch();
+    expect(busy.status).toBe(1);
+    expect(busy.stderr).toContain("already working");
+    expect(busy.stderr).not.toContain(home);
+    expect(existsSync(lock)).toBe(true);
+  } finally {
+    held.release();
+  }
+}, 30_000);
+
+it('Runs headless demo without a terminal or data and exits on SIGTERM (spec/tui/index.md, "Run the loops without a screen")', async () => {
+  const home = path.join(folder(), "unused");
+  const child = spawn(process.execPath, [bundle, "--headless", "--demo"], { env: { SLOPERATOR_HOME: home }, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  let err = "";
+  child.stdout.on("data", (part: Buffer) => { out += part.toString(); });
+  child.stderr.on("data", (part: Buffer) => { err += part.toString(); });
+  const closed = new Promise<number | null>((done) => { child.once("close", done); });
+  try {
+    await vi.waitFor(() => { expect(out, err).toContain("Demo loops started\n"); }, { timeout: 5000 });
+    child.kill("SIGTERM");
+    expect(await closed).toBe(0);
+    expect(out).toMatch(/^Demo loops started\n(?:[ -~]+\n)*Loops stopped\n$/);
+    expect(err).toBe("");
+    expect(existsSync(home)).toBe(false);
+  } finally {
+    child.kill("SIGKILL");
+  }
+}, 15_000);
+
+it('Starts headless only with usable saved accounts for a followed repository (spec/tui/index.md, "Run the loops without a screen")', async () => {
+  const storage = folderStorage(folder());
+  const account = { id: "primary", provider: "Claude" };
+  const handle = "reader";
+  const signed = { login: "SignedIn", provider: account.provider, expires: 2_000_000_000 };
+  const check = () => setupNeeded(worldOver(storage), false);
+  storage.setItem("account/primary", JSON.stringify(signed));
+  storage.setItem("directory", JSON.stringify({ accounts: [account] }));
+  expect(await check()).toBe("Use Maintainer to follow a repository.");
+  storage.setItem("directory", JSON.stringify({ accounts: [account], github: [{ handle }], projects: [{ id: "sample/engine", handle }] }));
+  expect(await check()).toContain("follow a repository");
+  storage.setItem("project/sample/engine", JSON.stringify(ProjectSpec.follow(ProjectSpec.initial)));
+  expect(await check()).toContain("sign in to GitHub");
+  const linked = { held: 1, active: handle, handles: [handle], lapsed: [], signingIn: false };
+  storage.setItem("github", JSON.stringify(linked));
+  expect(await check()).toBe("");
+  storage.setItem("github", JSON.stringify({ ...linked, lapsed: [handle] }));
+  expect(await check()).toContain("sign in to GitHub");
+  storage.setItem("github", JSON.stringify(linked));
+  storage.setItem("account/primary", JSON.stringify({ ...signed, login: "Lapsed" }));
+  expect(await check()).toContain("subscription");
+  storage.setItem("account/primary", JSON.stringify({ ...signed, long: 100 }));
+  expect(await check()).toContain("usage left");
+  storage.setItem("account/primary", JSON.stringify({ ...signed, long: 100, longReset: 1 }));
+  expect(await check()).toBe("");
+});
+
+it('Reports headless events once and leaves human decisions pending without exposing their contents (spec/tui/index.md, "Run the loops without a screen")', async () => {
+  const support = folder();
+  const pins = board();
+  const world = worldOver(folderStorage(path.join(support, "state")));
+  const output: string[] = [];
+  const report = (line: string) => { output.push(line); };
+  const made = nodeHost({ system, support, vault: privateFile(support), board: pins, env: {} });
+  const runtime = ManagedRuntime.make(withoutScreen(made.layer, world, report));
+  const stop = watchEvents(world, report);
+  const text = "private marker\n\u001b[31m";
+  const need = { key: "pull/1", area: "Maintainer" as const, text };
+  try {
+    world.directory.edit((dir) => ({ ...dir, needs: [need] }));
+    await runtime.runPromise(Effect.flatMap(Host, (host) => host.notify("Sloperator", text)));
+    world.directory.edit((dir) => ({ ...dir, needs: [{ ...need }] }));
+    const line = { tone: "Bad" as const, at: 1, text };
+    world.directory.edit((dir) => ({ ...dir, logs: { [text]: [line] } }));
+    world.directory.edit((dir) => ({ ...dir, logs: { [text]: [line, { ...line }] } }));
+    expect(output).toEqual(["Maintainer needs a person", "Maintainer warning", "Maintainer warning"]);
+    const openLink = runtime.runFork(Effect.flatMap(Host, (host) => host.open("https://example.com/")));
+    const answer = runtime.runFork(Effect.flatMap(Host, (host) => host.say("prompt", "yes")));
+    await vi.waitFor(() => { expect(output.slice(3)).toEqual(Array<string>(2).fill("Waiting for a person in the interactive terminal")); });
+    expect(openLink.pollUnsafe()).toBeUndefined();
+    expect(answer.pollUnsafe()).toBeUndefined();
+    expect(pins.get().opened).toBe("");
+    expect(pins.get().notice).toBeUndefined();
+    expect(world.directory.get().needs).toEqual([need]);
+  } finally {
+    stop();
+    await runtime.dispose();
+  }
+});
+
+it('Reports only new headless log entries across rotation, copies and repeated entries (spec/tui/index.md, "Run the loops without a screen")', async () => {
+  const storage = folderStorage(folder());
+  const saved = Array.from({ length: 400 }, (_, at) => ({ at, text: "earlier", tone: "Plain" }));
+  storage.setItem("log/app", JSON.stringify(saved));
+  const world = worldOver(storage);
+  const output: string[] = [];
+  const stop = watchEvents(world, (line) => { output.push(line); });
+  try {
+    await Effect.runPromise(Effect.provideService(Engine.note("app", "new", "Good"), Engine.World, world));
+    const rotated = world.directory.get().logs.app ?? [];
+    expect(rotated).toHaveLength(400);
+    expect(rotated[0]?.at).toBe(1);
+    expect(output.splice(0)).toEqual(["App success"]);
+
+    const line = { at: 401, text: "same", tone: "Bad" as const };
+    world.directory.edit((dir) => ({ ...dir, logs: { ...dir.logs, accounts: [line] } }));
+    expect(output.splice(0)).toEqual(["Accounts warning"]);
+    world.directory.edit((dir) => ({ ...dir, logs: { ...dir.logs, accounts: [line, line] } }));
+    expect.soft(output.splice(0)).toEqual(["Accounts warning"]);
+    world.directory.edit((dir) => ({ ...dir, logs: structuredClone(dir.logs) }));
+    expect.soft(output.splice(0)).toHaveLength(0);
+    world.directory.edit((dir) => ({ ...dir, logs: { ...dir.logs, app: [...structuredClone(rotated.slice(1)), line] } }));
+    expect(output).toEqual(["App warning"]);
+  } finally {
+    stop();
+  }
+});

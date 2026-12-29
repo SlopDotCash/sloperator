@@ -50,6 +50,32 @@ process can work a folder. Diagnostics identifies the sign-in store. Without
 a working keyring on first use the app falls back to a private file and
 migrates sign-ins once the keyring answers.
 
+Follow a repository and sign in to GitHub and a subscription in the
+interactive terminal first. Quit it before starting `sloperator --headless`
+with the same data folder. Try `sloperator --headless --demo` without any
+accounts. The service prints plain event summaries. To handle a request for
+a person, stop the service, use the interactive terminal and restart the
+service.
+
+For a systemd user service, put the executable in `%h/.local/bin` and save
+this as `sloperator.service` in your user unit directory:
+
+```ini
+[Unit]
+Description=Sloperator
+
+[Service]
+ExecStart=%h/.local/bin/sloperator --headless
+Restart=on-failure
+RestartPreventExitStatus=1
+
+[Install]
+WantedBy=default.target
+```
+
+Run `systemctl --user daemon-reload` and `systemctl --user enable --now sloperator`.
+Use `systemctl --user stop sloperator` to stop it and release the folder.
+
 ## The desktop app
 
 The macOS link follows the most recent release with a DMG, which can be older

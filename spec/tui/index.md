@@ -147,6 +147,28 @@ pure def lawARunningHolderKeepsTheFolder(holder: int, me: int): bool =
 pure def lawAnEndedHolderGivesTheFolderUp(holder: int, me: int): bool = mayHold(holder, false, me)
 ```
 
+### Run the loops without a screen
+
+`sloperator --headless` uses the same folder lock, saved settings and loops
+as the screen. Before starting, require a signed-in subscription with room
+and a followed repository with a usable GitHub account. Explain missing
+setup and exit with status 1. The demo uses only the simulation and needs
+neither accounts nor a folder.
+
+Write one plain line per new event to standard output. Report the area and
+kind of event without copying log text, names, links or credentials.
+Report requests for a person and leave them waiting for the interactive
+terminal. Never open a browser or answer a prompt. SIGTERM stops the loops
+and commands, flushes the logs and releases the folder without writing any
+screen controls.
+
+```quint
+pure def headlessReady(demo: bool, subscription: bool, followed: bool, linked: bool): bool =
+  demo or (subscription and followed and linked)
+pure def lawHeadlessNeedsSetupOutsideTheDemo(subscription: bool, followed: bool, linked: bool): bool =
+  headlessReady(false, subscription, followed, linked) implies (subscription and followed and linked)
+```
+
 ## Story: Keep my sign-ins safe on any machine
 
 > As a person running Sloperator in a terminal on a Mac or a Linux machine,
