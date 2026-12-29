@@ -309,7 +309,7 @@ export function useWaitingTraces(traces: readonly TraceEntry[]): number {
 
 export const shownOf = (item: Item): { tone: Tone; label: string } => (droppedAsRefused(item) ? { tone: "Bad", label: "Dropped: GitHub refused it" } : item.stage === "Working" && item.refusals > 0 ? { tone: "Warn", label: "Submission refused: trying again" } : staged[item.stage]);
 
-export const pullOf = (entry: ItemEntry): number => (entry.kind === "Proof" ? entry.number : Number(/\/pull\/(\d+)$/.exec(entry.result)?.[1] ?? 0));
+export const pullOf = (entry: ItemEntry): number => (entry.kind === "Proof" ? entry.number : Number(/\/pull\/(\d+)(?:[/?#]|$)/.exec(entry.result)?.[1] ?? 0));
 
 export const sizes: readonly Size[] = ["Small", "Standard", "Large", "XLarge"];
 
