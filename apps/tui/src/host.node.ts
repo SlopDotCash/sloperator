@@ -127,6 +127,7 @@ export function nodeHost(options: NodeHostOptions): NodeHost {
   const { system, support, vault, board, env } = options;
   const home = options.home ?? homedir();
   const running = new Map<string, Running>();
+  const reserved = new Set<string>();
   let searched: { readonly path: string; readonly at: number; readonly asked: boolean } | undefined;
   let asking: Promise<string> | undefined;
 
@@ -179,7 +180,17 @@ export function nodeHost(options: NodeHostOptions): NodeHost {
     return cwd;
   });
 
-  const run = (command: Command, heard?: (line: string) => void): Effect.Effect<Ran, HostFailed> => Effect.gen(function* () {
+  const run = (command: Command, heard?: (line: string) => void): Effect.Effect<Ran, HostFailed> => Effect.suspend(() => {
+    // Reserve the id synchronously, before any await: a second run under
+    // an id in use (a repeated sign-in, say) must not overwrite the
+    // registry entry say() talks to, as the desktop host already refuses.
+    const id = command.id ?? randomUUID();
+    if (reserved.has(id)) return Effect.fail(failed(`run ${command.program}`, `command ${id} is already running`));
+    reserved.add(id);
+    return runReserved(command, heard, id).pipe(Effect.ensuring(Effect.sync(() => { reserved.delete(id); })));
+  });
+
+  const runReserved = (command: Command, heard: ((line: string) => void) | undefined, id: string): Effect.Effect<Ran, HostFailed> => Effect.gen(function* () {
     const what = `run ${command.program}`;
     if (!isAllowedProgram(command.program)) return yield* Effect.fail(failed(what, `${command.program} is not an allowed program`));
     const bashEnv = command.env?.BASH_ENV;
@@ -190,7 +201,6 @@ export function nodeHost(options: NodeHostOptions): NodeHost {
     const program = locate(command.program, searchedPath);
     if (program === "") return yield* Effect.fail(failed(what, `${command.program} is not installed`, "Missing"));
     const cwd = command.cwd === undefined ? undefined : yield* cwdFor(command.cwd);
-    const id = command.id ?? randomUUID();
     const waits = command.until !== undefined;
     const left = new Set(command.until ?? []);
     const tty = command.tty === true;

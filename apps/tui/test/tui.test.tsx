@@ -524,6 +524,13 @@ it('Runs only the allowed tools, through the person\'s PATH, in a terminal when 
   expect(told.seen.HOME).toBe(env.HOME);
   expect(told.seen.PATH).toBeUndefined();
   expect(failure(await run((host) => host.run({ program: "git", args: ["hash-object", "--stdin"], until: [1], timeout: 1 })))).toContain("TimedOut");
+  // A second run under an id already in use is refused (as on desktop),
+  // instead of overwriting the registry entry say() talks to.
+  const first = runtime.runFork(Effect.flatMap(Host, (host) => host.run({ program: "git", args: ["hash-object", "--stdin"], id: "dup", until: [1], timeout: 3 })));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(failure(await run((host) => host.run({ program: "git", args: ["--version"], id: "dup" })))).toContain("already running");
+  await new Promise((resolve) => first.addObserver(resolve));
+  expect(Exit.isSuccess(await run((host) => host.run({ program: "git", args: ["--version"], id: "dup" })))).toBe(true);
   const found = await run((host) => host.found("git"));
   expect(Exit.isSuccess(found) && found.value).toMatch(/\/git$/);
   expect(await runtime.runPromise(Effect.flatMap(Host, (host) => host.found("ssh")))).toBe("");
