@@ -22,6 +22,17 @@ function Confirm({ question, answered, confirmed }: { question: Extract<Question
   );
 }
 
+const segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : undefined;
+
+/** Grapheme-cluster boundaries of `text`, so editing never splits an emoji, ZWJ sequence or combining mark. */
+function graphemeBoundaries(text: string): number[] {
+  if (!segmenter) return [...text].reduce<number[]>((bounds, char) => [...bounds, bounds.at(-1)! + char.length], [0]);
+  return [...segmenter.segment(text)].map((part) => part.index).concat(text.length);
+}
+
+const previousGrapheme = (text: string, at: number): number => graphemeBoundaries(text).filter((bound) => bound < at).at(-1) ?? 0;
+const nextGrapheme = (text: string, at: number): number => graphemeBoundaries(text).find((bound) => bound > at) ?? text.length;
+
 export function Field({ question, answered }: { question: Extract<Question, { kind: "Typing" }>; answered: () => void }) {
   const [draft, setDraft] = useState({ text: question.initial, at: question.initial.length });
   const liveRef = useRef(draft);
@@ -48,21 +59,21 @@ export function Field({ question, answered }: { question: Extract<Question, { ki
       return stop;
     }
     if (name === "ctrl-n" && question.multiline) return put("\n");
-    if (name === "left") return change({ text, at: Math.max(0, at - 1) });
-    if (name === "right") return change({ text, at: Math.min(text.length, at + 1) });
+    if (name === "left") return change({ text, at: previousGrapheme(text, at) });
+    if (name === "right") return change({ text, at: nextGrapheme(text, at) });
     if (name === "home" || name === "ctrl-a") return change({ text, at: 0 });
     if (name === "end" || name === "ctrl-e") return change({ text, at: text.length });
     if (name === "ctrl-u") return change({ text: text.slice(at), at: 0 });
-    if (name === "backspace") return at === 0 ? undefined : change({ text: text.slice(0, at - 1) + text.slice(at), at: at - 1 });
-    if (name === "delete") return change({ text: text.slice(0, at) + text.slice(at + 1), at });
+    if (name === "backspace") { const before = previousGrapheme(text, at); return at === 0 ? undefined : change({ text: text.slice(0, before) + text.slice(at), at: before }); }
+    if (name === "delete") return change({ text: text.slice(0, at) + text.slice(nextGrapheme(text, at)), at });
     if (key.ctrl || key.meta || input === "") return undefined;
     put(input);
     return undefined;
   });
   const { text, at } = draft;
   const before = text.slice(0, at);
-  const under = text.slice(at, at + 1);
-  const after = text.slice(at + 1);
+  const under = text.slice(at, nextGrapheme(text, at));
+  const after = text.slice(at + under.length);
   return (
     <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1}>
       <Text bold>{question.label}</Text>
@@ -106,7 +117,7 @@ function Chooser({ question, answered, height }: { question: Extract<Question, {
       return stop;
     }
     if (!question.filter) return undefined;
-    if (name === "backspace") return change({ filter: filter.slice(0, -1), at: 0 });
+    if (name === "backspace") return change({ filter: filter.slice(0, previousGrapheme(filter, filter.length)), at: 0 });
     if (key.ctrl || key.meta || input === "" || name !== input) return undefined;
     change({ filter: filter + input, at: 0 });
     return undefined;
