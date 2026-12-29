@@ -107,7 +107,8 @@ export function requester(readBytes: (file: string, allowMissing: boolean) => Ef
     const what = `${ask.method} ${ask.url}`;
     const url = validatedUrl(ask.url);
     if (typeof url === "string") return yield* Effect.fail(failed(what, url));
-    const body = yield* bodyOf(ask);
+    const found = yield* bodyOf(ask);
+    const body = ask.method === "GET" && found?.length === 0 ? undefined : found;
     const seconds = Math.min(600, Math.max(1, ask.timeout ?? 60));
     const once = Effect.tryPromise({ try: (signal) => fetched(url, ask, body, signal), catch: (cause) => unreachable(what, cause) }).pipe(
       Effect.timeoutOrElse({ duration: `${seconds} seconds`, orElse: () => Effect.fail(failed(what, `${what} did not answer in ${seconds} s`, "TimedOut")) }),
