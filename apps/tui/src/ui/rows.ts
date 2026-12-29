@@ -5,8 +5,8 @@ import type { Tone } from "@repo/app";
 export const toneColor: Record<Tone, string> = { Ok: "green", Warn: "yellow", Bad: "red", Idle: "gray", Live: "cyan", Info: "blue" };
 
 export function meter(used: number, width = 10): string {
-  if (used < 0) return `${"·".repeat(width)}   –`;
-  const spent = Math.min(100, Math.max(0, used));
+  if (Number.isNaN(used) || used < 0) return `${"·".repeat(width)}   –`;
+  const spent = Math.round(Math.min(100, Math.max(0, used)));
   const filled = Math.round((spent / 100) * width);
   return `${"█".repeat(filled)}${"░".repeat(width - filled)} ${String(spent).padStart(3)}%`;
 }
