@@ -14,17 +14,21 @@ export interface DelegatedArgsSpec {
 }
 
 export function buildDelegatedArgs(spec: DelegatedArgsSpec): string[] {
-  const args = [...spec.positionals];
+  // Values ride in --flag=value form and positionals go behind --, so a
+  // value or positional that looks like a flag (the outer CLI accepts
+  // --note=--json) is not reinterpreted by the delegated parser.
+  const args: string[] = [];
   for (const [flag, value] of spec.strings ?? []) {
-    if (value !== undefined) args.push(flag, value);
+    if (value !== undefined) args.push(`${flag}=${value}`);
   }
   for (const [flag, values] of spec.multiStrings ?? []) {
-    for (const value of values) args.push(flag, value);
+    for (const value of values) args.push(`${flag}=${value}`);
   }
   for (const [flag, enabled] of spec.booleans ?? []) {
     if (enabled) args.push(flag);
   }
   if (spec.json) args.push("--json");
+  if (spec.positionals.length > 0) args.push("--", ...spec.positionals);
   return args;
 }
 
