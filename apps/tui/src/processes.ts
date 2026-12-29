@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import { type Duration, Effect, Fiber } from "effect";
 import { HostFailed, type Ran, type Reason } from "@repo/app";
 
@@ -150,6 +151,7 @@ function lines(source: NodeJS.ReadableStream, kept: Bounded, each: (line: string
 function typedLines(source: NodeJS.ReadableStream, kept: Bounded, each: (line: string) => void): Promise<void> {
   return new Promise((done) => {
     let line = "";
+    const decoder = new StringDecoder("utf8");
     let pause: Fiber.Fiber<void> | undefined;
     const said = () => {
       const text = plain(line);
@@ -160,7 +162,7 @@ function typedLines(source: NodeJS.ReadableStream, kept: Bounded, each: (line: s
     };
     source.on("data", (chunk: Buffer) => {
       if (pause) Effect.runFork(Fiber.interrupt(pause));
-      for (const letter of chunk.toString("utf8")) {
+      for (const letter of decoder.write(chunk)) {
         if (letter === "\n" || letter === "\r") said();
         else {
           line += letter;
@@ -171,6 +173,7 @@ function typedLines(source: NodeJS.ReadableStream, kept: Bounded, each: (line: s
     });
     const finish = () => {
       if (pause) Effect.runFork(Fiber.interrupt(pause));
+      line += decoder.end();
       said();
       done();
     };
