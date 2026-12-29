@@ -265,7 +265,9 @@ export function traceStanding(state: Trace, entry: TraceEntry, granted = false):
 }
 
 export function traceSize(bytes: number): string {
-  return bytes < 1024 ? `${bytes} B` : bytes < 1_048_576 ? `${(bytes / 1024).toFixed(1)} kB` : `${(bytes / 1_048_576).toFixed(1)} MB`;
+  if (bytes < 1024) return `${bytes} B`;
+  const kilobytes = (bytes / 1024).toFixed(1);
+  return Number(kilobytes) < 1024 ? `${kilobytes} kB` : `${(bytes / 1_048_576).toFixed(1)} MB`;
 }
 
 export function traceAge(seconds: number): string {
