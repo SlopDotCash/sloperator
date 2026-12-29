@@ -91,7 +91,7 @@ function stripYamlComment(line: string): string {
 function readWorkspacePatterns(rootDir: string): readonly string[] {
   const workspaceFile = path.join(rootDir, "pnpm-workspace.yaml");
   if (!fs.existsSync(workspaceFile)) return ["apps/*", "packages/*"];
-  const content = fs.readFileSync(workspaceFile, "utf8");
+  const content = fs.readFileSync(workspaceFile, "utf8").replace(/^\uFEFF/, "");
   const patterns: string[] = [];
   let inPackages = false;
   for (const rawLine of content.split(/\r?\n/)) {
