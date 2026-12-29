@@ -46,7 +46,7 @@ function stillRuns(holder: number, started: string): boolean {
   } catch {
     return false;
   }
-  return started !== "" && startedAt(holder) === started;
+  return started === "" || startedAt(holder) === started;
 }
 
 interface Lock {
