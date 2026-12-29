@@ -45,6 +45,9 @@ export function validatedUrl(raw: string): URL | string {
 export const withoutCredentials = (headers: Readonly<Record<string, string>>): Readonly<Record<string, string>> =>
   Object.fromEntries(Object.entries(headers).filter(([name]) => !/^(?:authorization|cookie|proxy-authorization)$/i.test(name)));
 
+const withoutBody = (headers: Readonly<Record<string, string>>): Readonly<Record<string, string>> =>
+  Object.fromEntries(Object.entries(headers).filter(([name]) => !/^(?:content-length|content-type|transfer-encoding)$/i.test(name)));
+
 export function requester(readBytes: (file: string, allowMissing: boolean) => Effect.Effect<Buffer | undefined, HostFailed>) {
   const bodyOf = (ask: Ask): Effect.Effect<Uint8Array | undefined, HostFailed> => {
     if (ask.file !== undefined) {
@@ -72,6 +75,7 @@ export function requester(readBytes: (file: string, allowMissing: boolean) => Ef
         if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
           method = "GET";
           sent = undefined;
+          outgoing = withoutBody(outgoing);
         }
         await response.body?.cancel();
         continue;
