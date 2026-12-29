@@ -274,7 +274,8 @@ function keysOf(storage: Storage): string[] {
 }
 
 export function appended(directory: Directory, log: string, line: LogLine): Directory {
-  const capped = line.text.length > lineLimit ? { ...line, text: `${line.text.slice(0, lineLimit)}…` } : line;
+  const cut = line.text.charCodeAt(lineLimit - 1) >= 0xd800 && line.text.charCodeAt(lineLimit - 1) <= 0xdbff ? lineLimit - 1 : lineLimit;
+  const capped = line.text.length > lineLimit ? { ...line, text: `${line.text.slice(0, cut)}…` } : line;
   return { ...directory, logs: { ...directory.logs, [log]: [...(directory.logs[log] ?? []), capped].slice(-logLimit) } };
 }
 
