@@ -43,7 +43,7 @@ export function validatedUrl(raw: string): URL | string {
 }
 
 export const withoutCredentials = (headers: Readonly<Record<string, string>>): Readonly<Record<string, string>> =>
-  Object.fromEntries(Object.entries(headers).filter(([name]) => !/^(?:authorization|cookie|proxy-authorization)$/i.test(name)));
+  Object.fromEntries(Object.entries(headers).filter(([name]) => !/^(?:authorization|cookie|proxy-authorization|x-slop-identity-assertion|x-api-key|api-key)$/i.test(name)));
 
 export function requester(readBytes: (file: string, allowMissing: boolean) => Effect.Effect<Buffer | undefined, HostFailed>) {
   const bodyOf = (ask: Ask): Effect.Effect<Uint8Array | undefined, HostFailed> => {
