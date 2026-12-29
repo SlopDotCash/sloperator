@@ -594,6 +594,8 @@ describe("project CLI", () => {
     expect(extractDeployedUrl("Deployed https://sloperator.example.workers.dev\nDocs: https://developers.cloudflare.com/workers\nRepo: https://github.com/SlopDotCash/sloperator")).toBe("https://sloperator.example.workers.dev");
     expect(extractDeployedUrl("Published at https://app.slop.cash\nDocs: https://alchemy.run/docs", "app.slop.cash")).toBe("https://app.slop.cash");
     expect(extractDeployedUrl("Docs: https://developers.cloudflare.com/workers\nRepo: https://github.com/SlopDotCash/sloperator")).toBeUndefined();
+    expect(extractDeployedUrl("Deployed https://sloperator.example.workers.dev/foo_(bar)")).toBe("https://sloperator.example.workers.dev/foo_(bar)");
+    expect(extractDeployedUrl("(see https://sloperator.example.workers.dev)")).toBe("https://sloperator.example.workers.dev");
   });
 
   test("emulate and qa delegate to vibestack/emulate and vibestack/qa", async () => {
