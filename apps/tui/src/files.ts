@@ -11,7 +11,7 @@ const maxReadBytes = 16 * 1024 * 1024;
 export function inside(root: string, asked: string): string | HostFailed {
   if (!path.isAbsolute(asked) || asked.split("/").some((part) => part === ".." || part === ".")) return failed(`use ${asked}`, `${asked} is outside ${root}`);
   const relative = path.relative(root, asked);
-  if (relative.startsWith("..") || path.isAbsolute(relative)) return failed(`use ${asked}`, `${asked} is outside ${root}`);
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return failed(`use ${asked}`, `${asked} is outside ${root}`);
   return path.join(root, relative);
 }
 
