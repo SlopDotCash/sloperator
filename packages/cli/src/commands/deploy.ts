@@ -70,6 +70,22 @@ function readJsonUrl(parsed: unknown): string | undefined {
   return undefined;
 }
 
+/** Strip sentence punctuation a URL was wrapped in, keeping a closing bracket the URL itself opened. */
+function cleanUrlCandidate(candidate: string): string {
+  let cleaned = candidate;
+  for (;;) {
+    const last = cleaned.at(-1);
+    if (last === undefined) return cleaned;
+    if (".,;\"'".includes(last)) { cleaned = cleaned.slice(0, -1); continue; }
+    const opener = last === ")" ? "(" : last === "]" ? "[" : last === "}" ? "{" : undefined;
+    if (opener === undefined) return cleaned;
+    const opens = cleaned.split(opener).length - 1;
+    const closes = cleaned.split(last).length - 1;
+    if (closes <= opens) return cleaned;
+    cleaned = cleaned.slice(0, -1);
+  }
+}
+
 export function extractDeployedUrl(output: string, appDomain?: string): string | undefined {
   const clean = stripVTControlCharacters(output);
   const lines = clean.split(/\r?\n/).toReversed();
@@ -88,14 +104,14 @@ export function extractDeployedUrl(output: string, appDomain?: string): string |
   for (const line of lines) {
     const labeled = /^\s*["']?url["']?\s*[:=]\s*["']?(https?:\/\/[^\s"'<>]+)/i.exec(line);
     if (!labeled) continue;
-    const cleaned = labeled[1].replace(/[.,);\]}"']+$/, "");
+    const cleaned = cleanUrlCandidate(labeled[1]);
     const parsed = parseHttpUrl(cleaned);
     if (parsed && !isExcludedHost(parsed.hostname)) return cleaned;
   }
   const matches = clean.match(/https?:\/\/[^\s"'<>]+/g);
   if (!matches) return undefined;
   for (const candidate of matches.toReversed()) {
-    const cleaned = candidate.replace(/[.,);\]}"']+$/, "");
+    const cleaned = cleanUrlCandidate(candidate);
     const parsed = parseHttpUrl(cleaned);
     if (parsed && isWorkerOrAppHost(parsed.hostname, appDomain)) return cleaned;
   }
