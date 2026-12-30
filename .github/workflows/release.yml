@@ -331,6 +331,73 @@ jobs:
         run: |
           gh release upload "$GITHUB_REF_NAME" release/* --clobber
 
+  linux-arm64:
+    needs: [prepare, linux]
+    if: ${{ !cancelled() && needs.prepare.result != 'failure' }}
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf file xdg-utils
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/target
+          key: desktop-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: desktop-${{ runner.os }}-${{ runner.arch }}-
+      - run: pnpm install --frozen-lockfile
+      - id: version
+        run: desktop/release-version.sh
+      - env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: pnpm desktop:build:linux-arm64
+      - if: needs.linux.result == 'success'
+        uses: actions/download-artifact@v7
+        with:
+          name: Sloperator-${{ steps.version.outputs.version }}-linux
+          path: x86-64
+      - env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bundle=desktop/target/release/bundle
+          mkdir -p release
+          for src in "$bundle/appimage/Sloperator_${VERSION}_aarch64.AppImage" "$bundle/deb/Sloperator_${VERSION}_arm64.deb"; do
+            if [ ! -f "$src" ]; then
+              echo "::error::expected bundle not found at $src"
+              ls -laR "$bundle" || true
+              exit 1
+            fi
+          done
+          cp "$bundle/appimage/Sloperator_${VERSION}_aarch64.AppImage" "release/Sloperator-${VERSION}-aarch64.AppImage"
+          cp "$bundle/deb/Sloperator_${VERSION}_arm64.deb" "release/Sloperator-${VERSION}-arm64.deb"
+          cp "release/Sloperator-${VERSION}-aarch64.AppImage" release/Sloperator-aarch64.AppImage
+          cp "release/Sloperator-${VERSION}-arm64.deb" release/Sloperator-arm64.deb
+          chmod +x release/*.AppImage
+          dpkg-deb --info "release/Sloperator-${VERSION}-arm64.deb"
+          if [ -f x86-64/SHA256SUMS-linux.txt ]; then
+            cp x86-64/SHA256SUMS-linux.txt release/
+          fi
+          (cd release && sha256sum Sloperator-* >> SHA256SUMS-linux.txt && cat SHA256SUMS-linux.txt)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Sloperator-${{ steps.version.outputs.version }}-linux-arm64
+          path: release/*
+          if-no-files-found: error
+      - if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" release/Sloperator-* --clobber
+          gh release upload "$GITHUB_REF_NAME" release/SHA256SUMS-linux.txt --clobber
+
   debian:
     needs: linux
     if: ${{ !cancelled() && needs.linux.result == 'success' }}
@@ -346,6 +413,32 @@ jobs:
       - run: |
           apt-get update
           apt-get install -y ./bundles/Sloperator-amd64.deb xvfb xauth dbus
+          if ldd /usr/bin/sloperator | grep 'not found'; then
+            echo "::error::sloperator is missing libraries on this system"
+            exit 1
+          fi
+          code=0
+          dbus-run-session -- xvfb-run -a timeout 20 sloperator || code=$?
+          if [ "$code" != 124 ]; then
+            echo "::error::sloperator did not stay open (exit $code)"
+            exit 1
+          fi
+
+  debian-arm64:
+    needs: linux-arm64
+    if: ${{ !cancelled() && needs.linux-arm64.result == 'success' }}
+    runs-on: ubuntu-24.04-arm
+    container: debian:12
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: Sloperator-*-linux-arm64
+          merge-multiple: true
+          path: bundles
+      - run: |
+          apt-get update
+          apt-get install -y ./bundles/Sloperator-arm64.deb xvfb xauth dbus
           if ldd /usr/bin/sloperator | grep 'not found'; then
             echo "::error::sloperator is missing libraries on this system"
             exit 1
@@ -447,7 +540,7 @@ jobs:
         run: gh release upload "$GITHUB_REF_NAME" release/* --clobber
 
   publish:
-    needs: [macos, linux, debian, arch, terminal]
+    needs: [macos, linux, linux-arm64, debian, debian-arm64, arch, terminal]
     if: ${{ !cancelled() && github.ref_type == 'tag' && (needs.macos.result == 'success' || needs.linux.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -457,7 +550,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
           MACOS: ${{ needs.macos.result }}
           LINUX: ${{ needs.linux.result }}
+          LINUX_ARM64: ${{ needs.linux-arm64.result }}
           DEBIAN: ${{ needs.debian.result }}
+          DEBIAN_ARM64: ${{ needs.debian-arm64.result }}
           ARCH: ${{ needs.arch.result }}
           TERMINAL: ${{ needs.terminal.result }}
         run: |
@@ -479,6 +574,11 @@ jobs:
           fi
           if [ "$DEBIAN" != success ]; then
             echo "::warning::the .deb of $GITHUB_REF_NAME did not install and open on Debian 12 (debian job: $DEBIAN)"
+          fi
+          if [ "$LINUX_ARM64" != success ]; then
+            echo "::warning::publishing $GITHUB_REF_NAME without the ARM64 Linux bundles (linux-arm64 job: $LINUX_ARM64)"
+          elif [ "$DEBIAN_ARM64" != success ]; then
+            echo "::warning::the ARM64 .deb of $GITHUB_REF_NAME did not install and open on Debian 12 (debian-arm64 job: $DEBIAN_ARM64)"
           fi
           if [ "$TERMINAL" != success ]; then
             echo "::warning::publishing $GITHUB_REF_NAME without the terminal app (terminal job: $TERMINAL)"
