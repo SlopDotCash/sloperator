@@ -42,6 +42,7 @@ const swaps: readonly Swap[] = [
   [shaped(`${edge}eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}`), credential, "jwt"],
   [shaped(`${edge}(${named}\\s*[:=]\\s*)(["'])${unmarked}[^"'\\n\\\\]+\\2`, "gi"), "$1$2[REDACTED:CREDENTIAL]$2", "secret"],
   [shaped(`${edge}(${named}${separated})${unmarked}${plain}${value}`, "gi"), "$1[REDACTED:CREDENTIAL]", "secret"],
+  [shaped(`${edge}((?:[A-Za-z0-9_.-]*[_-])?(?:clinical[_-]?trial[_-]?participation[_-]?record|research[_-]?study[_-]?participant[_-]?record|informed[_-]?consent[_-]?record|biobank[_-]?specimen[_-]?record)${separated})${unmarked}${value}`, "gi"), "$1[REDACTED:CREDENTIAL]", "secret"],
   [shaped(`${edge}(?:_authToken|_auth|_password)=${unmarked}${value}`, "gi"), credential, "secret"],
   [shaped(String.raw`(?:(?<=\\[nrtbf])|(?<![A-Za-z0-9+/_=\\-]))(?=[A-Za-z0-9+/_=-]*[A-Z])(?=[A-Za-z0-9+/_=-]*[a-z])(?=[A-Za-z0-9+/_=-]*[0-9])[A-Za-z0-9+/_=-]{32,}(?![A-Za-z0-9+/_=-])`), credential, "key-shaped", worded],
   [/(?<![A-Za-z0-9._%+-])(?!git@)[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])/g, "[REDACTED:EMAIL]", "email"],
