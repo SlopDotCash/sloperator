@@ -52,7 +52,8 @@ GitHub OAuth. Each installation keeps its own state and sign-ins.
 ## How it is built, in one paragraph
 
 A Tauri 2 app for macOS 14.0 or later (universal Apple silicon and Intel) and
-for x86-64 Linux (AppImage, Arch, .deb and .rpm, on WebKitGTK 4.1).
+for x86-64 Linux (AppImage, Arch, .deb and .rpm) and ARM64 Linux (AppImage and
+.deb), on WebKitGTK 4.1.
 The engine (VibeLang on Effect) runs inside the app's webview together with the
 React UI; there is no Electron and no Node process. The Rust side is a thin
 host exposing 17 scoped IPC commands across its boundaries: running allowlisted

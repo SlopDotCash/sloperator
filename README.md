@@ -68,7 +68,7 @@ Data lives in `~/Library/Application Support/Sloperator`, secrets in the Keychai
 
 ### Linux
 
-Runs on x86-64 Linux with WebKitGTK 4.1 (Ubuntu 22.04+, Debian 12+, Fedora 39+, Arch). Each release ships `Sloperator-<version>-x86_64.pkg.tar.zst` with its `PKGBUILD`, `Sloperator-<version>-amd64.deb`, `Sloperator-<version>-x86_64.rpm` and `Sloperator-<version>-x86_64.AppImage`. Secrets go to the Secret Service (GNOME Keyring, KWallet or any `org.freedesktop.secrets` provider must be running) under `cash.slop.sloperator`; data lives in `$XDG_DATA_HOME/Sloperator` (`~/.local/share/Sloperator`). The tray icon needs a StatusNotifier/AppIndicator host (GNOME needs the AppIndicator extension). Closing the window hides it to the tray when a StatusNotifier host is registered and quits otherwise (an XEmbed-only tray, such as i3bar or XFCE without SNI, counts as none), and **Sloperator → Quit Sloperator** (Ctrl+Q) always quits. PTY sign-ins use util-linux `script`, and links open with `xdg-open`.
+Runs on x86-64 and ARM64 Linux with WebKitGTK 4.1 (Ubuntu 22.04+, Debian 12+, Fedora 39+, Arch). Each release ships `Sloperator-<version>-x86_64.pkg.tar.zst` with its `PKGBUILD`, `Sloperator-<version>-amd64.deb`, `Sloperator-<version>-x86_64.rpm` and `Sloperator-<version>-x86_64.AppImage`, and for ARM64 `Sloperator-<version>-arm64.deb` and `Sloperator-<version>-aarch64.AppImage`. Secrets go to the Secret Service (GNOME Keyring, KWallet or any `org.freedesktop.secrets` provider must be running) under `cash.slop.sloperator`; data lives in `$XDG_DATA_HOME/Sloperator` (`~/.local/share/Sloperator`). The tray icon needs a StatusNotifier/AppIndicator host (GNOME needs the AppIndicator extension). Closing the window hides it to the tray when a StatusNotifier host is registered and quits otherwise (an XEmbed-only tray, such as i3bar or XFCE without SNI, counts as none), and **Sloperator → Quit Sloperator** (Ctrl+Q) always quits. PTY sign-ins use util-linux `script`, and links open with `xdg-open`.
 
 Download it from [app.slop.cash](https://app.slop.cash) or the [newest release](https://github.com/SlopDotCash/sloperator/releases). On Omarchy or Arch:
 
@@ -79,19 +79,20 @@ sudo pacman -U ./Sloperator-x86_64.pkg.tar.zst
 On Debian or Ubuntu:
 
 ```sh
-sudo apt install ./Sloperator-amd64.deb
+sudo apt install ./Sloperator-amd64.deb  # ./Sloperator-arm64.deb on ARM64
 ```
 
 Building locally needs Rust (stable) and the WebKitGTK toolchain:
 
 ```sh
-sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf  # Debian/Ubuntu
-pnpm desktop:build:linux  # desktop/target/release/bundle/{appimage,deb,rpm}
+sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf xdg-utils  # Debian/Ubuntu
+pnpm desktop:build:linux        # desktop/target/release/bundle/{appimage,deb,rpm}
+pnpm desktop:build:linux-arm64  # on ARM64: desktop/target/release/bundle/{appimage,deb}
 ```
 
 ## Release
 
-Set `version` in `desktop/Cargo.toml` (and the other files the workflow checks), commit on a branch, push the tag `v<version>`, and merge the branch once the release is out, because app.slop.cash links its Arch and Debian packages. `.github/workflows/release.yml` builds the Linux AppImage, .deb and .rpm on Ubuntu (no Apple secrets needed), repackages the .deb for Arch with `desktop/arch/PKGBUILD`, installs and opens both packages in Debian 12 and Arch containers, and builds the universal DMG on macOS; for the DMG it signs both `Sloperator.app` and the DMG with Developer ID + Hardened Runtime, notarizes and staples both with Apple, verifies them with `codesign`, `xcrun stapler validate`, and `spctl --assess`, and attaches everything to a draft release that a `prepare` job creates for the tag. A final `publish` job publishes it once either platform succeeded and marks it Latest only when the DMG is attached and the tag is the highest version, so `releases/latest/download/Sloperator.dmg` always resolves. The macOS job of a tagged release fails fast if signing or notarization secrets are missing (an unsigned test build is only allowed via `workflow_dispatch` with `allow_unsigned=true`).
+Set `version` in `desktop/Cargo.toml` (and the other files the workflow checks), commit on a branch, push the tag `v<version>`, and merge the branch once the release is out, because app.slop.cash links its Arch and Debian packages. `.github/workflows/release.yml` builds the Linux AppImage, .deb and .rpm on Ubuntu (no Apple secrets needed) and the ARM64 AppImage and .deb on an ARM64 runner, repackages the .deb for Arch with `desktop/arch/PKGBUILD`, installs and opens the packages in Debian 12 (x86-64 and ARM64) and Arch containers, and builds the universal DMG on macOS; for the DMG it signs both `Sloperator.app` and the DMG with Developer ID + Hardened Runtime, notarizes and staples both with Apple, verifies them with `codesign`, `xcrun stapler validate`, and `spctl --assess`, and attaches everything to a draft release that a `prepare` job creates for the tag. A final `publish` job publishes it once macOS or x86-64 Linux succeeded, with a warning when the ARM64 build failed, and marks it Latest only when the DMG is attached and the tag is the highest version, so `releases/latest/download/Sloperator.dmg` always resolves. The macOS job of a tagged release fails fast if signing or notarization secrets are missing (an unsigned test build is only allowed via `workflow_dispatch` with `allow_unsigned=true`).
 
 Required GitHub repository secrets for CI releases:
 
