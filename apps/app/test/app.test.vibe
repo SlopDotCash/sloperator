@@ -2226,6 +2226,7 @@ it.effect('Contributor runs end to end into eligible slop.cash session exports a
     }
     const pemJson = JSON.stringify({ key: "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----" })
     const pemChecked = try sync(() => [leaks(pemJson).includes("private-key"), leaks(clean(pemJson)).length])
+    const hookChecked = try sync(() => [clean("xapp-1-A0123ABC-1234567890123-" + "abcdef0123456789".repeat(4)), clean("https://hooks.slack.com/" + "services/T0123ABCDEF/B0123ABCDEF/abcdefghijklmnopqrstuvwx"), clean("https://discord.com/" + "api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_abcd"), leaks("https://hooks.slack.com/" + "services/T0123ABCDEF/B0123ABCDEF/abcdefghijklmnopqrstuvwx").includes("webhook"), clean("https://app.slack.com/client/T0123ABCDEF/C0123ABCDEF"), clean("theme=dark")])
     try Contributor.configure({ traces: false })
     const sharedOff = [(try listed()).contributor.traces, (try queue()).traces]
     try Contributor.configure({ traces: true })
@@ -2236,6 +2237,7 @@ it.effect('Contributor runs end to end into eligible slop.cash session exports a
         [firstRun?.finalized, firstRun?.structure, firstRun?.doubling, firstRun?.model, firstHeader.source, firstHeader.detectedClient, firstHeader.licence, firstHeader.repoFilesKept, firstHeader.contentGuard],
         vendorOutcomes,
         pemChecked,
+        hookChecked,
         sharedOff,
         sharedOn,
       ],
@@ -2248,6 +2250,7 @@ it.effect('Contributor runs end to end into eligible slop.cash session exports a
           ["Antigravity", "Stored", "session_export", "eligible", "agent-written", null, "MIT", true, "on"],
         ],
         [true, 0],
+        ["[REDACTED:CREDENTIAL]", "[REDACTED:CREDENTIAL]", "[REDACTED:CREDENTIAL]", true, "https://app.slack.com/client/T0123ABCDEF/C0123ABCDEF", "theme=dark"],
         [false, false],
         [true, true],
       ],
