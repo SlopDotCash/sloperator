@@ -37,6 +37,7 @@ const swaps: readonly Swap[] = [
   [shaped(`${edge}ya29\\.[0-9A-Za-z_-]{20,}`), credential, "google"],
   [shaped(`${edge}1(?:\\\\?\\/){2}[0-9A-Za-z_-]{20,}`), credential, "google"],
   [shaped(`${edge}(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])`), credential, "aws"],
+  [shaped(`${edge}do[opr]_v1_[a-f0-9]{64}(?![a-f0-9])`), credential, "digitalocean"],
   [shaped(`${edge}xox[abposr]-[A-Za-z0-9-]{10,}`), credential, "slack"],
   [shaped(`${edge}(?:npm|hf)_[A-Za-z0-9]{20,}`), credential, "registry"],
   [shaped(`${edge}eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}`), credential, "jwt"],
