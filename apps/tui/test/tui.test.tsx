@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -574,6 +574,12 @@ it('Keeps its files in its own folder, readable by the person alone, and talks o
   expect(failure(await run((host) => host.read(`${support}/../escape`)))).toContain("is outside");
   expect(Exit.isSuccess(await run((host) => host.remove(path.join(support, "traces"))))).toBe(true);
   expect(await runtime.runPromise(Effect.flatMap(Host, (host) => host.list(path.join(support, "traces"))))).toEqual([]);
+  const outside = folder();
+  writeFileSync(path.join(outside, "keep.txt"), "outside");
+  symlinkSync(outside, path.join(support, "linked"), "dir");
+  expect(failure(await run((host) => host.list(path.join(support, "linked"))))).toContain("traverses a symlink");
+  expect(failure(await run((host) => host.remove(path.join(support, "linked", "keep.txt"))))).toContain("traverses a symlink");
+  expect(readFileSync(path.join(outside, "keep.txt"), "utf8")).toBe("outside");
   expect(validatedUrl("http://api.github.com/")).toBe("http requests are not allowed");
   expect(validatedUrl("https://example.com/")).toBe("host example.com is not allowed");
   expect(validatedUrl("https://api.github.com:8443/")).toBe("port 8443 is not allowed");
