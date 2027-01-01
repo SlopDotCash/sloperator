@@ -39,6 +39,7 @@ const swaps: readonly Swap[] = [
   [shaped(`${edge}(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])`), credential, "aws"],
   [shaped(`${edge}xox[abposr]-[A-Za-z0-9-]{10,}`), credential, "slack"],
   [shaped(`${edge}(?:npm|hf)_[A-Za-z0-9]{20,}`), credential, "registry"],
+  [shaped(`${edge}(?:GOCSPX-[A-Za-z0-9_-]{20,}|SG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}|do[por]_v1_[a-f0-9]{32,}|shp(?:at|ca|pa|ss)_[a-f0-9]{32,}|lin_api_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|pplx-[A-Za-z0-9]{20,}|sbp_[a-f0-9]{32,})`), credential, "provider"],
   [shaped(`${edge}eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}`), credential, "jwt"],
   [shaped(`${edge}(${named}\\s*[:=]\\s*)(["'])${unmarked}[^"'\\n\\\\]+\\2`, "gi"), "$1$2[REDACTED:CREDENTIAL]$2", "secret"],
   [shaped(`${edge}(${named}${separated})${unmarked}${plain}${value}`, "gi"), "$1[REDACTED:CREDENTIAL]", "secret"],
