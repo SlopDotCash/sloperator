@@ -22,11 +22,30 @@ function worded(found: string): boolean {
 
 const block: Swap = [/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)/g, credential, "private-key"];
 
+function notBasicCredentials(found: string): boolean {
+  const token = found.replace(/^basic\s+/i, "").replace(/=+$/, "");
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let bits = 0;
+  let value = 0;
+  for (const letter of token) {
+    const digit = alphabet.indexOf(letter);
+    if (digit < 0) return true;
+    value = (value << 6) | digit;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      if (((value >> bits) & 0xff) === 0x3a) return false;
+    }
+  }
+  return true;
+}
+
 const swaps: readonly Swap[] = [
   block,
   [shaped(`${edge}((?:proxy-)?authorization${separated})(?!(?:(?:bearer|basic|token)\\s+)?\\[REDACTED)(?:(?:bearer|basic|token)\\s+)?${value}`, "gi"), "$1[REDACTED:CREDENTIAL]", "authorization"],
   [shaped(`${edge}((?:x-api-key|x-goog-api-key|api-key)${separated})${unmarked}${value}`, "gi"), "$1[REDACTED:CREDENTIAL]", "authorization"],
   [shaped(`${edge}(bearer\\s+)${unmarked}[A-Za-z0-9._~+/=-]{16,}`, "gi"), "$1[REDACTED:CREDENTIAL]", "authorization"],
+  [shaped(`${edge}(basic\\s+)${unmarked}[A-Za-z0-9+/]{12,}={0,2}`, "gi"), "$1[REDACTED:CREDENTIAL]", "authorization", notBasicCredentials],
   [shaped(`((?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\\/\\/)${unmarked}(?:[^\\s/@:"'\\\\]+:[^\\s/@"'\\\\]+|[^\\s/@:"'\\\\]{16,})@`, "gi"), "$1[REDACTED:CREDENTIAL]@", "credentials"],
   [shaped(`${edge}(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,})`), credential, "git-host"],
   [shaped(`${edge}sk-ant-[A-Za-z0-9_-]{16,}`), credential, "anthropic"],
