@@ -40,6 +40,7 @@ const swaps: readonly Swap[] = [
   [shaped(`${edge}xox[abposr]-[A-Za-z0-9-]{10,}`), credential, "slack"],
   [shaped(`${edge}(?:npm|hf)_[A-Za-z0-9]{20,}`), credential, "registry"],
   [shaped(`${edge}eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}`), credential, "jwt"],
+  [shaped(`${edge}((?:otp|totp|csrf|xsrf)(?:[_-]?(?:token|code))?|one[_-]?time[_-]?(?:code|password)|verification[_-]?code|security[_-]?code|auth[_-]?code|mfa[_-]?code|_csrf)${separated})(?:\\d{4,8}(?![0-9])|(?=[A-Za-z0-9._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{8,})`, "gi"), "$1[REDACTED:CREDENTIAL]", "secret"],
   [shaped(`${edge}(${named}\\s*[:=]\\s*)(["'])${unmarked}[^"'\\n\\\\]+\\2`, "gi"), "$1$2[REDACTED:CREDENTIAL]$2", "secret"],
   [shaped(`${edge}(${named}${separated})${unmarked}${plain}${value}`, "gi"), "$1[REDACTED:CREDENTIAL]", "secret"],
   [shaped(`${edge}(?:_authToken|_auth|_password)=${unmarked}${value}`, "gi"), credential, "secret"],
