@@ -2226,6 +2226,7 @@ it.effect('Contributor runs end to end into eligible slop.cash session exports a
     }
     const pemJson = JSON.stringify({ key: "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----" })
     const pemChecked = try sync(() => [leaks(pemJson).includes("private-key"), leaks(clean(pemJson)).length])
+    const database_platform_keysChecked = try sync(() => [clean("sbp_" + "abcdef0123456789".repeat(2)), clean("npg_" + "abcdefghij0123456789".repeat(2)), clean("xau_" + "abcdefghij0123456789".repeat(2)), clean("prod:abcdefghij-0123456789|" + "abcdefghij0123456789".repeat(2)), leaks("sbp_" + "abcdef0123456789".repeat(2)).includes("supabase"), clean("sbp_short"), clean("theme=dark")])
     try Contributor.configure({ traces: false })
     const sharedOff = [(try listed()).contributor.traces, (try queue()).traces]
     try Contributor.configure({ traces: true })
@@ -2236,6 +2237,7 @@ it.effect('Contributor runs end to end into eligible slop.cash session exports a
         [firstRun?.finalized, firstRun?.structure, firstRun?.doubling, firstRun?.model, firstHeader.source, firstHeader.detectedClient, firstHeader.licence, firstHeader.repoFilesKept, firstHeader.contentGuard],
         vendorOutcomes,
         pemChecked,
+        database_platform_keysChecked,
         sharedOff,
         sharedOn,
       ],
@@ -2248,6 +2250,7 @@ it.effect('Contributor runs end to end into eligible slop.cash session exports a
           ["Antigravity", "Stored", "session_export", "eligible", "agent-written", null, "MIT", true, "on"],
         ],
         [true, 0],
+        ["[REDACTED:CREDENTIAL]", "[REDACTED:CREDENTIAL]", "[REDACTED:CREDENTIAL]", "[REDACTED:CREDENTIAL]", true, "sbp_short", "theme=dark"],
         [false, false],
         [true, true],
       ],
